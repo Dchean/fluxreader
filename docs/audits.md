@@ -30,7 +30,7 @@
 | 2026-11-26 | 本轮文档批其余 5 批：B2（39 条）/ B3（26 条）/ B5（2 条）/ B8（2 条）/ B4（14 条），合计 83 条；1 实现者 | `66e136f`（B2）、`67d8ebf`（B3）、`9a3e1ed`（B5）、`fe857d5`（B8）、`e237910`（B4 的提交） | 各批 `npm run docs:check` exit 0 + 数字自检：B2/B3 契约行 29→44→50；B5 新增 `docs/tests.md` 与索引 12→13 篇；B8 复算 `// Note:` 104 行/59 文件、全部提及 188 行/85 文件；B4 收敛索引与文档清单、「文档待办」6→12 数据行 | 性质：文档批，无源码/测试/断言/门禁改动；证据为各批本机检查输出与提交正文，原始日志不入库 | 均已提交（`dev`） |
 | 2026-11-26 | 文档批 B9：第 3 轮复扫补遗——A 组 5 条订正（其中 2 条阻塞级）+ B 组 5 个 B 级模块补写 + C 组 4 类台账 + D 组 1 条按裁决不落文字，合计 15 条；1 实现者 | `7e2fa40`（本批提交，`dev`） | `npm run docs:check` exit 0（13 篇文档：索引覆盖、链接与锚点、行号禁令均无问题） | 落点 7 个路径：`docs/architecture.md`、`docs/contracts.md`、`docs/frontend.md`、`docs/backup.md`、`docs/README.md`、`docs/audits.md`、`.agents/map.md`；5 个 B 级模块为 `src/types.ts`、`settings/layoutOptions.tsx`、`settings/compareVersions.ts`、`components/scrollAwayRead.ts`、`extraction.rs::degradation_reason`（末者新增契约条目，条目数 48 → 49）；D 组 `C-15`（灯箱焦点）按裁决不落文字（该焦点已由 `restore-gallery.test.mjs`、`gallery-virtual.test.mjs` 的断言锁定） | 性质：文档批，无代码/测试改动；证据为本批 `npm run docs:check` 的本机输出，原始日志不入库 | **已提交** `7e2fa40`（`dev`） |
 
-**「基线」列有三种语义，不要互相换算**：B1 行的「基线」= 本批编辑前 HEAD + 本批提交 SHA（双值）；B2–B9 行的「基线」= 各批提交 SHA（单值）；下方覆盖矩阵的「基线」= 被审代码的基线，不是文档提交。**「处置状态」列是登记时点的快照**，未必反映其后是否已提交；未提交状态以 `git log` 为准。
+**「基线」列有三种语义，不要互相换算**：B1 行的「基线」= 本批编辑前 HEAD + 本批提交 SHA（双值）；B2–B9 的「基线」= 各批提交 SHA（**按批次**单值；同一行合并多批时该格并列多个 SHA，单值口径只按批次成立、不按行成立）；下方覆盖矩阵的「基线」= 被审代码的基线，不是文档提交。**「处置状态」列是登记时点的快照**，未必反映其后是否已提交；未提交状态以 `git log` 为准。
 
 ## 复跑入口
 
