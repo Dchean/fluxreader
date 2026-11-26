@@ -18,7 +18,7 @@ src/ (store+components)
       → ai.rs / ai_segments.rs / sanitize.rs / media.rs / image_requests.rs（单文件模块）
 ```
 
-## 五个统一收口点（改前必看）
+## 六个统一收口点（改前必看）
 
 | 事实 | 唯一入口 |
 | --- | --- |

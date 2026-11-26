@@ -4,6 +4,8 @@
 
 ## 任务 → 必读
 
+本表是**文档阅读路由**；改代码前的动作路由以根 [AGENTS.md](../AGENTS.md) 的「动作触发式路由表」为准。
+
 | 我要做的事 | 先读 | 需要时再看 |
 | --- | --- | --- |
 | 改同步协议、冲突政策、读藏语义 | [同步兼容矩阵](sync-compat-matrix.md) | [架构](architecture.md) 的同步边界、[契约单点](contracts.md) |
@@ -23,20 +25,20 @@
 
 | 文档 | 内容 | 代码锚点 | 触发更新（改到就同批更） | 最近核对 |
 | --- | --- | --- | --- | --- |
-| [架构](architecture.md) | 模块与依赖方向、数据库归属、同步与本地同步边界、前端数据流、并发与写预留 | `lib.rs`、`commands/`、`db/`、`sync/`、`local_sync/`、`src/store/` | 模块边界、依赖方向、锁序或数据归属变化 | 2026-11-21（基线 4c5d8a2 + S4a 冻结工作树；局部核对 AI 继承、显式配置与完成边界） |
-| [契约单点](contracts.md) | 每类事实的唯一出处、消费者、同步面与锁定方式 | 各行的"唯一出处"列 | 新增或搬迁契约、改变消费者或同步面 | 2026-11-21（基线 4c5d8a2 + S4a 冻结工作树；局部核对 AI 配置、错误与缓存完成契约） |
-| [维护与文档纪律](maintenance.md) | 证据标准、审计与证伪、变更流程、冲突处置、写作纪律、门禁 | `tools/docs-check.mjs` | 流程或门禁变化 | 2026-11-20（基线 8fe8a5e；审计登记分工） |
-| [开发与门禁](development.md) | 本地环境、脚本与 CI job 对应、测试分层、证据纪律、常见故障 | `package.json`、`.github/workflows/ci.yml`、`tmp/rust-env/` | 脚本、CI、测试分层或环境变化 | 2026-11-21（基线 9a5e3b8；局部核对 TypeScript 严格配置） |
-| [同步兼容矩阵](sync-compat-matrix.md) | GR/Fever/WebDAV 的能力差异、冲突政策、真实服务端证据与边界 | `sync/conflict_policy.rs`、`greader.rs`、`fever.rs`、`sync/`、`local_sync/` | 协议实现、冲突政策或服务端证据变化 | 2026-11-21（基线 4c5d8a2 + S4a 冻结工作树；局部核对来源 AI 继承与恢复保值；真实服务端实测 2026-11-07 见本篇） |
-| [性能基线](performance.md) | 判定线、测量纪律、10k/50k 基线与查询/封面/画廊/图片代理预算 | `scheduler.rs`、`db/articles.rs`、`commands/settings.rs`、`src/lib/imageProxy.ts` | 预算、索引、容量口径或方法与基线变化 | 2026-11-19（基线 30cfd65） |
-| [备份与恢复](backup.md) | 便携 v4、WebDAV 持续同步、本机故障快照与恢复边界 | `local_sync/backup.rs`、`db/backup.rs` | 备份格式、恢复语义或生命周期变化 | 2026-11-21（基线 c369bd4；局部核对 X10 新建导出目标失败清理） |
-| [发布流程](release.md) | 分支、CI、tag 附注与 Release 正文的关系 | `.github/workflows/release.yml`、`tools/release/` | 发布步骤、tag 或资产策略变化 | 2026-11-19（基线 30cfd65） |
-| [当前缺口](roadmap.md) | 仍成立的开放缺口、接受的边界与未验收范围 | 各条目的主题篇 | 缺口关闭、新增或范围变化 | 2026-11-19（基线 30cfd65） |
-| [审计记录](audits.md) | 各轮审计与证伪的结论摘要、基线、证据位置与复跑入口 | `tmp/` 证据 | 新一轮审计或结论状态变化 | 2026-11-21（基线 4c5d8a2 + S4a 冻结工作树；产品首审、闭环独审与最终登记核对） |
-| [前端结构台账](frontend.md) | 组件清单、类名账目、令牌使用与动态拼接契约、控件层现状 | `src/components/`、`src/store/`、`src/styles/`、`src/lib/syncPill.ts` | 增删组件、类名体系或令牌变化 | 2026-11-20（基线 d40c4f1；社交/通知卡局部译文状态行；类计数口径见本篇） |
-| [测试入口与契约锁定映射](tests.md) | 测试 ↔ 契约锁定的对应表、自动与手工执行的边界、`#[ignore]` 分布、前端三通道与组件回归 | `src-tauri/tests/`、`tools/frontend-tests/`、`tools/component-tests/`、`tools/ui-layout-regression.mjs` | 新增、删除或改名任何测试或测试组 | 2026-11-26（基线 67d8ebf；新增本篇） |
+| [架构](architecture.md) | 模块与依赖方向、数据库归属、同步与本地同步边界、前端数据流、并发与写预留 | `lib.rs`、`commands/`、`db/`、`sync/`、`local_sync/`、`src/store/` | 模块边界、依赖方向、锁序或数据归属变化 | 2026-11-26（基线 fe857d5；补 IPC、事件与托盘、列级语义与宿主安全边界三节） |
+| [契约单点](contracts.md) | 每类事实的唯一出处、消费者、同步面与锁定方式 | 各行的"唯一出处"列 | 新增或搬迁契约、改变消费者或同步面 | 2026-11-26（基线 fe857d5；契约行补到 50 行（B2 加 15、B3 加 6）并核锁定方式列） |
+| [维护与文档纪律](maintenance.md) | 证据标准、审计与证伪、变更流程、冲突处置、写作纪律、门禁 | `tools/docs-check.mjs` | 流程或门禁变化 | 2026-11-26（基线 fe857d5；第 8 节补「它不查什么」，并核「注释不是契约出处」口径） |
+| [开发与门禁](development.md) | 本地环境、脚本与 CI job 对应、测试分层、证据纪律、常见故障 | `package.json`、`.github/workflows/ci.yml`、`tmp/rust-env/` | 脚本、CI、测试分层或环境变化 | 2026-11-26（基线 fe857d5；补测试装载与别名契约，测试类细节改为指向 tests.md） |
+| [同步兼容矩阵](sync-compat-matrix.md) | GR/Fever/WebDAV 的能力差异、冲突政策、真实服务端证据与边界 | `sync/conflict_policy.rs`、`greader.rs`、`fever.rs`、`sync/`、`local_sync/` | 协议实现、冲突政策或服务端证据变化 | 2026-11-26（基线 fe857d5；补 ACK 读回、断开清理与对象预算边界；真实服务端实测 2026-11-07 见本篇） |
+| [性能基线](performance.md) | 判定线、测量纪律、10k/50k 基线与查询/封面/画廊/图片代理预算 | `scheduler.rs`、`db/articles.rs`、`commands/settings.rs`、`src/lib/imageProxy.ts` | 预算、索引、容量口径或方法与基线变化 | 2026-11-26（基线 fe857d5；补 trigram 写入口径与图片代理预算分层） |
+| [备份与恢复](backup.md) | 便携 v4、WebDAV 持续同步、本机故障快照与恢复边界 | `local_sync/backup.rs`、`db/backup.rs` | 备份格式、恢复语义或生命周期变化 | 2026-11-26（基线 fe857d5；补恢复写边界、同步失败退避与线格式指针） |
+| [发布流程](release.md) | 分支、CI、tag 附注与 Release 正文的关系 | `.github/workflows/release.yml`、`tools/release/` | 发布步骤、tag 或资产策略变化 | 2026-11-26（基线 fe857d5；补版本文件一致性与产物名规则） |
+| [当前缺口](roadmap.md) | 仍成立的开放缺口、接受的边界与未验收范围 | 各条目的主题篇 | 缺口关闭、新增或范围变化 | 2026-11-26（基线 fe857d5；B4 定稿：文档待办补 5 行、继续保留的边界补 3 条） |
+| [审计记录](audits.md) | 各轮审计与证伪的结论摘要、基线、证据位置与复跑入口 | `tmp/` 证据 | 新一轮审计或结论状态变化 | 2026-11-26（基线 fe857d5；追加本轮文档批一行，并核阶段C 与工具加固行的残留） |
+| [前端结构台账](frontend.md) | 组件清单、类名账目、令牌使用与动态拼接契约、控件层现状 | `src/components/`、`src/store/`、`src/styles/`、`src/lib/syncPill.ts` | 增删组件、类名体系或令牌变化 | 2026-11-26（基线 fe857d5；设置页 Tab/Section 改为 12 个，核令牌与类名口径） |
+| [测试入口与契约锁定映射](tests.md) | 测试 ↔ 契约锁定的对应表、自动与手工执行的边界、`#[ignore]` 分布、前端三通道与组件回归 | `src-tauri/tests/`、`tools/frontend-tests/`、`tools/component-tests/`、`tools/ui-layout-regression.mjs` | 新增、删除或改名任何测试或测试组 | 2026-11-26（基线 fe857d5；新增本篇，B4 全量收敛时一并改基线） |
 
-本页（索引）最近核对：2026-11-21（基线 4c5d8a2 + S4a 冻结工作树；AI 契约与审计登记的局部索引核对）；各篇「最近核对」的填写口径见 [维护与文档纪律](maintenance.md) 第 7 节。
+本页（索引）最近核对：2026-11-26（基线 fe857d5；B4 一次性收敛 13 篇「最近核对」与文档清单，并补文档阅读路由的边界句）；各篇「最近核对」的填写口径见 [维护与文档纪律](maintenance.md) 第 7 节。
 
 ## 决定记录
 
