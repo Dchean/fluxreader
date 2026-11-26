@@ -1,6 +1,6 @@
 # 文档索引与阅读路由
 
-本目录保存需随产品长期维护的事实。**不要通读**：先按任务在下表找 1–3 篇，需要时再顺着"代码锚点"进代码。决定理由与取舍归 `.agents/archive/legacy-workflow/notes/`；开放缺口集中在 [当前缺口](roadmap.md)；维护规则见 [维护与文档纪律](maintenance.md)。
+本目录保存需随产品长期维护的事实。**不要通读**：先按任务在下表找 1–3 篇，需要时再顺着"代码锚点"进代码。决定理由与取舍：拍板红线归 `.agents/decisions.md`；决定原文归档在 `.agents/archive/legacy-workflow/notes/`；开放缺口集中在 [当前缺口](roadmap.md)；维护规则见 [维护与文档纪律](maintenance.md)。
 
 ## 任务 → 必读
 
@@ -18,27 +18,27 @@
 | 定位"这个功能在哪、改了会影响谁" | [契约单点](contracts.md) | [架构](architecture.md) 的模块与依赖方向 |
 | 查已知缺口或什么没验证 | [当前缺口](roadmap.md) | 对应主题篇的"验证边界" |
 | 改前端组件、类名或令牌 | [前端结构台账](frontend.md) | [架构](architecture.md) 的前端结构与数据流、[契约单点](contracts.md) |
-| 查历史决定为什么这么做 | [.agents/archive/legacy-workflow/notes/](../.agents/archive/legacy-workflow/notes/) | 该 Note 的 Alternatives 与 Consequences |
+| 查历史决定为什么这么做 | [.agents/decisions.md](../.agents/decisions.md)（仍约束当前代码的拍板红线，优先于任何半成品代码与归档） | 需要原文理由时再看 [.agents/archive/legacy-workflow/notes/](../.agents/archive/legacy-workflow/notes/)（历史归档、不是当前事实、日常不读），读该 Note 的 Alternatives 与 Consequences |
 | 接手审计或修复基线 | [审计记录](audits.md) | 该轮的审计报告与证据位置 |
 
 ## 文档清单
 
 | 文档 | 内容 | 代码锚点 | 触发更新（改到就同批更） | 最近核对 |
 | --- | --- | --- | --- | --- |
-| [架构](architecture.md) | 模块与依赖方向、数据库归属、同步与本地同步边界、前端数据流、并发与写预留 | `lib.rs`、`commands/`、`db/`、`sync/`、`local_sync/`、`src/store/` | 模块边界、依赖方向、锁序或数据归属变化 | 2026-11-26（基线 fe857d5；补 IPC、事件与托盘、列级语义与宿主安全边界三节） |
-| [契约单点](contracts.md) | 每类事实的唯一出处、消费者、同步面与锁定方式 | 各行的"唯一出处"列 | 新增或搬迁契约、改变消费者或同步面 | 2026-11-26（基线 fe857d5；契约行补到 50 行（B2 加 15、B3 加 6）并核锁定方式列） |
+| [架构](architecture.md) | 模块与依赖方向、数据库归属、同步与本地同步边界、前端数据流、并发与写预留 | `lib.rs`、`commands/`、`db/`、`sync/`、`local_sync/`、`src/store/` | 模块边界、依赖方向、锁序或数据归属变化 | 2026-11-26（基线 e237910；B9 校 `published_at_source` 四值与写入口、`app_settings` 三入口、主窗口权限 11 项） |
+| [契约单点](contracts.md) | 每类事实的唯一出处、消费者、同步面与锁定方式 | 各行的"唯一出处"列 | 新增或搬迁契约、改变消费者或同步面 | 2026-11-26（基线 e237910；B9 新增「全文提取降级判定」行，契约行 50 → 51，并拆清本地同步退避四段） |
 | [维护与文档纪律](maintenance.md) | 证据标准、审计与证伪、变更流程、冲突处置、写作纪律、门禁 | `tools/docs-check.mjs` | 流程或门禁变化 | 2026-11-26（基线 fe857d5；第 8 节补「它不查什么」，并核「注释不是契约出处」口径） |
 | [开发与门禁](development.md) | 本地环境、脚本与 CI job 对应、测试分层、证据纪律、常见故障 | `package.json`、`.github/workflows/ci.yml`、`tmp/rust-env/` | 脚本、CI、测试分层或环境变化 | 2026-11-26（基线 fe857d5；补测试装载与别名契约，测试类细节改为指向 tests.md） |
 | [同步兼容矩阵](sync-compat-matrix.md) | GR/Fever/WebDAV 的能力差异、冲突政策、真实服务端证据与边界 | `sync/conflict_policy.rs`、`greader.rs`、`fever.rs`、`sync/`、`local_sync/` | 协议实现、冲突政策或服务端证据变化 | 2026-11-26（基线 fe857d5；补 ACK 读回、断开清理与对象预算边界；真实服务端实测 2026-11-07 见本篇） |
 | [性能基线](performance.md) | 判定线、测量纪律、10k/50k 基线与查询/封面/画廊/图片代理预算 | `scheduler.rs`、`db/articles.rs`、`commands/settings.rs`、`src/lib/imageProxy.ts` | 预算、索引、容量口径或方法与基线变化 | 2026-11-26（基线 fe857d5；补 trigram 写入口径与图片代理预算分层） |
-| [备份与恢复](backup.md) | 便携 v4、WebDAV 持续同步、本机故障快照与恢复边界 | `local_sync/backup.rs`、`db/backup.rs` | 备份格式、恢复语义或生命周期变化 | 2026-11-26（基线 fe857d5；补恢复写边界、同步失败退避与线格式指针） |
+| [备份与恢复](backup.md) | 便携 v4、WebDAV 持续同步、本机故障快照与恢复边界 | `local_sync/backup.rs`、`db/backup.rs` | 备份格式、恢复语义或生命周期变化 | 2026-11-26（基线 e237910；B9 在恢复写边界补 `endpoint_resolved` 清理与订阅墓碑清理） |
 | [发布流程](release.md) | 分支、CI、tag 附注与 Release 正文的关系 | `.github/workflows/release.yml`、`tools/release/` | 发布步骤、tag 或资产策略变化 | 2026-11-26（基线 fe857d5；补版本文件一致性与产物名规则） |
 | [当前缺口](roadmap.md) | 仍成立的开放缺口、接受的边界与未验收范围 | 各条目的主题篇 | 缺口关闭、新增或范围变化 | 2026-11-26（基线 fe857d5；B4 定稿：文档待办补 5 行、继续保留的边界补 3 条） |
-| [审计记录](audits.md) | 各轮审计与证伪的结论摘要、基线、证据位置与复跑入口 | `tmp/` 证据 | 新一轮审计或结论状态变化 | 2026-11-26（基线 fe857d5；追加本轮文档批一行，并核阶段C 与工具加固行的残留） |
-| [前端结构台账](frontend.md) | 组件清单、类名账目、令牌使用与动态拼接契约、控件层现状 | `src/components/`、`src/store/`、`src/styles/`、`src/lib/syncPill.ts` | 增删组件、类名体系或令牌变化 | 2026-11-26（基线 fe857d5；设置页 Tab/Section 改为 12 个，核令牌与类名口径） |
+| [审计记录](audits.md) | 各轮审计与证伪的结论摘要、基线、证据位置与复跑入口 | `tmp/` 证据 | 新一轮审计或结论状态变化 | 2026-11-26（基线 e237910；B9 把 B1 行改为已提交、补其余 5 批行与 `tests.md` 覆盖行） |
+| [前端结构台账](frontend.md) | 组件清单、类名账目、令牌使用与动态拼接契约、控件层现状 | `src/components/`、`src/store/`、`src/styles/`、`src/lib/syncPill.ts` | 增删组件、类名体系或令牌变化 | 2026-11-26（基线 e237910；B9 补实体模型单点、`LAYOUT_OPTIONS`、版本比较与滚出标读口径） |
 | [测试入口与契约锁定映射](tests.md) | 测试 ↔ 契约锁定的对应表、自动与手工执行的边界、`#[ignore]` 分布、前端三通道与组件回归 | `src-tauri/tests/`、`tools/frontend-tests/`、`tools/component-tests/`、`tools/ui-layout-regression.mjs` | 新增、删除或改名任何测试或测试组 | 2026-11-26（基线 fe857d5；新增本篇，B4 全量收敛时一并改基线） |
 
-本页（索引）最近核对：2026-11-26（基线 fe857d5；B4 一次性收敛 13 篇「最近核对」与文档清单，并补文档阅读路由的边界句）；各篇「最近核对」的填写口径见 [维护与文档纪律](maintenance.md) 第 7 节。
+本页（索引）最近核对：2026-11-26（基线 e237910；B9 只填实际改动篇的「最近核对」，并把历史决定路由改为先 `.agents/decisions.md` 再归档）；各篇「最近核对」的填写口径见 [维护与文档纪律](maintenance.md) 第 7 节。
 
 ## 决定记录
 

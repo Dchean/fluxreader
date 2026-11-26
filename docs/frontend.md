@@ -20,7 +20,7 @@
 ## 组件清单
 
 - `src/App.tsx`：`App`、`ToastPill`
-- `src/components/Timeline.tsx`：`Timeline`；卡片 `ArticleCard`、`SocialCard`、`GalleryCard`、`PodcastCard`、`NotifCard`；局部共享译文状态行 `CardTranslationStatus`；行项 `TimelineRowItem`
+- `src/components/Timeline.tsx`：`Timeline`；卡片 `ArticleCard`、`SocialCard`、`GalleryCard`、`PodcastCard`、`NotifCard`；局部共享译文状态行 `CardTranslationStatus`；行项 `TimelineRowItem`；滚动效应消费 `scrollAwayRange`/`isUserScrollEvent`，阈值契约见「口径边界」
 - `src/components/Overlays.tsx`：`SearchModal`、`Lightbox`、`NewCategoryModal`、`AddFeedModal`、`EditFeedModal`、`RenameCategoryModal`、`CloseAskDialog` 及各 `*ModalBody`（`CloseAskDialog` 的「遮罩/Esc 只取消、只有显式按钮提交关闭」与 `Lightbox` 的浮层自身 Esc 判序见[契约单点](contracts.md)的「浮层与键盘判序（Escape/IME/关闭询问）」行）
 - `src/components/PlayerBar.tsx`：`PlayerBar`、`PlayerFullOverlay`
 - `src/components/primitives.tsx`：见"控件层"
@@ -28,10 +28,12 @@
 - `src/components/Sidebar.tsx`：`Sidebar`、`FeedFavicon`
 - `src/components/ContextMenu.tsx`：`ContextMenuHost`
 - `src/components/ErrorCenter.tsx`、`ErrorBoundary.tsx`、`HydrateFailure.tsx`、`CoverImage.tsx`、`icons.tsx`：`ErrorCenterDialog`、`ErrorBoundary`、`HydrateFailure`、`CoverImage`、`Icons`
-- `src/components/SettingsModal.tsx` 与 `src/components/settings/`：**12 个** Tab/Section（8 Tab：`General`/`Appearance`/`Reading`/`Feeds`/`Ai`/`Sync`/`Shortcuts`/`About`；4 Section：`CacheCleanup`/`DatabaseBackup`/`PortableBackup`/`LocalSync`）；`AutoStartSwitch`/`SettingsSidebarFooter` 不是 Tab/Section；该目录 `.tsx` 共 15 个；共享常量在 `shared.ts`（实际导出 `TAB_META`/`PALETTES`/`FONT_OPTIONS`/`LAYOUT_NO_AI`/`DEFAULT_PROMPTS`/`CACHE_PERIODS`/`AiConfigState`/`PendingDelete`）
+- `src/components/SettingsModal.tsx` 与 `src/components/settings/`：**12 个** Tab/Section（8 Tab：`General`/`Appearance`/`Reading`/`Feeds`/`Ai`/`Sync`/`Shortcuts`/`About`；4 Section：`CacheCleanup`/`DatabaseBackup`/`PortableBackup`/`LocalSync`）；`AutoStartSwitch`/`SettingsSidebarFooter` 不是 Tab/Section；该目录 `.tsx` 共 15 个；共享常量在 `shared.ts`（实际导出 `TAB_META`/`PALETTES`/`FONT_OPTIONS`/`LAYOUT_NO_AI`/`DEFAULT_PROMPTS`/`CACHE_PERIODS`/`AiConfigState`/`PendingDelete`）；`settings/layoutOptions.tsx` 的 `LAYOUT_OPTIONS` 是**五布局选项单点**，由 `src/store/selectors.ts` 的 `CONTENT_LAYOUTS`/`LAYOUT_NAMES` + `icons.tsx` 的 `LayoutIcon` 派生，设置页与 `Overlays` 浮层共用同一份：`src/components/settings/FeedsTab.tsx` 的源行先置 `'inherit'`、再 spread `LAYOUT_OPTIONS`，`src/components/Overlays.tsx` 的两处（新增源、编辑源）在 spread 出来的选项上追加「继承」项；`LAYOUT_OPTIONS` 只在此处定义，不许在页面里各拼一份
 - Hooks：`useAutomaticAi`、`useEnteringClass`、`useFocusTrap`、`useImageResource`、`useProseImages`、`useTauriEvent`
-- 状态层：`src/store/` 10 个 slice 与顶层 `internals.ts`/`types.ts`/`selectors.ts`/`bodyCache.ts`/`aiPolicy.ts`/`aiConfigWrites.ts`/`readingSession.ts`/`scopeId.ts`/`settingsValidation.ts`/`syncErrors.ts`，数据流见 [架构](architecture.md)
-- 口径边界：`src/components/GalleryLayout.ts`（画廊几何与挂载上界纯函数）与 `src/components/shortcutYield.ts`（浮层快捷键让路纯函数）不列入本台账；两者没有组件或样式载体，按纯函数模块对待。
+- 状态层：`src/store/` 10 个 slice 与顶层 `internals.ts`/`types.ts`/`selectors.ts`/`bodyCache.ts`/`aiPolicy.ts`/`aiConfigWrites.ts`/`readingSession.ts`/`scopeId.ts`/`settingsValidation.ts`/`syncErrors.ts`，数据流见 [架构](architecture.md)。**前端实体模型单点在 `src/types.ts`**（不是 `src/store/types.ts`）：`ArticleEntry`、`ContentLayoutType`（`article`/`social`/`image`/`podcast`/`notification` 五值）、`PublishedAtSource`（四值，**是 `db/schema.sql` 的 `published_at_source` CHECK 的 TS 镜像**）；同文件也是设置项运行时取值白名单单点：`STARTUP_VIEW_OPTIONS`/`STARTUP_VIEWS`、`THEME_MODES`、`PALETTE_THEMES`、`DEFAULT_OPEN_MODES`、`SYNC_MODES`（UI 选项与 store 校验共用一份，防「设置页提供、白名单不认」的历史漂移）。改布局类型或发布时间来源必须同改 `db/schema.sql` 的 CHECK 与 `src/store/selectors.ts` 的 `CONTENT_LAYOUTS`/`LAYOUT_NAMES`。
+- 口径边界：下列纯函数模块不列入本台账（没有组件或样式载体，按纯函数模块对待）：`src/components/GalleryLayout.ts`（画廊几何与挂载上界）、`src/components/shortcutYield.ts`（浮层快捷键让路）、`src/components/settings/compareVersions.ts`（版本比较）、`src/components/scrollAwayRead.ts`（滚出列表上方标已读）。
+- `compareVersions.ts` 三段：`compareVersions` 按点分数字逐段比、缺段按 0；`isComparableVersion` 只认 `/^\d+(\.\d+)*$/`，空串与 `v` 前缀不可比；`shouldOfferUpdate` 要求两端都可比较才比较，否则 **false —— 未知 ≠ 有更新**。本地版本未就绪（`getVersion` 在途/失败）时调用方要给「无法确定本地版本」，**不许**说「已是最新」——这是 P2-7 的误判来源。
+- 「滚出列表上方 ⇒ 标已读」的判定收口在 `scrollAwayRead.ts`，两条**同时成立**才算：① 本次 `startIndex` 变化确由**用户滚动**引起；② `startIndex` 相对基准**递增**。`scrollAwayRange` 三个出口：非用户滚动 → `range: null` 只对齐基准；`start <= last` → `range: null`；否则 `[last, start)`；`startIndex` 夹取到 `[0, itemCount]`。`isUserScrollEvent`：抑制窗口内一律 false，窗口外还要求 `gestureSeen`（wheel/touchmove/pointerdown/翻页键）为真；程序性滚动与筛选归零先把窗口推到 `now + PROGRAMMATIC_SCROLL_SUPPRESS_MS`（**150 ms**）。修前 `onScroll` 无条件置位会把用户从未见过的条目整段标已读并同步远端，**不许**改回无条件置位。
 
 ## 扫描口径
 

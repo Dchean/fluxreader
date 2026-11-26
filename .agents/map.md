@@ -24,7 +24,7 @@ src/ (store+components)
 | --- | --- |
 | 前端 IPC | `src/lib/api.ts`（内部 `getInvoke`；全 `src/` 无第二处 `invoke(`） |
 | 后端命令注册 | `src-tauri/src/lib.rs` 的 `generate_handler![]`（**78** 条，唯一注册点）；前端 `src/lib/api.ts` 的 `inv(` 包装 **71** 条，另 7 条未包装或仅内部使用 |
-| 数据库写事务 | `db::write_transaction`（`BEGIN IMMEDIATE`）+ `db/writer.rs` 的 FIFO 准入 |
+| 数据库写事务 | `db::write_transaction`（`BEGIN IMMEDIATE`，**多语句业务事务**）+ `db/writer.rs` 的 FIFO 准入；**单语句写直接取 `db::writer_guard`，与 `write_transaction` 共用同一 `acquire` FIFO 准入**；红线原文见 `AGENTS.md` 全局红线 5，实施落点见 `docs/architecture.md`「并发与写预留纪律」与 `.agents/decisions.md` C6 |
 | 同步冲突方向 | `src-tauri/src/sync/conflict_policy.rs` |
 | AI 服务配置 | `src-tauri/src/ai.rs::AiConfig`；命令层 `commands/ai.rs::AiConfigSnapshot` 复用同次解析 |
 | 凭据存取 | `src-tauri/src/credentials.rs`（DPAPI，敏感键白名单 `SENSITIVE_KEYS`） |
