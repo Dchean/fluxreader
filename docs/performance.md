@@ -32,6 +32,8 @@
 - 计数由后端非线性聚合，前端不能按字段或副本数线性推算；读取失败保留最后已知值，写后以权威快照收敛。
 - 以下历史只作为方向性结论保留（同构建前后对照、合成语料、db 层中位）：trigram 候选把 50k×8KiB 唯一词搜索从数百毫秒级压到毫秒级；部分索引把 1000 条批量标读的逐条闭包成本从约 25–66 ms/条降到约 0.2–0.7 ms/条。归属说明：后一组的数字测于 2026-10，针对的是已删除的 v30 `idx_articles_url_norm_unread` 与其时代按 url_norm 键合的闭包实现，不代表现行 RSS 等价组闭包的计划。绝对数字不可跨构建比较，端到端（IPC/渲染）未测。
 
+- 全文索引的写入口径：`articles_trigram_idx` 只索引 `content_id` 对应的 `body_text`，`rss_content_id` 的正文不入索引；`doc` 是 `title`/`summary`/`ai_summary`/`translated_content` 与正文的整串 `lower()`。表以 `content=''` + `contentless_delete=1` + `detail=none` 建，由**四支触发器**维护——`trg_articles_trigram_ai`/`_ad`/`_au`（挂 `articles`）与 `trg_contents_trigram_au`（挂 `contents`，**不在** `trg_articles_` 前缀内）；改 `contents.body_text` 时必须同步后者。trigram 仍只做候选加速，`LIKE` 才裁决匹配。
+
 ## 封面补全请求预算与生命周期
 
 **每轮预算（`src-tauri/src/scheduler.rs` 常量）：**
@@ -67,6 +69,8 @@
 代理四个 active、32 个 queued 不同 key；单图 25 MiB，后端整条 Referer 链总寿命 30s。前端 ready（含在用及退休版本）与 active 每个 25 MiB 预留合计 ≤128 MiB；无人使用 ready 子集 ≤64 MiB 且 ≤256 条；服务持有代理 lease ≤256，失败/上报元数据分别 ≤1024 条，普通失败 30s/明确对象失效 10min 冷却。普通直链不占代理 entry/lease 或字节预算，本地失败状态仅随消费者保存。
 
 解码失败在真实 DOM 移除 Blob src 后归还该消费者的票，健康共享消费者继续保护同一版本；失败占位不阻止原有 LRU 和新请求回收无人使用 bytes。只有无人用的 Blob 能淘汰，超额代理消费者由容量释放自动唤醒，保持真实可见图最终可加载。预算是资源规格，不能冒充 WebView/native/GPU 进程内存硬界。
+
+以上是**代理编码**这一层的预算（前端 `src/lib/imageProxy.ts` 的 `IMAGE_LIMITS` 与代理传输层），不能当成后端 IPC 的准入上限：后端在途上限与错误码见[契约单点](contracts.md)的「图片/媒体预算」行（`MAX_ACTIVE_IMAGES = 4`、`imageBusy`/`imageCancelled`/`network`），两者是不同层的两个数。
 
 ## 测量方法纪律
 

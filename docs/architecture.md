@@ -23,6 +23,15 @@ React store/components (src/)
 - `webdav_transport.rs` 是不依赖应用数据库与同步策略的独立传输层；`local_sync` 在其上实现协议与状态机。
 - 前端不直接访问 SQLite 或网络凭据；同步、备份、AI 等服务配置只经后端命令。
 - AI 的服务配置、订阅三态及流式终态分别由[契约单点](contracts.md)指向唯一实现与维护说明；普通 AI 行为开关与本机服务凭据有不同的同步范围。
+- 关闭与退出：`CloseRequested` 恒 `prevent_close`——首次（`closePromptShown` 未置位）发 `close-ask` 并等前端 `close-ask-ack`，10 s 无 ack 兜底按托盘隐藏；`lib.rs::resolve_close(action, remember)` 在同一事务写 `closeToTray` + `closePromptShown`，非首次按 `closeToTray` 隐藏或退出。`ExitRequested` 先 `prevent_exit`，停 RSS 与本地同步双 runtime、各 3 s drain、记一条 `shutdown` 诊断后 `app.exit`。单点是[契约单点](contracts.md)的「关闭协议与退出排空」行。
+
+## IPC、事件与托盘
+
+- 命令与事件是两条独立通道：命令表见[契约单点](contracts.md)的「IPC 命令表」行（`invoke_handler` 注册），事件面见同表的「IPC 事件面（名称/载荷/发射条件）」行。逐事件载荷与发射条件只写在契约行，本节只写归口与纪律。
+- 事件一律**锁外发射**：`sync-queue-changed` 与 `subscription-outbox-changed` 由调用方在事务提交后触发，函数内部只短持锁读统计；载荷形态是纯函数（`db/sync_queue.rs::queue_changed_payload`、`db/outbox.rs::subscription_outbox_changed_payload`），便于单测锁定 wire 形态。
+- `sync-activity` 的 `sequence` 在 `EVENT_ORDER` 互斥量下全局单调分配，前端按 `id` + `sequence` 去重排序；没有真实数据变化不发 `feeds-updated`（本地同步侧以 `data_revision` 是否变化为判据）。
+- 托盘菜单项固定 id `show`/`refresh`/`quit`（`lib.rs` 用 `MenuItem::with_id` 注册）；`refresh` 的文案随 `syncMode` 就地更新，由 `scheduler.rs::refresh_all_menu_label` 生成、`set_tray_refresh_mode` 落地（注册走 `scheduler::register_tray_refresh_item`）。
+- 前端消费统一走 `src/components/useTauriEvent.ts`（挂载/卸载竞态安全），事件名与载荷类型在 `src/App.tsx` 与 `src/store/types.ts`；改事件名必须同改这两处。
 
 ## 数据库与 schema 归属
 
@@ -31,6 +40,19 @@ React store/components (src/)
 - 领域模块：`db/articles.rs`（列表、搜索、读藏、计数、缓存清理）、`db/feeds.rs`/`folders.rs`（订阅与分类）、`db/contents.rs`（正文与媒体引用）、`db/ai_segments.rs`（AI 分段缓存）、`db/identity.rs`/`url_norm.rs`（身份与规范化）、`db/settings.rs`（设置策略）、`db/sync_queue.rs`/`sync_map.rs`/`outbox.rs`（同步队项、映射与订阅写回）、`db/backup.rs`/`body_retention.rs`（快照与正文保留）、`db/writer.rs`（写预留）。
 - 本地同步状态表（`local_sync_*`）的 CREATE 语句都在 `db/schema.sql`；`local_sync/database.rs` 注册 `flx_*` SQL 函数并补建局部索引。逻辑赢家、候选、journal、工作队列、正文 hold/receipt、对象缓存与接收状态都在这组表中。
 - `db/settings.rs` 一次定义设置名、值域与同步/便携/本机可见范围；普通用户改设置经 `patch_app_settings`（`app_settings` 的整包写入只经它，坏包与未知键保留原值）。**整包回写另有两条路**：① 便携/新设备恢复（`local_sync/backup.rs::restore`，写 `app_settings` 与 `seed_restored`）；② 同步投影落库（`local_sync/database.rs::apply_projection` 按 `SETTINGS` 逐键写）；两条路共用 `local_sync/model.rs::validate_setting` 的拒绝口径。
+- 本地同步的后台连接不是单写连接的替代：每条 lane 每轮经 `local_sync/runtime.rs::background_database` 新开独立连接（`foreign_keys=on`、`busy_timeout=5 s`），启动时先清掉上一进程遗留的 `state-build`/`body-build`/`snapshot`/`validation-reader` roots 与 pins。
+
+### 列级语义
+
+只写有独立语义的列；其余列的结构与 CHECK 以 `db/schema.sql` 为权威。
+
+- `published_at_source` 是四值状态机：缺失源日期时取 `first_seen` **且只取一次**；后续真实源日期只升不降；未来日期夹取并标 `feed_clamped`；`legacy_unknown` 仅在真实源日期出现时升级。锁定 = `time_identity_e2e` 的 `missing_source_date_uses_first_seen_once_and_stays_stable`、`later_source_date_upgrades_once_and_never_rolls_back`、`future_source_date_is_clamped_marked_and_identity_stays_stable`、`legacy_unknown_upgrades_only_when_real_source_date_appears`。
+- 正文相关列各管一段：`extraction_source` 区分正文来自 `rss` 与抽取；`image_source` 是 `rss`/`page` 两值；`images_json` 是文章当前图片集（有 `contents` 图集时镜像它，否则由 `image_url` 合成）；`media_revision` 只在媒体实际输出变化时递增；`ai_epoch` 随正文/AI 输入变化递增以作废旧产物；`body_retention_since` 只在「已读、未收藏且仍持有正文」时置值，是保留候选的计时起点。
+- 时间编码**三套并存**且**不许跨列比较**：`datetime('now')`（作业行）、`%Y-%m-%dT%H:%M:%fZ`（同步时间戳与墓碑）、unix 秒（`body_retention_since` 等）。
+- 遗留表分工：`deduped_urls` 只作惰性兼容载体，不参与现行去重判定；`sync_queue.status` 的六值以 `db/schema.sql` 的 CHECK 为唯一权威（`db/sync_queue.rs` 的 `STATUS_*` 是同一集合的常量镜像）。
+- `local_sync_selected_fields` 是递归 CTE 视图，从 `selected_baseline` 沿父链向上取每个 key 的最新版本，深度以 `< 32` 截断；未被引用的基线由 `local_sync/storage.rs::cleanup_slice` 回收。
+- CHECK 覆盖不均：`folders.origin` 有 CHECK，`feeds.origin` 与 `articles.source` 没有——这三列的同名值域不能按「都受约束」推断。
+- 全文索引口径见[性能基线](performance.md)的查询与搜索预算段：FTS5 只索引 `content_id` 对应的 `body_text`（`rss_content_id` 的正文不入索引）；`content=''` + `contentless_delete=1` + `detail=none`；由 `trg_articles_trigram_ai`/`_ad`/`_au`（挂 `articles`）与 `trg_contents_trigram_au`（挂 `contents`，**不在** `trg_articles_` 前缀内）四支触发器维护，改 `contents.body_text` 时必须同步后者。
 
 ## 同步边界
 
@@ -44,6 +66,7 @@ RSS 服务同步（`sync/`）与纯本地 WebDAV 同步（`local_sync/`）互斥
 - 本地读藏写入在事务内递增字段版本并登记本地意图；远端落地只接受字段版本未变、无 pending、来源生命周期仍有效的值。冲突方向由 `sync/conflict_policy.rs` 单点定义。
 - 可推送身份要求精确 `remote_id` + 真实 Content 响应的 `remote_origin_feed_id` + 当前有效来源；缺证明的项留在 `bindable_retry`，不伪装成网络失败。
 - 队列状态集合见 `db/sync_queue.rs` 的 `STATUS_*`；它们是同一生命周期，老化只转为过期，不删队项或本地读藏。
+- `syncMode` 未设时按 **`direct`** 处理（`scheduler.rs::read_sync_mode_conn` 的 `app_settings_str(conn, "syncMode", "direct")`）；`hybrid` 的到期抓取集合排除 `origin='remote'` 的源，`direct` 抓全部。默认值与值域见[契约单点](contracts.md)的「设置名与值域」行；锁定 = `scheduler_e2e::sync_mode_default_is_direct_when_unset` 与 `sync_mode_hybrid_skips_miniflux_feeds_in_due_query`。
 
 ### 纯本地 WebDAV 同步
 
@@ -54,6 +77,8 @@ RSS 服务同步（`sync/`）与纯本地 WebDAV 同步（`local_sync/`）互斥
 - 便携导出以 WAL 读快照为截止点（不再等待队列清空）；恢复在预览校验后用单事务替换本机数据，并重新生成 actor/主键高水位、清空旧凭据与运行队列。
 - 整库状态应用要求候选折叠期间逻辑修订稳定：生产接收走 `begin_receive → stage_page → preflight → accept`，持续前台写入会得到可重试的 `localSyncPending`，停写后收敛；生产便携恢复另有独占锁与 `capture=0`。
 - 远端物理删除当前关闭；未知离线设备的保护义务未证明前，不按年龄回收同步正文。
+- 本机业务提交的戳是「固定 Lamport/actor/seq」三元组，不是墙钟；跨设备只比较已观察的**前沿**（frontier），单机内 `seq` 单调。封批时 `local_sync/storage.rs` 的 `seal_state`／`seal_bodies` 按字节复用已落盘对象，同内容不重写。publication 只是**本设备**的不可变清单编号，不充当全局用户顺序。同戳不同值一律明确拒绝，不做静默取舍；接受侧的代际复核在 `sync/runtime.rs::accept_generation`。
+- 显示别名选择与复活/删除代际的判据同样在 `local_sync/model.rs`：`Projection::select` 先比 Stamp、再比原 wire key 的 UTF-8 字节序（大者胜），同 key 同戳不同值直接硬错误；`active_source` 要求源重订的 `reactivate.value` 逐字段等于已观察的 `deleted.stamp` 且戳更大。分类必须有显式 `created` 或 `deleted`（`validate_group_entity`），普通字段不能创建或复活分类。
 
 ## 前端结构与数据流
 

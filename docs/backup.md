@@ -16,6 +16,8 @@
 
 v4 按头、分类、源、文章及唯一内容记录逐块编码，验证每块与完整容器摘要；格式单点为 `local_sync/backup.rs`。RSS 来源收藏不套用 WebDAV 的本地源过滤；同一内容被多条文章或 primary/RSS 引用时只写一份。缺少已经引用的正文块是损坏，不能当作声明缺正文后继续成功。旧配置快照和旧便携 v3 明确拒绝，不自动迁移；备份保存正文及媒体引用，不承诺永久镜像所有图片/音频二进制。
 
+**容器与恢复写边界。** 容器自描述：`MAGIC = b"FLUXREADER-BK4\0\0"`、`BACKUP_FORMAT = 4`、块目标 `BLOCK_TARGET` 1 MiB、单块上限 `BLOCK_LIMIT` 128 MiB、行数上限 `ROW_LIMIT` 1_000_000，每块自带哈希、末段是整容器摘要。恢复的写边界在 `local_sync/backup.rs::clear_for_restore`，**同一事务**内完成四件事：① DELETE **32 张表**（清单从 `ai_segments` 到 `local_sync_body_receipts`，逐项唯一无重复）；② 清理 `settings`——活动连接与凭据键（`sync_protocol`/`greader_endpoint`/`greader_username`/`greader_password`/`miniflux_token`/`ai_config`/`pending_connection_config`/`config_sync_credentials`）、`local_sync_*` 与 `folder_tombstones*` 的 GLOB、`sync_last_disconnected_account_key`，并把 `sync_last_sync`/`sync_last_entry_id` 归零；③ 重新生成本机 actor，归零 `seq`/`lamport`/逻辑修订与 lane 计数；④ 推进同步代际、重置 Fever 历史与两类发现节流键。`syncMode` 缺省回 `direct`，格式号与常量见[契约单点](contracts.md)的「便携备份格式」行；导出等待窗口的规则见下节「WebDAV 持续同步」的失败与退避说明。
+
 - **导出**：以 WAL 读快照为截止点，之后提交的前台写入不进入文件；目标文件以 `create_new` 打开，已有文件不会被覆盖。远端状态候选仍在折叠应用时先等其收敛（上限 300 秒），超时以“远端状态正在应用到本地，请稍后重试便携导出”失败。结果给出文件路径与收藏、缺正文数量。
 - **预览校验**：只读打开（Windows 上拒绝其他写入/删除共享），验证完整文件及正文引用，不修改资料库；取消选择或预览不恢复数据。
 - **确认后替换**：恢复必须携带与已审阅预览相同的摘要，校验与解析同一输入；数据在一个事务内替换，分类/源/文章新 ID 高于旧库持久高水位（含已删除行），本机同步身份重新生成。校验、文件变化或事务失败时原资料库保持可读，需重新预览。恢复会断开 RSS 与 WebDAV，AI 服务和全部凭据须重新输入；本机开机启动/关闭提示保留，非敏感 `syncMode` 偏好可恢复。
@@ -35,7 +37,11 @@ v4 按头、分类、源、文章及唯一内容记录逐块编码，验证每�
 
 “已配置连接”只说明已保存连接；“状态同步确认”“正文同步确认”分别显示后端的确认时间。本机待补正文数不是上传进度；待处理状态/待确认批次与下一重试时间分别显示。状态轮次完成不代表正文已全部到达。错误不会擦除当前可读资料，断开也保留本地数据。
 
+同步失败按 lane 记录：`localSyncPending` **不计失败**、固定 5 秒后重试（云端清单落后、状态仍在折叠、正文仍缺都归这一类）；其它失败按 `5·2^failures` 指数退避、封顶 900 秒。设置页的「下一重试时间」与该记录同源，口径见[契约单点](contracts.md)的「本地同步失败语义、退避与前台等待窗口」行。
+
 WebDAV 目录对象数、PROPFIND 响应 XML 的字节上限与解析结构预算、actor 目录与已知 actor 身份数量上限，其数值与口径见[契约单点](contracts.md)的「同步对象与响应预算」行。触及限制时本机资料仍保留，可断开后继续本机使用；重试或重连不会降低远端对象数量。若当前状态允许，用户可以另存便携备份，但容量错误本身不保证导出可立即完成。
+
+本地同步的线格式与对象命名（远端根 `.fluxreader-v3/`、清单名 `{:020}-{digest}.json`、`library.json` 的格式号与必需能力集、两处同名常量 `MAX_FIELDS`）见[契约单点](contracts.md)的「本地同步线格式与对象命名」行。三个格式号互不相同，改动前先核对：`library.json` 的 `format` 为 3、fast 意图批的 `format` 为 2、本页的便携容器为 v4。
 
 远端物理删除当前关闭，容量与远端空间治理的缺口见 [roadmap](roadmap.md#sync-correctness)。正文保留的判定与释放见[契约单点](contracts.md)的「正文保留与释放（本机）」行（本机保留期 0 为永久、上限 3650 天，未读/收藏、队项与实际 hold 继续保护）。本页只保留与备份相关的边界：SQLite 故障快照保留本机年龄，便携格式不传年龄，恢复按本机时间重新开始。
 

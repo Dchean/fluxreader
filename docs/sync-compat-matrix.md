@@ -20,6 +20,8 @@
 
 共享保护：HTTP 前还捕获源 `sync_id/lifecycle_version`，精确内容合并、GR 未读差分及 GR/Fever 权威对账提交时须仍属同一 active 生命周期；退订再重订不会接受旧生命周期的响应。失败重建映射同时保留源和字段快照。本地读/藏写入在同一事务递增各自 `read_version`/`star_version`，pull 在任何 HTTP 前捕获字段版本；落地只接受版本未变且对应字段无 pending 的结果。清队不清版本，read 的冲突不阻止无冲突 star，反之亦然。GR 权威集合失败按 read/star 字段隔离，成功侧仍可对账；Fever unread/saved 任一失败跳过该段对账。
 
+来源凭据的失效条件由 `remote_origin_e2e::proof_is_invalidated_by_identity_and_source_changes_but_not_same_value_writes` 锁定：**同值写不失效**——article ID/feed 或 source 身份/生命周期变化清证，把同样的值再写一遍不清证；清证后的意图留队等待补证，不伪装成网络失败。
+
 ## 条目身份、状态与确认
 
 | 契约 | 当前实现及边界 |
@@ -38,6 +40,8 @@
 
 冷绑定由 Content 每轮最多 2000 条轮转补证，已有证明的状态变化不新增 origin 请求。GR 已有未读消失候选仍通过 contents 确认目标存在，该请求在 State 许可内。未完成订阅绑定或墓碑判断未知时，两通道都不发条目/权威集合请求。Fever 仍要求 unread/saved 成对成功，失败时已绑定 flags 连正文页也不得改写。
 
+ACK 的读回要求（主目标存在且目标态一致才算确认）由 `sync_ack_verification_e2e` 覆盖，与本段上表「ACK 不等于已应用」是同一规则的两面：读回缺项、重复 ID 与非法回包都保留待重试，不猜目标已删除。
+
 ## 分页、回补与持久边界
 
 | 路径 | 获取预算 | 提交与恢复 |
@@ -54,6 +58,8 @@ GR/Fever 协议响应使用 16 MiB 流式读取硬界，含解压后的大小。
 认证重试累计首轮已提交变化与统计，只过滤已恢复的认证故障。首轮非认证 SQL/协议错误继续作为注明“当时状态”的历史事实保留；重试成功不把旧“待重试”文案冒充当前队项状态。远端已接受但本地确认出队失败时明确报告，队项留待重试。
 
 GR/Fever 会话的每次实际读取/写请求前复核账号代次；GR 惰性 action token 返回后、POST 前再次复核，文章 edit-tag 还核对本次计划的来源凭据。Fever 保持逐 ID mark 和 50 ID 分块 ACK，51 条为 51 次 mark + 2 次读回；api_version<4 时每个收藏目标在 mark 前另有 1 次 with_ids 收藏态探测。断开后阻止新请求；已发写入或认证无法撤回。订阅 outbox 断开保留同账号意图，同身份重连可重绑代际后恢复；换身份按现有规则清账。
+
+断开时的清理范围由 `account_lifecycle_e2e::disconnect_purges_miniflux_data_but_keeps_local` 锁定：**远端数据先清、本地保留**——远端侧资料被移除，本地直连读藏与已读收藏仍在本机；同一路径上的缓存清理（只清未收藏且按发布年龄、AI 字段单独清理）由 `account_lifecycle_e2e::cache_cleanup_articles_respects_star_and_age` 与 `cache_cleanup_ai_only_clears_ai_fields` 覆盖。
 
 429 与 Retry-After 退避由 `sync_http.rs` 的 `send()` 统一处理：按请求 origin（协议、主机与端口）在进程内记录冷却；429 或带 Retry-After 的 503 触发，Retry-After 接受整数秒或 RFC2822 日期（日期按当前时刻折算），缺失或非法取 60 秒，结果下限 1 秒；503 无 Retry-After 不建立冷却。冷却期内同 origin 的新请求不发送，直接返回 `rateLimited`；该拒绝不睡眠等待，也不丢弃已持久化的本地意图。冷却只延长不缩短，进程重启清空；仅 GR/Fever 走该入口，WebDAV 传输不经过它。
 
@@ -91,6 +97,8 @@ WebDAV 与活动 RSS 账号互斥。本地源按创建归属/原本地历史进�
 
 WebDAV 目录对象数与 actor 数量上限、PROPFIND 响应 XML 的字节读取上限及解析预算（节点、深度、事件、属性、文本）的数值与口径见契约单点「同步对象与响应预算」；各 actor 的 `state/manifests/`、`body/manifests/`、`intents/` 分开计数。字节超限提示会区分 Content-Length 与流式接收并标明目录位置；数量超限与身份格式错误分别报告。容量失败保留本机资料，可继续本机使用；重试或重连不会改变远端容量，可行时再另存便携备份也不代表能缩小远端对象集合。对象预算的权威定义见[契约单点](contracts.md)的「同步对象与响应预算」。
 
+本地同步的线格式与对象命名、寄存器类型与容量、云端库协商三组边界只在[契约单点](contracts.md)的「本地同步线格式与对象命名」「本地同步寄存器类型与容量」「云端库协商、会话超时与建库竞态」三行定义：远端根 `.fluxreader-v3/`、清单名 `{:020}-{digest}.json`、`library.json` 的 `format` 必须为 3 且必需能力集必须**恰好等于** `{"intent-batches-v1","complete-receipts-v1"}`（多一项或少一项都整库拒绝），寄存器键只能是 `s`/`g`/`a` + 32/64 hex。本节不复制这些数值与拒绝口径。
+
 候选正文目录分页、内容唯一分块，便携 v4 从同一内容身份导出流式包。新库恢复新 actor 和主键高水位，断开凭据与旧队列。详细协议职责、真实备选和存储边界见[资料库决定](../.agents/archive/legacy-workflow/notes/implemented/architecture/2026-11-09-纯本地资料库同步与便携恢复.md)，独立 WAL 连接的事务前提见[写预留决定](../.agents/archive/legacy-workflow/notes/implemented/architecture/2026-11-09-多连接SQLite写预留与原子设置.md)。
 
 早期真实 WsgiDAV 生产入口测试仅覆盖当时版本，不能背书之后的正文目录/原子设置/WAL 改动。完整规模、HTTP SLO 和原生窗口尚未验收；当前版本结果与剩余条件见 [roadmap](roadmap.md)。
@@ -100,6 +108,8 @@ WebDAV 目录对象数与 actor 数量上限、PROPFIND 响应 XML 的字节读�
 2026-11-07 用未改动的生产 live 测试（客户端基线 `dev@1bb698c` 加修复后的固定 `snapshot-cd`）在固定 Miniflux 2.3.5 与 FreshRSS 1.30.4 上各跑 2 源 120 篇合成文章：GR 3 项（认证/订阅、ID/正文、收藏写回恢复），Fever 4 项（认证/订阅、未读/收藏/条目、读藏写回恢复及空临时库的完整同步），逐项恰 1 passed 且 exit 0，完整未读/收藏 ID 集合前后相同。
 
 完整同步实测只覆盖 Fever 引擎的 2 源 120 篇落库，不外推为 GR 引擎已跑完整同步。FreshRSS 在该配置下根地址自动发现失败、显式 `/api/greader.php` 通过，该失败不被显式路径的成功关闭，结论限定当前服务器路由形态。两套服务端均未覆盖其他版本、反代、多设备并发与全部异常输入；这是一次性定向运行证据，不替代安装版/WebView2、真实用户库与最终集成门禁；运行地址、构建版本与逐项输出未随库留存。
+
+端点自适应的顺延规则只在候选返回 **404** 时生效：其余状态码（含 401/403/400/5xx）立即认定为正确路径并报真实码，候选与缓存语义见[契约单点](contracts.md)的「端点自适应候选与失败语义」行。按该规则解释 FreshRSS 那次根地址自动发现失败，**不是通用规则**，也不代表其他服务端路由形态会同样失败。
 
 ## 验证入口与边界
 
