@@ -20,7 +20,7 @@
 3. **快照 `VACUUM INTO` → `.partial` → quick_check → 原子改名**，保留 10 份；不做应用内覆盖式恢复。→ `src-tauri/src/db/backup.rs`
 4. **便携 v4：预览验全容器摘要，恢复单事务替换**并重生成 actor/主键高水位、清凭据与运行队列。→ `src-tauri/src/local_sync/backup.rs`
 5. **分类墓碑按 `account_key` 写入/回收**，空 key 全局生效；读取失败就失败关闭、跳过导入。→ `src-tauri/src/db/folders.rs`
-6. **外链只经 `openExternalWithFeedback`，仅 HTTP/HTTPS**；主页面只放行应用 origin。→ `src/lib/external.ts`、`src-tauri/src/navigation.rs`
+6. **外链只经 `openExternalWithFeedback`，仅 HTTP/HTTPS**；主页面只放行应用 origin（**开发态另放行回环 dev origin**）。**红线原文见 `AGENTS.md` 全局红线 7，此处只描述实现落点。** → `src/lib/external.ts`、`src-tauri/src/navigation.rs`
 7. **预算不放大：** 图片抓取/IPC/在途预留各 25 MiB、抓取路径 16 MiB；WebDAV XML 与批 256 KiB、单次 get ≤4 MiB；本地正文 32 MiB。→ `docs/contracts.md` 的预算行
 8. **AI 只用 OpenAI 兼容协议。** Base URL / Key / 模型由用户填；**不预填默认模型、不探测端点**，模型为空则零请求。→ `src-tauri/src/ai.rs`
 9. **URL 归一化只做无损压缩。** `query` 含无法解码为 UTF-8 的百分号字节（老站点 GBK 链接）时**不重建该 query**、保留原始字节：`form_urlencoded` 解码会把 `%FF` 与 `%FE` 都换成同一个 U+FFFD，两篇不同文章因此会被判成一篇；scheme/host/path 归一照旧。→ `src-tauri/src/db/url_norm.rs`

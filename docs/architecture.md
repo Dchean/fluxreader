@@ -98,3 +98,19 @@ RSS 服务同步（`sync/`）与纯本地 WebDAV 同步（`local_sync/`）互斥
 - 写回滚失败、`ROLLBACK TO`/`RELEASE` 失败或事务仍 active 时，该文件进入 failed-closed 并拒绝后续写入，直到进程重启；不把恢复失败提交成成功。
 - 维护路径使用 `try_database_work` 的非阻塞准入，遇忙即跳过，不推进 retention 游标。
 - 前台响应与大库 SLO 不由锁类型或单次 slice 时长推断；性能边界见 [performance.md](performance.md) 与 [roadmap](roadmap.md)。
+
+## 宿主安全边界（CSP/capabilities/导航/冷启动）
+
+四件套共同构成宿主安全边界，缺一项即不成立：CSP 指令集、`capabilities/default.json` 的主窗口权限集、单窗口 `visible: false` 配合 `openExternalWithFeedback` 仅放行 http/https 外链、冷启动首显序列。
+
+- **CSP 指令集**在 `src-tauri/tauri.conf.json` 的 `app.security.csp`：`default-src`/`connect-src` 只放应用自身与 `ipc:`（`http://ipc.localhost`），`img-src`/`media-src` 放 `http:`/`https:`/`data:`/`blob:`，`frame-src` 只放 `http:`/`https:`，`style-src` 允许内联，`object-src`/`base-uri`/`form-action` 为 `'none'`。`frame-src` 与 `sanitize.rs::IFRAME_HOSTS` 是两个层次：前者按 scheme 放行 iframe 地址，后者按域名放行，改一侧必须同改另一侧。
+- **主窗口权限集**在 `src-tauri/capabilities/default.json`：只挂 `main` 一个窗口，权限只有窗口控制（最小化、最大化切换、关闭、拖拽、查询是否最大化）、`opener:default`、`autostart` 三项与 `notification:default`。新增能力必须同改这里，否则前端调用会被宿主拒绝。
+- **单窗口与外链**：`tauri.conf.json` 只有一个 `main` 窗口且 `visible: false`，首次显示由启动序列负责；外链一律经 `src/lib/external.ts::openExternalWithFeedback`，只接受 http/https，主页面导航只放行应用 origin。
+- **冷启动首显**：`src-tauri/src/window_startup.rs::restore_and_show` 是唯一的「恢复几何 → 显示」协调点，最终显示阶段三步顺序固定——保存态为最大化时先原生 `ShowWindow(SW_SHOWMAXIMIZED)`，再 `show()` 同步可见缓存，最后 `maximize()` 对齐标志（见 `final_show`／`wants_native_maximized_first`）；恢复失败回退居中后**仍然显示**，显示失败向上报错但不 panic（应用仍可经托盘唤起）。模块单测只锁协调顺序与回退，真实首见序列属原生驱动验收，不由单测冒充。
+
+### 导航判据与开发态例外
+
+- `src-tauri/src/navigation.rs::allows_navigation` 的判定对象是**主 frame**：只接受与应用 origin（Windows 上是 `http://tauri.localhost`，`use_https_scheme` 窗口为 https 变体）同 scheme/host/port 且不带凭据的 URL。Windows 的 `NavigationStarting` **只约束主 frame**，iframe 不受它约束、由 CSP 的 `frame-src` 放行——两处是不同层的边界，不许互相替代。
+- dev 下**额外放行回环 dev origin** 是实现事实：`tauri::is_dev()` 为真且 `config.build.dev_url` 指向回环地址时，`local_dev_origin` 只认 `http`/`https` + `localhost`/`127.0.0.1`/`[::1]` + 无凭据，再按 `same_origin` 与目标比对放行。该分支只存在于 dev，发布构建不含这块放行。
+- **红线原文见 `AGENTS.md` 全局红线 7，此处只描述实现落点。**
+- 锁定方式：`navigation_e2e` 的两个用例 `production_plugin_callback_uses_runtime_config`（应用 origin 放行、dev URL 按 `is_dev` 判定、外部目标一律拒绝）与 `production_plugin_callback_respects_https_window_origin`（`use_https_scheme` 切换 origin）跑的是**运行时插件回调**，不是静态 CSP 文本；CSP 文本与 `capabilities/default.json` 本身**无自动检查（显式）**。

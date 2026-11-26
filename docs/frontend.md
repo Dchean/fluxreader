@@ -5,7 +5,7 @@
 ## 规模与分层
 
 - 源码：`src/` 下 81 个 `.ts/.tsx`。样式只有三处：`src/styles/base.css`（主样式）、`src/styles/tokens.css`（令牌）、`src/index.css`（入口）。无 CSS Modules，类名为全局命名。
-- 令牌层：35 个 `--token` 全部有 `var()` 消费，无闲置令牌；令牌只定义在 `tokens.css` 与 `base.css`。
+- 令牌层：35 个 `--token` 全部有 `var()` 消费，无闲置令牌；令牌只定义在 `tokens.css` 与 `base.css`。令牌结构是 `data-theme × data-palette` 的属性选择器交叉矩阵：dark/light 两套各配 blue/zinc/purple/emerald/terracotta，**新增调色盘必须同时补浅/深两块**；`--nav-selected-bg` 只在 dark 的 blue/purple/emerald/terracotta 四个调色盘块定义，dark zinc 与全部 light 块不定义、走 `base.css` 的 `var(--nav-selected-bg, var(--accent))` 回退；另有一个**没有 palette 的 `:root[data-theme="light"]` 浅色基线块**，改它会一次性改掉所有浅色主题基线。L2 令牌与计算样式**无独立门禁**，也没有主题令牌矩阵断言。
 - 控件层：雏形在 `src/components/primitives.tsx`：`Switch`、`SwitchInline`、`SwitchTrack`、`FluxDropdown`、`AiModeSelect`、`SettingCard`、`ConfirmDialog`、`ModalOverlay`。控件层非统一实现，改动时按模块处理。
 - 复合块：无统一层。复合结构分散在页面组件内：`Timeline` 的五种卡片（`ArticleCard`、`SocialCard`、`GalleryCard`、`PodcastCard`、`NotifCard`）与独立行项 `TimelineRowItem`，其中社交/通知卡复用局部译文状态行 `CardTranslationStatus`，各自持有显隐状态、正文/译文渲染和事件；`Overlays` 的七个弹窗（`SearchModal`、`Lightbox`、`NewCategoryModal`、`AddFeedModal`、`EditFeedModal`、`RenameCategoryModal`、`CloseAskDialog`），其中 Add/Edit Feed 的摘要与翻译模式字段复用局部无状态呈现块、各自表单持有状态与提交；`SyncTab` 的分区、`PlayerBar` 的全屏覆盖层。
 - 阅读操作：`src/store/selectors.ts` 的 `selectReaderFulltextAction` 是 Reader 工具栏和文章右键菜单共享的全文入口判据；入口资格、恢复/提取忙态与展示标签由该 selector 统一计算。
@@ -21,7 +21,7 @@
 
 - `src/App.tsx`：`App`、`ToastPill`
 - `src/components/Timeline.tsx`：`Timeline`；卡片 `ArticleCard`、`SocialCard`、`GalleryCard`、`PodcastCard`、`NotifCard`；局部共享译文状态行 `CardTranslationStatus`；行项 `TimelineRowItem`
-- `src/components/Overlays.tsx`：`SearchModal`、`Lightbox`、`NewCategoryModal`、`AddFeedModal`、`EditFeedModal`、`RenameCategoryModal`、`CloseAskDialog` 及各 `*ModalBody`
+- `src/components/Overlays.tsx`：`SearchModal`、`Lightbox`、`NewCategoryModal`、`AddFeedModal`、`EditFeedModal`、`RenameCategoryModal`、`CloseAskDialog` 及各 `*ModalBody`（`CloseAskDialog` 的「遮罩/Esc 只取消、只有显式按钮提交关闭」与 `Lightbox` 的浮层自身 Esc 判序见[契约单点](contracts.md)的「浮层与键盘判序（Escape/IME/关闭询问）」行）
 - `src/components/PlayerBar.tsx`：`PlayerBar`、`PlayerFullOverlay`
 - `src/components/primitives.tsx`：见"控件层"
 - `src/components/Reader.tsx` / `src/components/ReaderProse.tsx`：`Reader`、`ReaderProse`

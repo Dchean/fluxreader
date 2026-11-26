@@ -41,3 +41,4 @@
 - **规则**：跑 `cargo check/clippy/test` 前，把 `TEMP`/`TMP` 指到工作区内的可写目录（如 `tmp/rctest`），并让 `RC` 指向 `tmp/rust-env` 里的 `llvm-rc.exe`。
 - **错因**：`C:\WINDOWS\TEMP` 对非提权会话不可写、会话级 scratch 对子进程不可写，`llvm-rc`/`clang-cl` 会报 `Unable to create temp file: Permission denied`，表现为 `tauri-winres` 构建脚本 panic（`RC.EXE failed to compile specified resource file`）——看起来像代码挂了，其实是环境前置。
 - **Done right**：`$env:TEMP=$env:TMP="<repo>\tmp\rctest"`，`$env:RC="<repo>\tmp\rust-env\tools\llvm-mingw-*\bin\llvm-rc.exe"`，再跑门禁。`embed_resource` 只认 `rc.exe` 或 `$RC`，光把 llvm 目录加进 PATH 不够。
+- **现象对照**：`find_resource_compiler`/`resource_compiler_works` 找不到编译器时只打 `cargo:warning`，测试 exe 在 `main` 前退出且输出很静默，容易误判成代码挂了；对应对照见 `docs/development.md`「常见故障」的 `rc.exe` 条。

@@ -12,6 +12,8 @@
 - 隔离环境里跑 Cargo 时通常前置 `C:\Users\<user>\.cargo\bin` 到 `PATH`，并设 `CARGO_NET_OFFLINE=true`；不要在没有授权时联网更新依赖。
 - 本机临时证据放忽略的 `tmp/`，内容随任务变化，**不在文档里枚举目录清单**（枚举会过期）；需要长期保留的结论摘要登记到 [审计记录](audits.md)。
 - 需要验证原生宿主的界面行为时，用 debug 构建 + 三个环境变量把运行环境整体隔离到工作区：`FLUXREADER_DATA_ROOT=<repo>\tmp\app-data`（应用数据目录，含 SQLite 与 backups）、`WEBVIEW2_USER_DATA_FOLDER=<repo>\tmp\wv2-profile`（WebView2 profile）、`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<port>`（供 CDP 附着）。三者缺一会分别表现为：写用户真实资料库、WebView2 建 profile 失败、无法自动化。`FLUXREADER_DATA_ROOT` 只在 debug 构建生效，发布构建忽略它；它同时让 debug 构建**不挂** `tauri_plugin_log`（日志只走 stdout）。`FLUXREADER_TEST_ROOT` 是 Rust 测试临时根（`db/migrations.rs`/`db/writer_tests.rs`/`sync/entries.rs` 优先读，缺省回退系统临时目录）。
+- 构建与开发服务器（`vite.config.ts`）：`build.target` 固定 `chrome120`（Tauri 窗口用系统字体渲染，不做浏览器兼容降级）；`server` 固定 `port: 5173` + `strictPort` + `host: 'localhost'`（`devUrl` 写死 5173，`host: true` 会变成全网卡监听，`strictPort` 防止端口被占后静默漂移）；`watch.ignored` 忽略 `**/src-tauri/target/**` 与 `**/tmp/**`——两处都含运行期被独占持有的文件（cargo 产物 `.exe`、SQLite `-wal`、Edge profile 的 Cookies），不忽略会让 watcher 以 `EBUSY` 崩掉。
+- 测试与发布脚本的环境变量族（除上面的 `EDGE_PATH`/`CHROME_PATH`）：`UI_LAYOUT_TRACE`（`none`/`viewport`）、`UI_LAYOUT_MUTATION`、`UI_LAYOUT_CHECK_GROUP`（`all`/`gallery`）、`UI_LAYOUT_VIEWPORTS`、`UI_LAYOUT_FAULT`（`none`/`bootstrap-error`）、`UI_LAYOUT_FAULT_DELAY_MS`、`UI_LAYOUT_EVIDENCE_DIR`、`COMPONENT_WATCHDOG_MS`。**只供测试与发布脚本使用，产品运行期不读这些变量**。
 
 ## 门禁与 CI job 对应
 
@@ -22,6 +24,7 @@
 | 前端状态回归 | `npm run test:frontend` | 本地与 CI | Lint, build & frontend regressions |
 | 组件真实挂载回归 | `npm run test:components` | 本地与 CI | Lint, build & frontend regressions |
 | 发布脚本回归 | `node --test tools/release/release.test.mjs` | CI；本地在改 `tools/release/` 时按需跑 | Lint, build & frontend regressions |
+| 发布脚本本体 | `node tools/release/release-lib.mjs preflight`／`validate-checkout`／`validate-artifacts`／`publish` | 仅 Release 工作流（tag ref）；**不是 npm 门禁** | `release.yml` 的 `preflight` 与 `build` 两 job；自身回归是 `node --test tools/release/release.test.mjs` |
 | 布局/交互真实浏览器 | `npm run test:ui-layout` | 本地与 CI（windows-latest） | UI layout & social hydration (Edge CDP) |
 | 文档结构（索引/链接/锚点/行号禁令） | `npm run docs:check` | 本地与 CI | Lint, build & frontend regressions |
 | Rust 格式 | `cargo fmt --all -- --check`（`src-tauri/`） | 本地与 CI | Check & test Rust (src-tauri) |
@@ -42,7 +45,17 @@
 - **布局/交互回归**（`tools/ui-layout-regression.mjs`）：真实 Edge headless + CDP，覆盖五布局、社交流式正文、画廊两视口、J/K 与 Tab/Space、模态焦点、窄窗与 reduced-motion；失败证据由 CI artifact 上传。
 - **Rust 单元与集成**：`src-tauri/src/` 内的 `#[cfg(test)]` 模块与 `src-tauri/tests/` 的端到端/受控 HTTP 测试；运行 `cargo test --no-fail-fast` 覆盖全部未忽略目标。
 - **单文件人工回归入口**：`tools/ai-lifecycle-regression.mjs`、`tools/ai-policy-regression.mjs`、`tools/gallery-media-regression.mjs` 未接入 npm scripts 与 CI，按需人工运行，不作为统一门禁。
+- **人工桩与无登记的手跑用例**：`tools/mock_ai_server.py` 是本地 AI 桩（默认端口 8123，提供 `/v1/models` 与 `/v1/chat/completions` 的 SSE），不在任何 npm 门禁或 CI 内，没有真实 Key 时手跑；`tools/frontend-tests/reading-session.test.mjs` 是 `node:test` 文件但没有任何 runner 登记（`tools/component-tests/reading-session.test.mjs` 是同名的另一份、由 `tools/component-regression.mjs` 注册），只能手跑。
 - **容量与真实服务端**：`#[ignore]` 的 10k distinct-body、50k 正文容量与 live 服务端测试按任务单独运行；50k 状态初始分片是普通 `#[test]`，随 CI 全量执行。当前规模验证标准见 [performance.md](performance.md)。
+
+### 测试运行器的装载与别名契约
+
+- 装载链：`tools/test-loader.mjs` 把 `@tauri-apps/api/core` 与 `@tauri-apps/plugin-opener` 换成 mock，`CORE_MOCK` 里 `invoke` 直接调 `globalThis.__INVOKE__`、`isTauri()` 恒真、`Channel` 是桩，并给**无扩展名的相对 import 强加 `.js`**（它面向 `dist-test` 产物）。因此驱动脚本必须先设好 `__INVOKE__` 再 import store：没设时任何 IPC 调用当场 `TypeError`。
+- 别名：`tools/ui-loader.mjs::STORE_ALIAS` 的 6 项（`store.ts`、`lib/api.ts`、`lib/imageProxy.ts`、`lib/coverImage.ts`、`lib/readingPosition.ts`、`components/settings/aiConfig.ts`）把源码路径指向 `dist-test` 的同名产物，且**必须先于链上其它 loader 解析**。漏一项不会报错——组件与断言各持一份实例、回归照样绿，所以新增「组件与 store 必须共享单例」的模块时要同步收进这张表。
+- 编译面：`tsconfig.test.json` 的 `include` 列 12 条入口、`outDir` 为 `dist-test`、`rootDir` 为 `src`；`test:frontend` 与 `test:components` 都先跑 `tsc -p tsconfig.test.json`。
+- 假后端与断言记账：`tools/frontend-tests/harness.mjs` 提供 `installSmokeBackend`／`installMainBackend`（阶段一冒烟域用前者，主域入口先 `await useMainBackend()`）与 `resetStore`／`overrideGlobal`；`ctx.S` 是全部跨用例可变状态的唯一拥有者，域模块只经 `ctx` 读写；断言一律记在 `ctx.check`（既有）／`ctx.checkNew`（新增）两个账本上。
+- 登记表：`tools/frontend-regression.mjs` 的 `DOMAINS`（`d0`–`d20`）是前端域的手工登记表，**新域不登记即永不执行**；组件回归 `tools/component-regression.mjs` 的 `groups`（`business`／`selfcheck`）同样是手工 import 表登记，`selfcheck` 用黑盒探针验证 runner 自身。两处都是枚举表，不写成数量断言。
+- 测试 ↔ 契约的对应表见 docs/tests.md（纯文本指路，B5 才建该篇）。
 
 ## 证据纪律
 
@@ -62,3 +75,4 @@
 - **cargo 不在 PATH**：隔离环境激活后仍可能需要把 `C:\Users\<user>\.cargo\bin` 前置；命令报 `cargo not found` 时先查 PATH，不要重装工具链。
 - **测试临时目录**：容量/Rust 测试需要可清理的 `TEMP` 与测试根；隔离环境构建产物统一进 `tmp/rust-env/target-xwin-msvc/`，不要把构建产物提交。
 - **TEMP/TMP 指向仓库内 → 布局门禁红**：`npm run test:ui-layout` 用系统临时目录放 Edge profile；`TEMP`/`TMP` 指到仓库内时 profile 落在仓库里，Vite 的 FSWatcher 撞上 Edge 持有的 `Default\Network\Cookies(-journal)` 报 `EBUSY` 并退出，页面懒加载的入口模块（`/src/mockData.ts` 等动态 import）取不回来 → 出现 `.bootstrap-error`、splash 不消失（「首屏没有 `.app-root`」是更早基线 `759b220` 的形态，不是本条当前症状）。runner 现在在清理证据之前先判定系统临时目录：落在仓库内就直接拒绝并给出可执行提示（「TEMP/TMP 指向仓库内…请把 TEMP 与 TMP 都指向仓库外目录后重跑」，并在文案里说明本次解析用的是 `TEMP` 还是 `TMP`），既不静默回退到别的目录，也不再跑满两轮慢超时。修前红在基线 `fe8ca54` 取得（当时同一工作树另有他人 9 个纯注释未提交文件），日志 `tmp/r1-gate-2026-11-19/01-before-temp-inside.log`：exit 1、约 81 s、`splash 消失 期间检测到 .bootstrap-error`，metrics 的 `vite.output` 含 `EBUSY` 且 `vite.exited` 为空。修后快速失败在 `5f50cea` 取得，日志同目录 `02-after-temp-inside.log`：exit 1、约 0.6 s、输出上述提示，且上一次的 `metrics.json` 未被删除。把 `TEMP`/`TMP` 指回仓库外再跑。性质：本机运行验证，原始日志留 `tmp/`，不入库。
+- **找不到 `rc.exe` 时测试 exe 在 `main` 前失败且输出很静默**：`src-tauri/build.rs::find_resource_compiler`／`resource_compiler_works` 依次试 `RC` 环境变量、`rc.exe`、`llvm-rc.exe` 与 `vswhere` 找到的 `Hostx64` `rc.exe`，把 `tests/test-manifest.xml` 链进测试目标；全都找不到时只打 `cargo:warning`，表现为测试二进制在 `main` 之前就退出、几乎没有输出。操作式（`TEMP`/`TMP` 与 `RC` 的设值）见 [防坑教训](../.agents/LESSONS.md) 第 8 条。

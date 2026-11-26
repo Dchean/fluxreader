@@ -19,6 +19,8 @@ tag 逐版推送，等本版完成后再推下一版；Release 用全局并发�
 
 main bump 后 dev 版本短暂落后是分支内容一致约定的临时例外。下一次 dev 开发前将 main 合回 dev，使版本文件重新对齐。
 
+发布脚本本体是 `tools/release/release-lib.mjs`，四个子命令与 `release.yml` 的 job/step 一一对应：`preflight` ↔ `preflight` job 的「Validate annotated tag, main ancestry and all version files」；`validate-checkout` ↔ `build` job 的「Recheck fixed checkout and tag before building」；`validate-artifacts` ↔ `build` job 的「Validate installer names, versions and contents」；`publish` ↔ `build` job 的「Upload, verify and publish draft release」。`validateProjectVersions` 校验 5 个文件 6 个值：`package.json`、`package-lock.json` 的根与本包各算一值、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`Cargo.lock` 的 app 包。产物名必须匹配 `^FluxReader_{ver}_x64-setup\.exe$` 与 `^FluxReader_{ver}_x64(?:_[A-Za-z0-9.-]+)?\.msi$`（msi 允许语言后缀）。它们只跑在 tag ref 上，**不是 npm 门禁**；自身回归是 `node --test tools/release/release.test.mjs`。
+
 ## 说明来源与格式
 
 新版本 Release 正文以 annotated tag 附注为唯一来源。工作流通过 GitHub API 读取 tag 对象 `message` 并原样传递；轻量 tag 或空附注会失败。附注作为数据编码传递，不插进 shell 命令。手动重试同样只能在 tag ref 上运行：`gh workflow run release.yml --ref vX.Y.Z`；在分支上手动运行会失败。
