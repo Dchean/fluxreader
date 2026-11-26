@@ -11,7 +11,7 @@
 | 改前端状态、交互或组件 | [架构](architecture.md) 的前端结构与数据流 | [开发与门禁](development.md) 的测试分层、`src/store/internals.ts` |
 | 改 AI 生成、缓存或验签 | [契约单点](contracts.md) 的"正文与 AI 产物身份" | [当前缺口](roadmap.md) 的 AI 段、`ai.rs` / `commands/ai.rs` |
 | 改备份、便携导出、WebDAV 本地同步 | [备份与恢复](backup.md) | [同步兼容矩阵](sync-compat-matrix.md) 的 WebDAV 段、[契约单点](contracts.md) |
-| 改门禁、测试或工具链 | [开发与门禁](development.md) | [维护与文档纪律](maintenance.md) 第 8 节 |
+| 改门禁、测试或工具链 | [开发与门禁](development.md) | [维护与文档纪律](maintenance.md) 第 8 节、[测试入口与契约锁定映射](tests.md) |
 | 做发布 | [发布流程](release.md) | [开发与门禁](development.md) 的 CI 对应表 |
 | 定位"这个功能在哪、改了会影响谁" | [契约单点](contracts.md) | [架构](architecture.md) 的模块与依赖方向 |
 | 查已知缺口或什么没验证 | [当前缺口](roadmap.md) | 对应主题篇的"验证边界" |
@@ -34,6 +34,7 @@
 | [当前缺口](roadmap.md) | 仍成立的开放缺口、接受的边界与未验收范围 | 各条目的主题篇 | 缺口关闭、新增或范围变化 | 2026-11-19（基线 30cfd65） |
 | [审计记录](audits.md) | 各轮审计与证伪的结论摘要、基线、证据位置与复跑入口 | `tmp/` 证据 | 新一轮审计或结论状态变化 | 2026-11-21（基线 4c5d8a2 + S4a 冻结工作树；产品首审、闭环独审与最终登记核对） |
 | [前端结构台账](frontend.md) | 组件清单、类名账目、令牌使用与动态拼接契约、控件层现状 | `src/components/`、`src/store/`、`src/styles/`、`src/lib/syncPill.ts` | 增删组件、类名体系或令牌变化 | 2026-11-20（基线 d40c4f1；社交/通知卡局部译文状态行；类计数口径见本篇） |
+| [测试入口与契约锁定映射](tests.md) | 测试 ↔ 契约锁定的对应表、自动与手工执行的边界、`#[ignore]` 分布、前端三通道与组件回归 | `src-tauri/tests/`、`tools/frontend-tests/`、`tools/component-tests/`、`tools/ui-layout-regression.mjs` | 新增、删除或改名任何测试或测试组 | 2026-11-26（基线 67d8ebf；新增本篇） |
 
 本页（索引）最近核对：2026-11-21（基线 4c5d8a2 + S4a 冻结工作树；AI 契约与审计登记的局部索引核对）；各篇「最近核对」的填写口径见 [维护与文档纪律](maintenance.md) 第 7 节。
 
