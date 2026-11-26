@@ -40,7 +40,7 @@
 
 ## 决定记录
 
-`.agents/archive/legacy-workflow/notes/` 是**历史归档**：只在追溯「当初为什么这么定」时读，**读到的任何内容都不是当前事实**，日常不读；仍约束当前代码的契约以 `docs/contracts.md` 与各主题篇为准；普通局部修复不新增笔记；缺陷原因与防重边界已并入架构主题篇。每篇按 lifecycle/class 路径保存，结构见 [AGENTS.md](../AGENTS.md)。
+`.agents/archive/legacy-workflow/notes/` 是**历史归档**：只在追溯「当初为什么这么定」时读，**读到的任何内容都不是当前事实**，日常不读；仍约束当前代码的契约以 `docs/contracts.md` 与各主题篇为准；普通局部修复不新增笔记；缺陷原因与防重边界已并入架构主题篇。每篇按 lifecycle/class 路径保存，结构见 [AGENTS.md](../AGENTS.md)。本段路径指 `.agents/archive/legacy-workflow/notes/`；**源码注释里若仍写 `.agents/notes/…`，一律按旧路径处理**（该目录已不存在，见 [当前缺口](roadmap.md) 的「文档待办」）。**契约的出处只能是 `docs/` 的契约行或代码里的断言测试；代码注释不是契约出处。**
 
 - [架构与跨模块契约](../.agents/archive/legacy-workflow/notes/implemented/architecture/)
 - [功能取舍](../.agents/archive/legacy-workflow/notes/implemented/feature/)

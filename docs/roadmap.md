@@ -82,6 +82,7 @@
 | `docs/contracts.md` | URL 归一化的非 UTF-8 边界 | 含非 UTF-8 百分号字节的链接不再享受 query 参数剥离：同一文章的不同 utm 变体会显示为不同条目（宁可重复，不可误合并） | 2026-11-23 | 去重键改动或老站点兼容问题时 |
 | `src-tauri/src/db/backup.rs` | `automatic_backup_retention_preserves_symlinks` 的文档注释 | 注释称 CI（windows-latest）仍覆盖真实文件 symlink 路径；该测试本身**没有** `#[ignore]`（带 `#[ignore]` 的是 `db/writer_tests.rs::writer_windows_symlink_alias_resolves_actual_file_identity`），夹具在 Windows 走 `create_fixture_reparse_point`（`cmd /C mklink /J` 目录 junction，注释写「no environment here creates a real file symlink」），只有 unix 才 `std::os::unix::fs::symlink`；真实文件 symlink 路径仍无覆盖，目录 junction 只是等价 reparse-point 夹具（与 `docs/audits.md` 2026-11-21 X10 行一致） | 2026-11-19 | 备份保留测试或该注释被触碰时 |
 | `docs/sync-compat-matrix.md` 与 `docs/roadmap.md` | matrix「真实服务端的限定实测」段 vs 本页「当前组合的真实协议部署」条目 | 真实部署基线标识不一致：matrix 记客户端基线 `dev@1bb698c`，本页记「只对应 5dc3 基线」；需统一标识或各自注明指代（哪个是实测产物、哪个是范围声明） | 2026-11-19 | 下次触碰真实部署证据或这两篇时 |
+| 源码注释（`src`、`src-tauri/src`） | `// Note:` 引路注释指向 `.agents/notes/…` | **整体失效**：`.agents/notes/` 不存在，现址是 `.agents/archive/legacy-workflow/notes/`。实测 `// Note:` 直线引路 **104 行 / 59 文件**、全部提及 **188 行 / 85 文件**（`src` 82/44、`src-tauri/src` 106/41）；复算 `Select-String -Path (Get-ChildItem src,src-tauri\src -Recurse -File).FullName -Pattern '//\s*Note:.*\.agents/notes'`（行数取 `.Count`、文件数取 `Path` 去重、全集扫描不加 `-Include`；把 pattern 换成 `'\.agents/notes'` 得 188 行 / 85 文件）。影响：凡「只被注释记录」的契约，其理由链不可达。**处置方向留下一轮代码批**：优先把注释改指 `docs/` 的契约行（104 行属代码改动），或另拍板建 `.agents/` 转发件；本轮只登记，不改源码注释 | 2026-11-26 | 下一轮代码批（改源码注释）或 `.agents/` 结构变动时 |
 
 <a id="maintenance"></a>
 ## 维护边界

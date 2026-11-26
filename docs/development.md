@@ -55,7 +55,7 @@
 - 编译面：`tsconfig.test.json` 的 `include` 列 12 条入口、`outDir` 为 `dist-test`、`rootDir` 为 `src`；`test:frontend` 与 `test:components` 都先跑 `tsc -p tsconfig.test.json`。
 - 假后端与断言记账：`tools/frontend-tests/harness.mjs` 提供 `installSmokeBackend`／`installMainBackend`（阶段一冒烟域用前者，主域入口先 `await useMainBackend()`）与 `resetStore`／`overrideGlobal`；`ctx.S` 是全部跨用例可变状态的唯一拥有者，域模块只经 `ctx` 读写；断言一律记在 `ctx.check`（既有）／`ctx.checkNew`（新增）两个账本上。
 - 登记表：`tools/frontend-regression.mjs` 的 `DOMAINS`（`d0`–`d20`）是前端域的手工登记表，**新域不登记即永不执行**；组件回归 `tools/component-regression.mjs` 的 `groups`（`business`／`selfcheck`）同样是手工 import 表登记，`selfcheck` 用黑盒探针验证 runner 自身。两处都是枚举表，不写成数量断言。
-- 测试 ↔ 契约的对应表见 docs/tests.md（纯文本指路，B5 才建该篇）。
+- 测试 ↔ 契约的对应表见 [测试入口与契约锁定映射](tests.md)。
 
 ## 证据纪律
 
