@@ -1,6 +1,6 @@
 # 拍板清单（产品死规矩 + 架构边界）
 
-每条 2~4 行大白话；关联源码路径可直接跳。源码顶部反向注释**本次未改业务代码，后续实际修改对应文件时再顺手补入路标**。
+每条 2~4 行大白话；关联源码路径可直接跳。源码顶部路标**在后续实际修改对应文件时补入**。
 
 ## A. 产品 / 界面红线（拍过板，不许被半成品代码反向抹掉）
 
@@ -31,8 +31,8 @@
 2. **乐观写入按条目 × 字段版本**（`${id}|${field}`）；回滚要凭据匹配且不推进版本。→ `src/store/internals.ts`
 3. **同步冲突方向单点定义**，并守住"失败不是空集合"。→ `src-tauri/src/sync/conflict_policy.rs`
 4. **订阅写回 outbox**：合并同账号同 URL、未发送链保留链起点、账号屏障、`local_only` 终态；**入队三步在 `with_write_savepoint` 内原子**（替换旧意图 → 清兼容 `add_feed` → 写新意图，中途失败整体回退）。→ `src-tauri/src/db/outbox.rs`
-5. **AI 三层策略唯一 resolver `selectFeedConfig`**（布局/组/源）。→ `src/store/aiPolicy.ts`
-6. **写事务唯一入口 `db::write_transaction`（IMMEDIATE）+ `db/writer.rs` FIFO**，锁序固定 业务锁 → writer。→ `src-tauri/src/db/writer.rs`
+5. **AI 三层策略唯一 resolver `selectFeedConfig`**（布局/组/源）。→ `src/store/selectors.ts::selectFeedConfig`；它末尾调 `resolveAiPolicy(...)`，解析内核在 `src/store/aiPolicy.ts`
+6. **写事务入口 `db::write_transaction`（IMMEDIATE）+ `db/writer.rs` FIFO**：多语句业务事务走它；**单语句写直接取 `db::writer_guard`，与 `write_transaction` 共用同一 `acquire` FIFO 准入**；纯读、WAL 快照与 TEMP 准备不排队。锁序固定 业务锁 → writer。**红线原文见 `AGENTS.md` 全局红线 5，此处只描述实现落点。** → `src-tauri/src/db/writer.rs`
 7. **同步三通道 Content → State → Push**，每类一个运行操作；会话缓存单槽 `account_key + generation`。→ `src-tauri/src/sync/runtime.rs`
 8. **全刷 single-flight + 90s footprint + `fetch_generation` CAS**，抓取名与自定义名分域。→ `src-tauri/src/scheduler.rs`
 9. **正文/AI 实体缓存 = 内容身份 + 2000 项 LRU + contentRevision 戳。** → `src/store/bodyCache.ts`

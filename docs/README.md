@@ -39,7 +39,7 @@
 
 ## 决定记录
 
-`.agents/archive/legacy-workflow/notes/` 只保留仍约束当前代码的契约、流程与测试纪律；普通局部修复不新增笔记；缺陷原因与防重边界已并入架构主题篇。每篇按 lifecycle/class 路径保存，结构见 [AGENTS.md](../AGENTS.md)。
+`.agents/archive/legacy-workflow/notes/` 是**历史归档**：只在追溯「当初为什么这么定」时读，**读到的任何内容都不是当前事实**，日常不读；仍约束当前代码的契约以 `docs/contracts.md` 与各主题篇为准；普通局部修复不新增笔记；缺陷原因与防重边界已并入架构主题篇。每篇按 lifecycle/class 路径保存，结构见 [AGENTS.md](../AGENTS.md)。
 
 - [架构与跨模块契约](../.agents/archive/legacy-workflow/notes/implemented/architecture/)
 - [功能取舍](../.agents/archive/legacy-workflow/notes/implemented/feature/)
@@ -64,6 +64,8 @@
 | 前端布局、焦点与交互契约 | [全布局键盘焦点与响应式阅读列](../.agents/archive/legacy-workflow/notes/implemented/architecture/2026-11-04-全布局键盘焦点与响应式阅读列.md)、[前端交互契约](../.agents/archive/legacy-workflow/notes/implemented/feature/2026-11-13-前端交互契约.md) |
 | 测试门禁与证据纪律 | [测试门禁与断言纪律](../.agents/archive/legacy-workflow/notes/implemented/testing/2026-09-16-测试门禁与断言纪律.md)、[验证方法与复核纪律](../.agents/archive/legacy-workflow/notes/implemented/testing/2026-09-22-验证方法与复核纪律.md)、[修复波次的分批、证伪审计与证据门槛](../.agents/archive/legacy-workflow/notes/implemented/process/2026-11-03-修复波次的分批、证伪审计与证据门槛.md) |
 | 维护与文档纪律 | [维护与文档纪律](../.agents/archive/legacy-workflow/notes/implemented/process/2026-11-14-维护与文档纪律.md) |
+
+注：本表各篇是**历史归档**，只在追溯「当初为什么这么定」时读，**读到的任何内容都不是当前事实**，日常不读；仍约束当前代码的契约以 `docs/contracts.md` 与各主题篇为准。
 
 ## 一次性材料
 

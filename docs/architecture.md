@@ -27,10 +27,10 @@ React store/components (src/)
 ## 数据库与 schema 归属
 
 - 单文件 SQLite（bundled），单写连接由 `state::AppState.db` 持有；连接建立、WAL/foreign_keys/busy_timeout 与格式拒绝集中在 `db/migrations.rs` 的 `open_with_report`；`db.rs` 是门面再导出与 writer 接线。
-- `db/schema.sql` 是当前格式的权威结构；`db/migrations.rs` 只保留已发布格式的必要升级。当前格式用独立 application_id/schema version 识别，旧库与旧格式文件只读拒绝，不自动迁移。
+- `db/schema.sql` 是当前格式的权威结构；`db/migrations.rs` 只有一条 `M::up(include_str!("schema.sql"))` 与 `LATEST_SCHEMA_VERSION`/`APPLICATION_ID`，**没有逐版本升级步骤**；当前格式用独立 application_id/schema version 识别，旧库与旧格式文件只读拒绝，不自动迁移。
 - 领域模块：`db/articles.rs`（列表、搜索、读藏、计数、缓存清理）、`db/feeds.rs`/`folders.rs`（订阅与分类）、`db/contents.rs`（正文与媒体引用）、`db/ai_segments.rs`（AI 分段缓存）、`db/identity.rs`/`url_norm.rs`（身份与规范化）、`db/settings.rs`（设置策略）、`db/sync_queue.rs`/`sync_map.rs`/`outbox.rs`（同步队项、映射与订阅写回）、`db/backup.rs`/`body_retention.rs`（快照与正文保留）、`db/writer.rs`（写预留）。
 - 本地同步状态表（`local_sync_*`）的 CREATE 语句都在 `db/schema.sql`；`local_sync/database.rs` 注册 `flx_*` SQL 函数并补建局部索引。逻辑赢家、候选、journal、工作队列、正文 hold/receipt、对象缓存与接收状态都在这组表中。
-- `db/settings.rs` 一次定义设置名、值域与同步/便携/本机可见范围；`app_settings` 的整包写入只经 `patch_app_settings`，坏包与未知键保留原值。
+- `db/settings.rs` 一次定义设置名、值域与同步/便携/本机可见范围；普通用户改设置经 `patch_app_settings`（`app_settings` 的整包写入只经它，坏包与未知键保留原值）。**整包回写另有两条路**：① 便携/新设备恢复（`local_sync/backup.rs::restore`，写 `app_settings` 与 `seed_restored`）；② 同步投影落库（`local_sync/database.rs::apply_projection` 按 `SETTINGS` 逐键写）；两条路共用 `local_sync/model.rs::validate_setting` 的拒绝口径。
 
 ## 同步边界
 
@@ -57,7 +57,7 @@ RSS 服务同步（`sync/`）与纯本地 WebDAV 同步（`local_sync/`）互斥
 
 ## 前端结构与数据流
 
-- `src/store.ts` 用 Zustand 的 `create` 组装 store，只做组合；按领域的 slice 在 `src/store/slices/`，每个 slice 是 `StateCreator<AppState, [], [], XxxSlice>` 且键集两两不相交。
+- `src/store.ts` 用 Zustand 的 `create` 组装 store，只做组合；按领域的 slice 在 `src/store/slices/`，每个 slice 是 `StateCreator<AppState, [], [], XxxSlice>` 且键集两两不相交；十个 slice 的装配顺序由 `src/store.ts` 固定，**顺序不参与取值**（跨 slice 读取走 `internals.ts`/`selectors.ts`）。
 - `ReadingSession`（`src/store/readingSession.ts`）拥有一次查询的完整有序 ID、已加载进度与定位输入；前端经 `list_article_member_ids` 捕获成员，再按 ID 用 `get_article_updates` 回读属性和加载后续页。当前会话不以时间游标续筛，后台同步不插入新成员或重排列表；搜索可注入会话外的 Reader 文章而不推进列表窗口。
 - 查询与分页契约集中在 `.agents/archive/legacy-workflow/notes/implemented/architecture/2026-10-05-查询与分页契约.md`；返回位置锚与像素偏移在 `src/lib/readingPosition.ts`，该存档自持容量与命中语义（`RETURN_ANCHOR_ARCHIVE_MAX`）。
 - 全仓通用淘汰循环是 `src/lib/lru.ts` 的 `evictOldestEntries`；正文缓存与返回锚各自保留容量、命中刷新和状态语义，视图条目缓存的 `LRUMap` 仍在 `src/store/internals.ts`（`viewEntriesCache`）。
@@ -67,7 +67,7 @@ RSS 服务同步（`sync/`）与纯本地 WebDAV 同步（`local_sync/`）互斥
 
 ## 并发与写预留纪律
 
-- 所有确认会写的业务事务经 `db::write_transaction`（`BEGIN IMMEDIATE`）：先预留唯一写者，再读取决定本次变更的输入。纯读、WAL 快照与 TEMP 准备不排队。
+- **多语句业务事务**经 `db::write_transaction`（`BEGIN IMMEDIATE`）：先预留唯一写者，再读取决定本次变更的输入。**单语句写直接取 `db::writer_guard`，与 `write_transaction` 共用同一 `acquire` FIFO 准入**；纯读、WAL 快照与 TEMP 准备不排队。**红线原文见 `AGENTS.md` 全局红线 5，此处只描述实现落点。**
 - `db/writer.rs` 在 SQLite 预留之前提供同库进程内 FIFO 准入，用 Windows 文件 ID 识别同一数据库；不同文件互不阻塞。等待者每 25ms 检查取消信号，已有写者的事务完成后再归还准入。
 - 锁顺序固定为业务锁/connection mutex → writer；底层不反向获取业务锁。异步宿主把会等待的同步 DB scope 放入 `state::database_work` 的阻塞 worker，锁不跨 `await` 持有。
 - 写回滚失败、`ROLLBACK TO`/`RELEASE` 失败或事务仍 active 时，该文件进入 failed-closed 并拒绝后续写入，直到进程重启；不把恢复失败提交成成功。

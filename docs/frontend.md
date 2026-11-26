@@ -28,9 +28,9 @@
 - `src/components/Sidebar.tsx`：`Sidebar`、`FeedFavicon`
 - `src/components/ContextMenu.tsx`：`ContextMenuHost`
 - `src/components/ErrorCenter.tsx`、`ErrorBoundary.tsx`、`HydrateFailure.tsx`、`CoverImage.tsx`、`icons.tsx`：`ErrorCenterDialog`、`ErrorBoundary`、`HydrateFailure`、`CoverImage`、`Icons`
-- `src/components/SettingsModal.tsx` 与 `src/components/settings/`：13 个 Tab/Section 组件及共享常量（`shared.ts` 的 TAB_META、PALETTES、AI_PRESETS 等）
+- `src/components/SettingsModal.tsx` 与 `src/components/settings/`：13 个 Tab/Section 组件及共享常量（`shared.ts` 实际导出 `TAB_META`/`PALETTES`/`FONT_OPTIONS`/`LAYOUT_NO_AI`/`DEFAULT_PROMPTS`/`CACHE_PERIODS`/`AiConfigState`/`PendingDelete`）
 - Hooks：`useAutomaticAi`、`useEnteringClass`、`useFocusTrap`、`useImageResource`、`useProseImages`、`useTauriEvent`
-- 状态层：`src/store/` 10 个 slice 与 `internals.ts`/`bootstrap.ts`，数据流见 [架构](architecture.md)
+- 状态层：`src/store/` 10 个 slice 与顶层 `internals.ts`/`types.ts`/`selectors.ts`/`bodyCache.ts`/`aiPolicy.ts`/`aiConfigWrites.ts`/`readingSession.ts`/`scopeId.ts`/`settingsValidation.ts`/`syncErrors.ts`，数据流见 [架构](architecture.md)
 - 口径边界：`src/components/GalleryLayout.ts`（画廊几何与挂载上界纯函数）与 `src/components/shortcutYield.ts`（浮层快捷键让路纯函数）不列入本台账；两者没有组件或样式载体，按纯函数模块对待。
 
 ## 扫描口径

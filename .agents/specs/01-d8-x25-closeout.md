@@ -17,3 +17,5 @@
 ## 边界
 
 不改 schema、持久格式、真实数据、远端 DELETE，不扩远端容量上限。证据文件路径与原件哈希见 `.agents/state.md` 与归档交接包。
+
+**状态**：切片已收口（`04df1a1`，独立只读审计通过）；后文为收口前草案，阅读时以本行为准。证据位置以 `docs/audits.md` 2026-11-23 行为准（原件在 `tmp/audit-2026-11-23/`），`.agents/state.md` 不持有证据路径与哈希。验收口径第 2 条「保留的 ignored WsgiDAV 测试」已被 `docs/roadmap.md`「未完成验证与条件风险」取代（`src-tauri/tests/webdav_transport_e2e.rs` 已不存在）。「验收口径（草案，非已通过）」标题不改，由本行覆盖。

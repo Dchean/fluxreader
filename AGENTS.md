@@ -12,7 +12,7 @@ Tauri 2 + React 19 + TS + Zustand + SQLite 的 Windows RSS 阅读器。本文件
 
 ## 日志与数据隔离
 
-- **日志真实通道**：本项目**没有** `.dev-logs/`。debug 构建由 `tauri-plugin-log` 输出 stdout + 应用日志目录；同步诊断是自建环形日志，写在 `%APPDATA%\com.fluxreader.app\diagnostics\`（每片 256 KiB × 3）。前端日志只有 console。
+- **日志真实通道**：本项目**没有** `.dev-logs/`。debug 构建由 `tauri-plugin-log` 输出 stdout + 应用日志目录（**仅 `debug_assertions` 且未设 `FLUXREADER_DATA_ROOT` 时挂载**）；同步诊断是自建环形日志，写在 `%APPDATA%\com.fluxreader.app\diagnostics\`（每片 256 KiB × 3）。前端日志只有 console。
 - **数据落盘**：SQLite 在 `%APPDATA%\com.fluxreader.app\fluxreader-v2.db`（旧 `fluxreader.db` 不迁移）；备份在 `backups\`。**没有** `.dev-data/` 目录约定——开发要用隔离数据时，用环境变量把测试根指到仓库外，别写用户真实目录。
 - `tmp/`、`*.log`、`*.db`、`.dev-logs/`、`.dev-data/`、`.env*`（除 `.env.example`）、`.agents/tmp/`、`.pre-v6-backup/`、`*.local.md`、`*.local.json` 一律不入库。
 

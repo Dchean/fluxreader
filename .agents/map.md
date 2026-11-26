@@ -23,7 +23,7 @@ src/ (store+components)
 | 事实 | 唯一入口 |
 | --- | --- |
 | 前端 IPC | `src/lib/api.ts`（内部 `getInvoke`；全 `src/` 无第二处 `invoke(`） |
-| 后端命令注册 | `src-tauri/src/lib.rs` 的 `generate_handler![]`（76 条，唯一注册点） |
+| 后端命令注册 | `src-tauri/src/lib.rs` 的 `generate_handler![]`（**78** 条，唯一注册点）；前端 `src/lib/api.ts` 的 `inv(` 包装 **71** 条，另 7 条未包装或仅内部使用 |
 | 数据库写事务 | `db::write_transaction`（`BEGIN IMMEDIATE`）+ `db/writer.rs` 的 FIFO 准入 |
 | 同步冲突方向 | `src-tauri/src/sync/conflict_policy.rs` |
 | AI 服务配置 | `src-tauri/src/ai.rs::AiConfig`；命令层 `commands/ai.rs::AiConfigSnapshot` 复用同次解析 |

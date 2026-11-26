@@ -87,9 +87,9 @@ GR/Fever 会话的每次实际读取/写请求前复核账号代次；GR 惰性 
 
 WebDAV 与活动 RSS 账号互斥。本地源按创建归属/原本地历史进入同步，远端 RSS 镜像不进入其 journal；分类按创建 origin 及本地源成员闭包归属，remote_id 不作身份推断。普通设置、源/组布局及 AI 行为开关同步；凭据、AI 服务配置/产物不传。read/star 独立按操作创建时固定的 Lamport/actor/seq 合并，离线冲突不承诺真实点击或上传先后；重试不生成新操作。
 
-清单和状态/正文对象不可变，写后读取确认精确字节，不能当作全球 winner。接收缺块/错误不是空库，状态/正文分别重试；未读或收藏正文未补齐显示 pending。远端物理 DELETE 当前关闭（边界见 [roadmap](roadmap.md#sync-correctness)）：替换对象精确 ACK 和已知 actor 覆盖仍不能证明未知/离线读取者已无保护义务。未确认正文继续保留，不能以新设备缺正文作为允许回收的理由；远端空间治理仍待完成。正文对象超限以 `localSyncFormat` 拒绝、不做截断，大小上限见[契约单点](contracts.md)的「同步正文对象大小上限」；它与 GR/Fever 传输的 16 MiB 不是同一常量。
+清单和状态/正文对象不可变，写后读取确认精确字节，不能当作全球 winner。接收缺块/错误不是空库，状态/正文分别重试；未读或收藏正文未补齐显示 pending。远端物理 DELETE 当前关闭（边界见 [roadmap](roadmap.md#sync-correctness)）：替换对象精确 ACK 和已知 actor 覆盖仍不能证明未知/离线读取者已无保护义务。未确认正文继续保留，不能以新设备缺正文作为允许回收的理由；远端空间治理仍待完成。正文对象超限以 `localSyncFormat` 拒绝、不做截断，大小上限见[契约单点](contracts.md)的「同步对象与响应预算」；它与 GR/Fever 传输的 16 MiB 不是同一常量。
 
-WebDAV 单个列举目录最多返回 256 个不同对象；各 actor 的 `state/manifests/`、`body/manifests/`、`intents/` 分开计数。PROPFIND 响应 XML 的字节读取上限为 256 KiB，之后还分别受 XML 节点、深度、事件、属性及文本解析预算约束；字节超限提示会区分 Content-Length 与流式接收并标明目录位置。actor 目录发现上限为 64 个，已知 actor 身份集合也最多 64 个；数量超限与身份格式错误分别报告。容量失败保留本机资料，可继续本机使用；重试或重连不会改变远端容量，可行时再另存便携备份也不代表能缩小远端对象集合。对象预算的权威定义见[契约单点](contracts.md)的「同步对象与响应预算」。
+WebDAV 目录对象数与 actor 数量上限、PROPFIND 响应 XML 的字节读取上限及解析预算（节点、深度、事件、属性、文本）的数值与口径见契约单点「同步对象与响应预算」；各 actor 的 `state/manifests/`、`body/manifests/`、`intents/` 分开计数。字节超限提示会区分 Content-Length 与流式接收并标明目录位置；数量超限与身份格式错误分别报告。容量失败保留本机资料，可继续本机使用；重试或重连不会改变远端容量，可行时再另存便携备份也不代表能缩小远端对象集合。对象预算的权威定义见[契约单点](contracts.md)的「同步对象与响应预算」。
 
 候选正文目录分页、内容唯一分块，便携 v4 从同一内容身份导出流式包。新库恢复新 actor 和主键高水位，断开凭据与旧队列。详细协议职责、真实备选和存储边界见[资料库决定](../.agents/archive/legacy-workflow/notes/implemented/architecture/2026-11-09-纯本地资料库同步与便携恢复.md)，独立 WAL 连接的事务前提见[写预留决定](../.agents/archive/legacy-workflow/notes/implemented/architecture/2026-11-09-多连接SQLite写预留与原子设置.md)。
 
@@ -103,4 +103,4 @@ WebDAV 单个列举目录最多返回 256 个不同对象；各 actor 的 `state
 
 ## 验证入口与边界
 
-回归入口见 CI 的 rust job 与 `src-tauri/tests/*_e2e.rs`。测试名是覆盖入口，不是当前全部通过的结论；精确提交的门禁状态与最近证伪由固定 CI 与 [roadmap](roadmap.md) 维护，未解决行为留在 roadmap，避免矩阵复制轮次进度。真实服务端与容量用例是 `#[ignore]`，需按任务单独约定读写边界后运行，不由 CI 默认覆盖（约定见 [AGENTS.md](../AGENTS.md) 的门禁段）。
+回归入口见 CI 的 rust job 与 `src-tauri/tests/*_e2e.rs`。测试名是覆盖入口，不是当前全部通过的结论；精确提交的门禁状态与最近证伪由固定 CI 与 [roadmap](roadmap.md) 维护，未解决行为留在 roadmap，避免矩阵复制轮次进度。真实服务端用例与**部分**容量用例是 `#[ignore]`，需按任务单独约定读写边界后运行，不由 CI 默认覆盖；**50k 状态初始分片是普通 `#[test]`，随 CI 全量执行**（`refactor_acceptance_e2e::source_local_group_queries_cover_twenty_and_fifty_thousand_mixed_rows` 无 `#[ignore]`），分层见 `docs/development.md`「测试分层」（约定见 `docs/development.md`「门禁与 CI job 对应」）。

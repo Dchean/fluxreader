@@ -8,7 +8,7 @@
 - **真实宿主事件连续性未验**：零新增真实变化已有回执与生产消费路径，但“真实宿主事件 → ReadingSession 消费 → 窗口保位”的完整链只在受控环境验证；DB marker 不能替代窗口保位。
 - **当前组合的真实协议部署**：固定 FreshRSS 1.30.4 / Miniflux 2.3.5 各 7 项与 binding/dual/slow 共 12 场景只对应 5dc3 基线；localSync 组合改变共同事务/schema，不能借用旧基线结论。真实 WebDAV 多端持续收敛（两设备互改、断网重连、旧快照不复活删除）仍未验收。
 - **远端物理删除关闭**：已知覆盖与替换对象精确 ACK 不能证明未知/离线读取者已无保护义务，因此不按年龄回收同步正文；远端对象增长、配额与列举成本仍未解决。
-- **WebDAV 响应与 actor 上限**：每个被列举目录最多 256 个对象，PROPFIND XML 响应最多 256 KiB，且另有 XML 解析结构预算；actor 目录发现与已知 actor 身份各最多 64 项。命中限制时提示区分目录数量、字节读取、解析预算和身份格式；本机资料保留，可继续本机使用。重试或重连不改变远端容量；可行时另存便携备份不保证能绕过远端限制。
+- **WebDAV 响应与 actor 上限**：目录对象数、PROPFIND XML 响应的字节上限与其他解析结构预算、actor 目录发现与已知 actor 身份数量，其数值与口径见契约单点「同步对象与响应预算」。命中限制时提示区分目录数量、字节读取、解析预算和身份格式；本机资料保留，可继续本机使用。重试或重连不改变远端容量；可行时另存便携备份不保证能绕过远端限制。
 - **源内身份与早到绑定**：不同源独立、同源同内容分组、弱空观察不转移旧读藏已有实现与限定证据；真实慢内容与 native 链、当前组合的重新验证仍未完成。
 - **目录名称、退订收藏与配置删除**：名称约束不改变跨设备稳定身份；删除/配置应用必须沿同一保留规则，不能按名称全表合并。真实界面列出/阅读/计数与新设备恢复组合仍待验。
 
@@ -53,7 +53,7 @@
 - **性能与资源**：10k 容量与 50k 状态 exact 自然 exit 0；50k distinct-body 未验证。长会话、真实规模滚动 p95、图片 native 预算与完整前台 SLO 未验收；真实持久存储 I/O 损坏/WAL 故障注入仍无安全手段。
 - **待观察崩溃**：旧浏览器 NotifCard 曾见 React #185，后续反例阴性；ErrorBoundary 已捕获 `error + componentStack`，复发时保留现场与复现输入，不按旧观察声称当前必崩。
 - **WebDAV 旧协议实机用例随清退退役**：`webdav_transport_e2e.rs` 的 ignored WsgiDAV 用例随 probe/LOCK/MOVE 生产路径一并删除，未按新协议补等价实机断言。该用例原本断言的是 LOCK 过期分支、MOVE 收敛与远端对象 GC，因此「真实 WsgiDAV 下的锁过期、MOVE 收敛与远端回收」整体未验；替代覆盖是 `local_sync/session_tests.rs`（会话检查归类，受控夹具）与 `tests/webdav_library_e2e.rs`（丢响应重试、异字节冲突、XML 预算，本地 mock），`tests/local_sync_e2e.rs` 仍是保留的 WsgiDAV 实机入口。需要在真实服务端结论时按任务约定单独运行。
-- **审计与发布**：本版已发布不等于所有主题均通过独立审计；各篇 Note 的验证时点与上限仍以原文为准。
+- **审计与发布**：本版已发布不等于所有主题均通过独立审计；验证时点见各篇正文；理由链若只存在于 archive，按「文档待办」的 ROI 条待裁决。
 
 <a id="accepted-tradeoffs"></a>
 ## 继续保留的边界
@@ -76,11 +76,11 @@
 
 | 文档 | 位置 | 差异 | 登记日期 | 下次触碰的模块 |
 | --- | --- | --- | --- | --- |
-| roadmap.md | 维护边界末句 | 「GC17」「旧 bool/dedup 清理」代号在受跟踪内容无出处（本句下已加临时指向） | 2026-11-15 | 维护边界改动或 tmp 清档任务 |
+| roadmap.md | 维护边界末句 | 「GC17」「旧 bool/dedup 清理」代号已指向不入库的 `tmp/refactor-2026-11-09/`（部分关闭）；**待固化 GC17/旧 bool-dedup 清理含义后再清该目录** | 2026-11-15 | 维护边界改动或 tmp 清档任务 |
 | `docs/audits.md` | 覆盖矩阵 | 2026-11-19 文档批已把 docs 11 篇补到「逐篇（本轮文档批）」；剩余真实缺口：仓库根 `README.md` 停在 2026-11-15（其产品面向内容本轮只改为链接入口，未逐条复核） | 2026-11-19 | 下一轮审计登记时 |
 | `docs/contracts.md` | 同步投影的设置写边界 | 非法值被拒绝后，对端若持续发送同一非法值，本地会持续拒绝（每次 warn + 诊断），两边保持不一致直到对端修正；`listWidth` 上限改 420 后，旧备份/旧对端里的 500 同样被拒。这是「不得静默夹到合法范围」的代价，不是待修缺陷 | 2026-11-23 | 设置同步改动或对端校验变化时 |
 | `docs/contracts.md` | URL 归一化的非 UTF-8 边界 | 含非 UTF-8 百分号字节的链接不再享受 query 参数剥离：同一文章的不同 utm 变体会显示为不同条目（宁可重复，不可误合并） | 2026-11-23 | 去重键改动或老站点兼容问题时 |
-| `src-tauri/src/db/backup.rs` | `automatic_backup_retention_preserves_symlinks` 的文档注释 | 注释称 CI（windows-latest）仍覆盖真实文件 symlink 路径；该测试带 `#[ignore]`，CI 只跑 `cargo test --no-fail-fast`，不运行 ignored 用例 | 2026-11-19 | 备份保留测试或该注释被触碰时 |
+| `src-tauri/src/db/backup.rs` | `automatic_backup_retention_preserves_symlinks` 的文档注释 | 注释称 CI（windows-latest）仍覆盖真实文件 symlink 路径；该测试本身**没有** `#[ignore]`（带 `#[ignore]` 的是 `db/writer_tests.rs::writer_windows_symlink_alias_resolves_actual_file_identity`），夹具在 Windows 走 `create_fixture_reparse_point`（`cmd /C mklink /J` 目录 junction，注释写「no environment here creates a real file symlink」），只有 unix 才 `std::os::unix::fs::symlink`；真实文件 symlink 路径仍无覆盖，目录 junction 只是等价 reparse-point 夹具（与 `docs/audits.md` 2026-11-21 X10 行一致） | 2026-11-19 | 备份保留测试或该注释被触碰时 |
 | `docs/sync-compat-matrix.md` 与 `docs/roadmap.md` | matrix「真实服务端的限定实测」段 vs 本页「当前组合的真实协议部署」条目 | 真实部署基线标识不一致：matrix 记客户端基线 `dev@1bb698c`，本页记「只对应 5dc3 基线」；需统一标识或各自注明指代（哪个是实测产物、哪个是范围声明） | 2026-11-19 | 下次触碰真实部署证据或这两篇时 |
 
 <a id="maintenance"></a>

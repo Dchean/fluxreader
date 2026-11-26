@@ -8,10 +8,10 @@
 - TypeScript `6.0.3` 由 lockfile 固定，`tsconfig.json`、`tsconfig.app.json`、`tsconfig.node.json` 与 `tsconfig.test.json` 显式设 `strict: true`；该选项固定现行严格默认值，不额外打开其它检查选项。
 - 安装依赖与脚本：`npm ci`（或 `npm install`）后使用 `package.json` 中的 `lint`、`build`、`test:frontend`、`test:components`、`test:ui-layout`。`test:ui-layout` 需要已装好的依赖：`node_modules` 为空时报「缺少 Vite 入口」，先跑 `npm ci`。
 - Edge/Chrome headless 由 `npm run test:ui-layout` 自动查找（`tools/ui-layout-regression.mjs` 的 `findBrowser` 内置常见安装位置，可用 `EDGE_PATH` 或 `CHROME_PATH` 覆盖）；找不到时报「未找到 Edge/Chrome」。
-- Rust 使用工作区隔离环境 `tmp/rust-env/`（rustc/cargo `1.98.1` + clang-cl/lld-link），入口 `activate-rust-env.ps1`；它只服务当前工作区，不外推到其他机器。
+- Rust 隔离环境在工作区 `tmp/rust-env/`（rustc/cargo `1.98.1` + clang-cl/lld-link），仓库内**没有**版本化激活脚本；用时手动前置 `PATH`、`CARGO_NET_OFFLINE=true`、`RC`。它只服务当前工作区，不外推到其他机器。
 - 隔离环境里跑 Cargo 时通常前置 `C:\Users\<user>\.cargo\bin` 到 `PATH`，并设 `CARGO_NET_OFFLINE=true`；不要在没有授权时联网更新依赖。
 - 本机临时证据放忽略的 `tmp/`，内容随任务变化，**不在文档里枚举目录清单**（枚举会过期）；需要长期保留的结论摘要登记到 [审计记录](audits.md)。
-- 需要验证原生宿主的界面行为时，用 debug 构建 + 三个环境变量把运行环境整体隔离到工作区：`FLUXREADER_DATA_ROOT=<repo>\tmp\app-data`（应用数据目录，含 SQLite 与 backups）、`WEBVIEW2_USER_DATA_FOLDER=<repo>\tmp\wv2-profile`（WebView2 profile）、`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<port>`（供 CDP 附着）。三者缺一会分别表现为：写用户真实资料库、WebView2 建 profile 失败、无法自动化。`FLUXREADER_DATA_ROOT` 只在 debug 构建生效，发布构建忽略它。
+- 需要验证原生宿主的界面行为时，用 debug 构建 + 三个环境变量把运行环境整体隔离到工作区：`FLUXREADER_DATA_ROOT=<repo>\tmp\app-data`（应用数据目录，含 SQLite 与 backups）、`WEBVIEW2_USER_DATA_FOLDER=<repo>\tmp\wv2-profile`（WebView2 profile）、`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<port>`（供 CDP 附着）。三者缺一会分别表现为：写用户真实资料库、WebView2 建 profile 失败、无法自动化。`FLUXREADER_DATA_ROOT` 只在 debug 构建生效，发布构建忽略它；它同时让 debug 构建**不挂** `tauri_plugin_log`（日志只走 stdout）。`FLUXREADER_TEST_ROOT` 是 Rust 测试临时根（`db/migrations.rs`/`db/writer_tests.rs`/`sync/entries.rs` 优先读，缺省回退系统临时目录）。
 
 ## 门禁与 CI job 对应
 
