@@ -27,7 +27,7 @@ Tauri 2 + React 19 + TypeScript + Zustand + SQLite 的本地优先 Windows RSS �
 6. 同步冲突方向只在 `src-tauri/src/sync/conflict_policy.rs` 定义；缺字段或拉取失败绝不折成空集合。
 7. 外链只经 `src/lib/external.ts` 的 `openExternalWithFeedback`，仅放行 HTTP/HTTPS；主页面只放行应用 origin，开发态 `tauri::is_dev()` 为真时可额外放行回环 dev origin。
 8. 不为未验证的极端假设增加兼容层、开关或空壳抽象。
-9. 一次性探针、恢复补丁与临时证据只放 `.agents/tmp/` 或忽略目录 `tmp/`，不进主线。
+9. 一次性探针、恢复补丁与临时证据只放 [忽略项] `.agents/tmp/` 或忽略目录 `tmp/`，不进主线。
 10. 涉及真实存档、破坏兼容、推送、合并、打标签或发布均须用户明确单独授权；提交信息使用 `<type>(<scope>): <中文主题>`，改动先在 `dev` 验证后再合入 `main`。
 
 ## 单轨动作路由表
