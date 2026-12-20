@@ -1,10 +1,9 @@
-// Note: 队列状态变化要主动发事件；认证失败与网络失败必须分类上报 — 见 .agents/notes/implemented/feature/2026-11-13-前端交互契约.md
+// Note: 队列状态变化要主动发事件；认证失败与网络失败必须分类上报
 //! sync 的 push 子模块（TASK-045 从 sync.rs 按既有章节拆分）。
 
 use super::*;
-use crate::db;
 use crate::error::{AppError, AppResult};
-use chrono::Utc;
+use crate::storage::{now_ms, repo::sync_state, writer::writer_guard};
 use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -24,7 +23,9 @@ pub(super) struct PushPlan {
     pub(super) stars: Vec<(i64, i64, bool)>,
     /// The content-origin proof captured with each queue item. Source lifecycle
     /// and binding changes invalidate both an unsent request and a late ACK.
-    bindings: HashMap<i64, db::VerifiedRemoteBinding>,
+    bindings: HashMap<i64, sync_state::VerifiedRemoteBinding>,
+    /// CAS snapshot for acknowledging exact desired_state/updated_at_ms.
+    items: HashMap<i64, sync_state::QueueItem>,
     /// 本轮 plan_push 写回了多少条无身份/已绑定分类。调用方据此在队列没有
     /// 可推项时也发 `sync-queue-changed`（分类计数本身已变化）。
     pub(super) reclassified: usize,
@@ -40,7 +41,7 @@ impl PushPlan {
     ) -> crate::greader::RequestGuard {
         let bindings: Vec<_> = queue_ids
             .into_iter()
-            .map(|id| self.bindings.get(&id).cloned())
+            .map(|id| (id, self.bindings.get(&id).cloned()))
             .collect();
         let weak_db = Arc::downgrade(database);
         let generation = session.generation;
@@ -50,24 +51,38 @@ impl PushPlan {
             Box::pin(async move {
                 let database = weak_db.upgrade().ok_or_else(SyncSession::stale_error)?;
                 crate::state::database_work(database, move |conn| {
-                    if db::sync_generation(conn)? != generation {
+                    if sync_state::sync_generation(conn)? != generation {
                         return Err(SyncSession::stale_error());
                     }
-                    for binding in &bindings {
-                        let Some(binding) = binding else {
-                            return Err(AppError::new(
-                                "staleBinding",
-                                "发送前条目来源凭据失效，队列保留",
-                            ));
+                    let mut stale_ids = Vec::new();
+                    for (queue_id, binding) in &bindings {
+                        let valid = match binding {
+                            Some(binding) => {
+                                sync_state::verified_remote_binding(conn, binding.article_id)?
+                                    .as_ref()
+                                    == Some(binding)
+                            }
+                            None => false,
                         };
-                        if db::verified_remote_binding(conn, binding.article_id)?.as_ref()
-                            != Some(binding)
-                        {
-                            return Err(AppError::new(
-                                "staleBinding",
-                                "发送前条目来源凭据失效，队列保留",
-                            ));
+                        if !valid {
+                            stale_ids.push(*queue_id);
                         }
+                    }
+                    if !stale_ids.is_empty() {
+                        for queue_id in stale_ids {
+                            sync_state::set_status(
+                                conn,
+                                queue_id,
+                                "awaiting_binding",
+                                None,
+                                Some("unbound"),
+                                None,
+                            )?;
+                        }
+                        return Err(AppError::new(
+                            "staleBinding",
+                            "发送前条目来源凭据失效，队列保留",
+                        ));
                     }
                     Ok(())
                 })
@@ -80,13 +95,16 @@ impl PushPlan {
         let Some(binding) = self.bindings.get(&queue_id) else {
             return Ok(false);
         };
-        Ok(db::verified_remote_binding(conn, binding.article_id)?.as_ref() == Some(binding))
+        Ok(
+            sync_state::verified_remote_binding(conn, binding.article_id)?.as_ref()
+                == Some(binding),
+        )
     }
 
     /// states 同一轮的 pull 后补推只处理新绑定/新入队项；已经在本轮首推尝试过的
     /// queue id 不得再次发送（尤其 Fever toggle）。
     // Note: 同轮重试只补新绑定项，attempted 集合跨首推/补推保留 — 见
-    // .agents/notes/implemented/architecture/2026-11-13-同步写回与状态一致性.md
+    // .agents/decisions.md
     pub(super) fn remove_attempted(&mut self, attempted: &HashSet<i64>) {
         self.status
             .retain(|status| !attempted.contains(&status.queue_id));
@@ -187,104 +205,162 @@ impl VerifyField {
     }
 }
 
-/// 锁内：解析 sync_queue → 推送计划。
-///
-/// 无 remote_id 的条目**不是静默跳过**：按同 feed 是否已绑定写回
-/// `local_only` / `bindable_retry`、原因与错误类别，保留整行等待后续绑定。
-/// 有 remote_id 的 `local_only` / `bindable_retry`（升级遗留或触发器缺失）会
-/// 回到 `bound_pending` 并正常进入计划；`failed` / `expired_unconfirmed` 不自动
-/// 重试。身份查询错误一律上抛，禁止 `.ok().flatten()` 把 DB 失败当成未绑定。
-pub(super) fn plan_push(conn: &Connection) -> AppResult<PushPlan> {
-    let items = db::take_sync_queue(conn)?;
+/// 锁内：解析 sync_queue（v3 5 态）→ 推送计划。
+/// `failed` / `expired` 不会进入活动查询；未验证远端绑定的队项归入 `awaiting_binding`；
+/// 已具备有效远端来源凭据的 `awaiting_binding` 升格为 `pending` 并进入本轮计划。
+pub(super) fn plan_push(conn: &Connection, generation: i64) -> AppResult<PushPlan> {
+    let items = sync_state::list_active_for_generation(conn, generation)?;
     let mut plan = PushPlan {
         status: Vec::new(),
         stars: Vec::new(),
         bindings: HashMap::new(),
+        items: HashMap::new(),
         reclassified: 0,
     };
-    for item in items {
-        if item.kind != "article_state" {
-            continue; // add_feed 由 push_feeds 阶段消费；其它历史动作仅保留可见
-        }
-        let Some(article_id) = item.article_id else {
-            if item.status.as_str() != db::SYNC_QUEUE_STATUS_LOCAL_ONLY
-                || item.unbound_reason.as_deref() != Some("no_article_identity")
+    for mut item in items {
+        let Some(_identity) = sync_state::article_queue_identity(conn, item.article_id)? else {
+            return Err(AppError::internal(format!(
+                "同步队列项 {} 指向不存在的文章 {}",
+                item.id, item.article_id
+            )));
+        };
+        let Some(binding) = sync_state::verified_remote_binding(conn, item.article_id)? else {
+            if item.status != "awaiting_binding"
+                || item.last_error_class.as_deref() != Some("unbound")
             {
-                db::mark_queue_identity_waiting(
+                sync_state::set_status(
                     conn,
                     item.id,
-                    db::SYNC_QUEUE_STATUS_LOCAL_ONLY,
-                    "no_article_identity",
+                    "awaiting_binding",
+                    None,
+                    Some("unbound"),
+                    None,
                 )?;
                 plan.reclassified += 1;
             }
             continue;
         };
-        let Some((article_remote_id, feed_remote_id)) =
-            db::article_queue_identity(conn, article_id)?
-        else {
-            return Err(crate::error::AppError::internal(format!(
-                "同步队列项 {} 指向不存在的文章 {article_id}",
-                item.id
-            )));
-        };
-        let Some(remote_id) = article_remote_id else {
-            if item.status.as_str() == "failed"
-                || item.status.as_str() == db::STATUS_EXPIRED_UNCONFIRMED
-            {
-                continue;
-            }
-            let (status, reason) = if feed_remote_id.is_some() {
-                (db::STATUS_BINDABLE_RETRY, "awaiting_remote_identity")
-            } else {
-                (db::SYNC_QUEUE_STATUS_LOCAL_ONLY, "no_remote_identity")
-            };
-            if item.status.as_str() != status || item.unbound_reason.as_deref() != Some(reason) {
-                db::mark_queue_identity_waiting(conn, item.id, status, reason)?;
-                plan.reclassified += 1;
-            }
-            continue;
-        };
-        let Some(binding) = db::verified_remote_binding(conn, article_id)? else {
-            return Err(AppError::internal("队列身份与远端来源凭据不一致"));
-        };
-        if item.status.as_str() == "failed"
-            || item.status.as_str() == db::STATUS_EXPIRED_UNCONFIRMED
-        {
-            continue;
-        }
-        if item.status.as_str() != db::STATUS_BOUND_PENDING
-            && item.status.as_str() != db::STATUS_RETRY_WAIT
-        {
-            db::mark_queue_bound_pending(conn, item.id)?;
+        if item.status == "awaiting_binding" {
+            sync_state::set_status(conn, item.id, "pending", None, None, None)?;
+            item.status = "pending".into();
+            item.updated_at_ms = conn.query_row(
+                "SELECT updated_at_ms FROM sync_queue WHERE id=?1",
+                [item.id],
+                |r| r.get(0),
+            )?;
             plan.reclassified += 1;
         }
-        match item.action.as_str() {
-            // Every source-local group member already owns its own durable queue item.
-            // ACK confirms only that exact remote identity; no URL-derived extra targets.
-            "read" => plan.status.push(PushStatus {
+        match (item.field.as_str(), item.desired_state) {
+            ("read", true) => plan.status.push(PushStatus {
                 queue_id: item.id,
                 action: "read".into(),
-                entry_id: remote_id,
+                entry_id: binding.remote_id,
             }),
-            "unread" => plan.status.push(PushStatus {
+            ("read", false) => plan.status.push(PushStatus {
                 queue_id: item.id,
                 action: "unread".into(),
-                entry_id: remote_id,
+                entry_id: binding.remote_id,
             }),
-            "star" => plan.stars.push((item.id, remote_id, true)),
-            "unstar" => plan.stars.push((item.id, remote_id, false)),
+            ("star", want_star) => plan.stars.push((item.id, binding.remote_id, want_star)),
             _ => {}
         }
         plan.bindings.insert(item.id, binding);
+        plan.items.insert(item.id, item);
     }
     Ok(plan)
+}
+
+pub(super) fn apply_push_outcome(
+    conn: &Connection,
+    plan: &PushPlan,
+    outcome: &PushOutcome,
+    report: &mut SyncReport,
+    stage_label: &str,
+) -> Vec<String> {
+    let mut infra_errors = Vec::new();
+    for (qid, summary) in outcome.failures_for(PushFailureClass::Push) {
+        if let Err(err) =
+            sync_state::set_status(conn, qid, "retry_wait", Some(&summary), Some("push"), None)
+        {
+            let message = format!("队列推送失败标记落库失败（{stage_label}）: {err}");
+            log::warn!("sync: {message}");
+            report.errors.push(message.clone());
+            infra_errors.push(message);
+        }
+    }
+    for (qid, summary) in outcome.failures_for(PushFailureClass::Verification) {
+        if let Err(err) = sync_state::set_status(
+            conn,
+            qid,
+            "retry_wait",
+            Some(&summary),
+            Some("verification"),
+            None,
+        ) {
+            let message = format!("状态读回失败标记落库失败（{stage_label}）: {err}");
+            log::warn!("sync: {message}");
+            report.errors.push(message.clone());
+            infra_errors.push(message);
+        }
+    }
+    for (qid, summary) in outcome.failures_for(PushFailureClass::TargetMissing) {
+        if let Err(err) = sync_state::set_status(
+            conn,
+            qid,
+            "failed",
+            Some(&summary),
+            Some("target_missing"),
+            None,
+        ) {
+            let message = format!("target_missing 标记落库失败（{stage_label}）: {err}");
+            log::warn!("sync: {message}");
+            report.errors.push(message.clone());
+            infra_errors.push(message);
+        }
+    }
+    for qid in &outcome.done {
+        match plan.binding_is_current(conn, *qid) {
+            Ok(true) => {}
+            Ok(false) => {
+                if let Err(err) = sync_state::set_status(
+                    conn,
+                    *qid,
+                    "awaiting_binding",
+                    None,
+                    Some("unbound"),
+                    None,
+                ) {
+                    let message = format!("失效队项转待绑定失败（{stage_label}）: {err}");
+                    log::warn!("sync: {message}");
+                    report.errors.push(message.clone());
+                    infra_errors.push(message);
+                }
+                continue;
+            }
+            Err(err) => {
+                let message = format!("确认前来源凭据复核失败（{stage_label}）: {err}");
+                log::warn!("sync: {message}");
+                report.errors.push(message.clone());
+                infra_errors.push(message);
+                continue;
+            }
+        }
+        if let Some(item) = plan.items.get(qid) {
+            if let Err(err) = sync_state::acknowledge(conn, item) {
+                let message = format!("已推送队项出队失败（{stage_label}）: {err}");
+                log::warn!("sync: {message}");
+                report.errors.push(message.clone());
+                infra_errors.push(message);
+            }
+        }
+    }
+    infra_errors
 }
 
 /// 读回后的单目标判定。只有「目标存在且状态字段明确等于目标态」才算确认；
 /// 缺条/短响应的结果是无证据，不是 target_missing。
 // Note: 200 空/短/缺 items 响应一律 inconclusive — 见
-// .agents/notes/implemented/architecture/2026-11-13-同步写回与状态一致性.md
+// .agents/decisions.md
 #[derive(Debug)]
 enum TargetCheck {
     Confirmed,
@@ -368,7 +444,7 @@ async fn readback_states(
             for id in &ids {
                 for binding in &bindings {
                     if binding.remote_id == *id
-                        && db::verified_remote_binding(conn, binding.article_id)?.as_ref()
+                        && sync_state::verified_remote_binding(conn, binding.article_id)?.as_ref()
                             == Some(binding)
                     {
                         current.push(*id);
@@ -417,11 +493,24 @@ async fn current_push_items(
         }
         let mut current = HashSet::new();
         for (queue_id, binding) in bindings {
-            if let Some(binding) = binding {
-                if db::verified_remote_binding(conn, binding.article_id)?.as_ref() == Some(&binding)
-                {
-                    current.insert(queue_id);
+            let is_valid = match binding {
+                Some(ref binding) => {
+                    sync_state::verified_remote_binding(conn, binding.article_id)?.as_ref()
+                        == Some(binding)
                 }
+                None => false,
+            };
+            if is_valid {
+                current.insert(queue_id);
+            } else {
+                sync_state::set_status(
+                    conn,
+                    queue_id,
+                    "awaiting_binding",
+                    None,
+                    Some("unbound"),
+                    None,
+                )?;
             }
         }
         Ok(Some(current))
@@ -648,6 +737,9 @@ pub(super) async fn exec_push(
                 );
             }
             Err(e) => {
+                if e.code == "staleBinding" {
+                    continue;
+                }
                 let summary = format!("状态推送失败: {e}");
                 for status in &statuses {
                     record_failure(
@@ -769,6 +861,9 @@ pub(super) async fn exec_push(
                 }
             }
             Err(e) => {
+                if e.code == "staleBinding" {
+                    continue;
+                }
                 let summary = format!("收藏同步失败: entry {remote_id}: {e}");
                 record_failure(
                     &mut outcome,
@@ -799,15 +894,16 @@ const QUEUE_RETENTION_DAYS: i64 = 30;
 /// 老化处置（A-8 修订）：到期无绑定项转 `expired_unconfirmed`，不再删除用户
 /// 意图；本地文章 read/star 值原样保留。结果计入 report 便于诊断。
 /// TASK-124：返回转态条数（>0 = 队列分类统计已变化，调用方据此发事件）。
-pub(super) fn age_stale_queue(conn: &Connection, report: &mut SyncReport) -> usize {
-    // 与 sync_queue.created_at 同格式（SQLite datetime('now')：UTC 无时区后缀）
-    let cutoff = (Utc::now() - chrono::Duration::days(QUEUE_RETENTION_DAYS))
-        .format("%Y-%m-%d %H:%M:%S")
-        .to_string();
-    match db::prune_stale_unbound(conn, &cutoff) {
+pub(super) fn age_stale_queue(
+    conn: &Connection,
+    generation: i64,
+    report: &mut SyncReport,
+) -> usize {
+    let before_ms = now_ms().saturating_sub(QUEUE_RETENTION_DAYS * 86_400_000);
+    match sync_state::expire_awaiting(conn, before_ms, generation) {
         Ok(n) if n > 0 => {
             report.errors.push(format!(
-                "队列老化：{n} 条超过 {QUEUE_RETENTION_DAYS} 天仍未绑定远端的本地状态转为 expired_unconfirmed（本地 read/star 保留，不再自动推送）"
+                "队列老化：{n} 条超过 {QUEUE_RETENTION_DAYS} 天仍未绑定远端的本地状态转为 expired（本地 read/star 保留，不再自动推送）"
             ));
             n
         }
@@ -847,11 +943,11 @@ pub(super) fn notify_state_data_changed(report: &mut SyncReport) {
     use tauri::Emitter;
     if app
         .emit(
-            "feeds-updated",
-            serde_json::json!({
-                "new_articles": 0, "failed_feeds": 0,
-                "pulled_entries": report.pulled_entries, "merged_states": report.merged_states,
-            }),
+            crate::contract::LIBRARY_UPDATED_EVENT,
+            crate::contract::LibraryUpdatedPayload::RemoteSync {
+                pulled_entries: report.pulled_entries as u32,
+                merged_states: report.merged_states as u32,
+            },
         )
         .is_err()
     {
@@ -871,8 +967,12 @@ pub(super) fn emit_sync_error(message: &str) {
     use tauri::Emitter;
     if app
         .emit(
-            "sync-error",
-            serde_json::json!({ "stage": "states", "message": message }),
+            crate::contract::SYNC_ERROR_EVENT,
+            crate::contract::SyncErrorPayload {
+                source: Some("sync".to_string()),
+                stage: Some("states".to_string()),
+                message: message.to_string(),
+            },
         )
         .is_err()
     {
@@ -922,9 +1022,6 @@ pub async fn notify_queue_changed(db: &Arc<Mutex<Connection>>) {
         return;
     };
     let payload = crate::state::database_work(db.clone(), |conn| {
-        // OPT-014 R1：读取/解密失败按「已配置」的显示口径处理（Err ≠ 未配置）——
-        // 让等待/失败统计照常发给前端（错误原因由推送路径的 last_error 呈现）；
-        // 只有确证未配置才静默（不误报、不刷状态）。
         let configured = match crate::sync::read_credentials(conn) {
             Ok(None) => false,
             Ok(Some(_)) => true,
@@ -933,23 +1030,25 @@ pub async fn notify_queue_changed(db: &Arc<Mutex<Connection>>) {
                 true
             }
         };
-        Ok(db::queue_changed_payload(
-            &db::sync_queue_stats(conn)?,
-            configured,
-        ))
+        if !configured {
+            return Ok(None);
+        }
+        let generation = sync_state::sync_generation(conn)? as u64;
+        let stats = sync_state::stats(conn, generation)?;
+        Ok(Some(stats))
     })
     .await;
     let payload = match payload {
         Ok(payload) => payload,
         Err(e) => {
-            log::warn!("sync: 读取队列统计失败，跳过本轮 sync-queue-changed: {e}");
+            log::warn!("sync: 读取队列统计失败，跳过本轮 sync:queue: {e}");
             emit_sync_error(&format!("同步队列状态读取失败，请重试：{e}"));
             None
         }
     };
     if let Some(p) = payload {
         use tauri::Emitter;
-        if app.emit("sync-queue-changed", p).is_err() {
+        if app.emit(crate::contract::SYNC_QUEUE_EVENT, p).is_err() {
             crate::diagnostics::record(0, "push", "event_failed", None);
         }
     }
@@ -962,9 +1061,20 @@ pub async fn notify_queue_changed(db: &Arc<Mutex<Connection>>) {
 /// 事件在锁外发（notify_queue_changed 内部自持短锁）。
 pub(super) async fn record_push_block(db: &Arc<Mutex<Connection>>, err: &crate::error::AppError) {
     let summary = push_block_summary(err);
+    let error_class = if is_auth_block(err) {
+        "auth"
+    } else {
+        "network"
+    };
     log::warn!("sync: 状态推送被阻塞（客户端构建失败）: {summary}");
     let marked = crate::state::database_work(db.clone(), move |conn| {
-        db::mark_push_blocked(conn, &summary)
+        let generation = sync_state::sync_generation(conn)?;
+        Ok(sync_state::mark_push_blocked(
+            conn,
+            generation,
+            &summary,
+            Some(error_class),
+        )?)
     })
     .await;
     match marked {
@@ -1042,15 +1152,14 @@ async fn push_states_with_session(
     let _guard = PUSH_LOCK.lock().await;
     let generation = session.generation;
     let planned = crate::state::database_work(db.clone(), move |conn| {
-        let _writer = db::writer_guard(conn)?;
-        // OPT-006：计划构建是回写前边界（age_stale_queue 会写库）——代际失配即弃。
+        let _writer = writer_guard(conn)?;
         if SyncSession::ensure_generation(conn, generation).is_err() {
             log::info!("sync: 即时推送计划构建时账号代际已变更，丢弃本轮");
             return Err(SyncSession::stale_error());
         }
         let mut report = SyncReport::default();
-        let stale = age_stale_queue(conn, &mut report);
-        Ok(match plan_push(conn) {
+        let stale = age_stale_queue(conn, generation, &mut report);
+        Ok(match plan_push(conn, generation) {
             Ok(p) => Ok((p, report, stale)),
             Err(e) => Err(e),
         })
@@ -1066,7 +1175,6 @@ async fn push_states_with_session(
         }
     };
     if plan.status.is_empty() && plan.stars.is_empty() {
-        // 无可推项：老化转状或 plan_push 的无身份分类改变了统计时仍要发事件。
         if stale > 0 || plan.reclassified > 0 {
             notify_queue_changed(db).await;
         }
@@ -1074,52 +1182,13 @@ async fn push_states_with_session(
     }
     let mut outcome = exec_push(db, session, &plan, &mut report).await;
     let (report, outcome, infra_errors) = crate::state::database_work(db.clone(), move |conn| {
-        let _writer = db::writer_guard(conn)?;
-        let mut infra_errors: Vec<String> = Vec::new();
-        // OPT-006：确认/失败标记/剪除都是回写边界——账号已变更时旧队项已清空，
-        // 不得把旧批次的记账落回（更不得动新账号的队项）。
+        let _writer = writer_guard(conn)?;
         if SyncSession::ensure_generation(conn, generation).is_err() {
             log::info!("sync: 即时推送回写时账号代际已变更，丢弃确认与标记");
             return Err(SyncSession::stale_error());
         }
         outcome.discard_stale(conn, &plan, &mut report)?;
-        // TASK-116：失败项落库标记（attempts+1 / last_error）——即时推送失败此前
-        // 只进日志，用户在 UI 上永远看不到「部分失败」。标记失败不影响队列保留。
-        let retry_push = outcome.failures_for(PushFailureClass::Push);
-        let retry_verification = outcome.failures_for(PushFailureClass::Verification);
-        let target_missing = outcome.failures_for(PushFailureClass::TargetMissing);
-        if !retry_push.is_empty() {
-            if let Err(e) = db::mark_push_failed(conn, &retry_push) {
-                let message = format!("队列推送失败标记落库失败: {e}");
-                log::warn!("sync: {message}");
-                report.errors.push(message.clone());
-                infra_errors.push(message);
-            }
-        }
-        if !retry_verification.is_empty() {
-            if let Err(e) = db::mark_push_verification_failed(conn, &retry_verification) {
-                let message = format!("队列失败标记落库失败: {e}");
-                log::warn!("sync: {message}");
-                report.errors.push(message.clone());
-                infra_errors.push(message);
-            }
-        }
-        if !target_missing.is_empty() {
-            if let Err(e) = db::mark_queue_target_missing(conn, &target_missing) {
-                let message = format!("target_missing 标记落库失败: {e}");
-                log::warn!("sync: {message}");
-                report.errors.push(message.clone());
-                infra_errors.push(message);
-            }
-        }
-        if !outcome.done.is_empty() {
-            if let Err(e) = db::prune_sync(conn, &outcome.done) {
-                let message = format!("已推送队项出队失败: {e}");
-                log::warn!("sync: {message}");
-                report.errors.push(message.clone());
-                infra_errors.push(message);
-            }
-        }
+        let infra_errors = apply_push_outcome(conn, &plan, &outcome, &mut report, "即时推送");
         Ok((report, outcome, infra_errors))
     })
     .await?;
@@ -1217,110 +1286,99 @@ mod queue_plan_tests {
     use super::*;
 
     fn conn() -> Connection {
-        let mut c = Connection::open_in_memory().unwrap();
-        db::MIGRATIONS.to_latest(&mut c).unwrap();
-        c
+        crate::storage::open_in_memory().unwrap()
     }
 
-    fn seed(c: &Connection, feed_remote: Option<i64>, article_remote: Option<i64>) -> i64 {
+    fn seed(
+        c: &Connection,
+        feed_remote: Option<i64>,
+        article_remote: Option<i64>,
+        origin_feed: Option<i64>,
+    ) -> i64 {
+        let now = now_ms();
         c.execute(
-            "INSERT INTO feeds (feed_url, title, remote_id)
-             VALUES ('https://plan.example/rss', 'P', ?1)",
-            rusqlite::params![feed_remote],
+            "INSERT INTO feeds (feed_url, feed_url_norm, title, fetched_title, remote_id, created_at_ms, updated_at_ms)
+             VALUES ('https://plan.example/rss', 'https://plan.example/rss', 'P', 'P', ?1, ?2, ?2)",
+            rusqlite::params![feed_remote, now],
         )
         .unwrap();
         c.execute(
-            "INSERT INTO articles (feed_id, guid, title, remote_id)
-             VALUES (1, 'g-plan', 'P', ?1)",
-            rusqlite::params![article_remote],
+            "INSERT INTO articles (feed_id, source_guid, title, title_norm, remote_id, remote_origin_feed_id, published_at_ms, published_at_source, fetched_at_ms, first_seen_at_ms)
+             VALUES (1, 'g-plan', 'P', 'p', ?1, ?2, ?3, 'feed', ?3, ?3)",
+            rusqlite::params![article_remote, origin_feed, now],
         )
         .unwrap();
         c.last_insert_rowid()
     }
 
-    /// 旧形态直接 INSERT 得到默认 bound_pending；真实无 remote_id 时 plan_push
-    /// 必须显式转 bindable_retry（同 feed 已绑定），不得静默 continue。
     #[test]
     fn unbound_article_is_reclassified_not_silently_skipped() {
         let c = conn();
-        let aid = seed(&c, Some(10), None);
+        let aid = seed(&c, Some(10), None, None);
+        let now = now_ms();
         c.execute(
-            "INSERT INTO sync_queue (article_id, action) VALUES (?1, 'read')",
-            rusqlite::params![aid],
+            "INSERT INTO sync_queue (article_id, account_generation, field, desired_state, status, created_at_ms, updated_at_ms)
+             VALUES (?1, 0, 'read', 1, 'pending', ?2, ?2)",
+            rusqlite::params![aid, now],
         )
         .unwrap();
-        let plan = plan_push(&c).unwrap();
+        let plan = plan_push(&c, 0).unwrap();
         assert!(plan.status.is_empty() && plan.stars.is_empty());
         assert_eq!(plan.reclassified, 1, "分类写回必须被调用方看见");
-        let (status, reason, last_error, last_error_class): (
-            String,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        ) = c
+        let (status, last_error, last_error_class): (String, Option<String>, Option<String>) = c
             .query_row(
-                "SELECT status, unbound_reason, last_error, last_error_class
-                   FROM sync_queue
-                  WHERE article_id = ?1",
+                "SELECT status, last_error, last_error_class FROM sync_queue WHERE article_id = ?1",
                 rusqlite::params![aid],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .unwrap();
-        assert_eq!(status, db::STATUS_BINDABLE_RETRY);
-        assert_eq!(reason.as_deref(), Some("awaiting_remote_identity"));
+        assert_eq!(status, "awaiting_binding");
         assert!(
             last_error.is_none(),
             "无身份分类不是网络失败，不得污染真实 last_error"
         );
         assert_eq!(last_error_class.as_deref(), Some("unbound"));
-        assert_eq!(
-            db::sync_queue_stats(&c).unwrap().waiting,
-            0,
-            "等待身份的项不得计入远端等待"
-        );
+        let stats = sync_state::stats(&c, 0).unwrap();
+        assert_eq!(stats.pending + stats.retry_wait, 0);
+        assert_eq!(stats.awaiting_binding, 1);
     }
 
-    /// A previously content-proven binding enters the outgoing plan.
     #[test]
     fn bound_article_still_enters_push_plan() {
         let c = conn();
-        c.execute_batch(
-            "INSERT INTO feeds (feed_url, title, remote_id)
-             VALUES ('https://plan.example/rss', 'P', 10);
-             INSERT INTO articles (feed_id, guid, title, remote_id, remote_origin_feed_id)
-             VALUES (1, 'g-bound', 'P', 101, 10);
-             INSERT INTO sync_queue (article_id, action)
-             VALUES (1, 'read');",
+        let aid = seed(&c, Some(10), Some(101), Some(10));
+        let now = now_ms();
+        c.execute(
+            "INSERT INTO sync_queue (article_id, account_generation, field, desired_state, status, created_at_ms, updated_at_ms)
+             VALUES (?1, 0, 'read', 1, 'pending', ?2, ?2)",
+            rusqlite::params![aid, now],
         )
         .unwrap();
-        let plan = plan_push(&c).unwrap();
+        let plan = plan_push(&c, 0).unwrap();
         assert_eq!(plan.status.len(), 1, "绑定项必须进入推送计划");
         assert_eq!(plan.status[0].entry_id, 101);
         assert_eq!(plan.reclassified, 0);
         let status: String = c
             .query_row("SELECT status FROM sync_queue", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(status, db::STATUS_BOUND_PENDING);
-        assert_eq!(db::sync_queue_stats(&c).unwrap().waiting, 1);
+        assert_eq!(status, "pending");
+        assert_eq!(sync_state::stats(&c, 0).unwrap().pending, 1);
     }
 
     #[test]
     fn terminal_and_expired_rows_are_not_replanned() {
-        for terminal in ["failed", db::STATUS_EXPIRED_UNCONFIRMED] {
+        for terminal in ["failed", "expired"] {
             let c = conn();
-            let aid = seed(&c, Some(10), Some(101));
+            let aid = seed(&c, Some(10), Some(101), Some(10));
+            let now = now_ms();
             c.execute(
-                "INSERT INTO sync_queue (article_id, action) VALUES (?1, 'read')",
-                rusqlite::params![aid],
-            )
-            .unwrap();
-            c.execute(
-                "UPDATE sync_queue SET status = ?1, last_error = ?2",
-                rusqlite::params![terminal, format!("{terminal}: 已停止自动推送")],
+                "INSERT INTO sync_queue (article_id, account_generation, field, desired_state, status, last_error, created_at_ms, updated_at_ms)
+                 VALUES (?1, 0, 'read', 1, ?2, ?3, ?4, ?4)",
+                rusqlite::params![aid, terminal, format!("{terminal}: 已停止自动推送"), now],
             )
             .unwrap();
 
-            let plan = plan_push(&c).unwrap();
+            let plan = plan_push(&c, 0).unwrap();
             assert!(
                 plan.status.is_empty() && plan.stars.is_empty(),
                 "{terminal} 不得重新进入推送计划"

@@ -1,9 +1,9 @@
 //! sync 的 credentials 子模块（TASK-045 从 sync.rs 按既有章节拆分）。
 
-use crate::db;
 use crate::error::{AppError, AppResult};
 use crate::fever;
 use crate::greader::{self, GReaderClient};
+use crate::storage::repo::{settings, sync_state};
 use rusqlite::Connection;
 
 /// 后端凭据：协议 + endpoint + username + password。
@@ -17,22 +17,100 @@ use rusqlite::Connection;
 /// - `Err(e)` **读取/解密失败**（如密码密文损坏）——调用方不得把它当「未配置/
 ///   首次连接」继续写新账号或发请求；必须按可见失败处理（失败关闭）。
 pub fn read_credentials(conn: &Connection) -> AppResult<Option<(String, String, String, String)>> {
-    let protocol = db::get_setting(conn, "sync_protocol")?
+    let protocol = settings::get(conn, "sync_protocol")?
         .filter(|p| p == "fever" || p == "greader")
         .unwrap_or_else(|| "greader".to_string());
-    let Some(endpoint) = db::get_setting(conn, "greader_endpoint")? else {
+    let Some(endpoint) = settings::get(conn, "greader_endpoint")? else {
         return Ok(None);
     };
-    let Some(username) = db::get_setting(conn, "greader_username")? else {
+    let Some(username) = settings::get(conn, "greader_username")? else {
         return Ok(None);
     };
-    let Some(password) = db::get_setting(conn, "greader_password")? else {
+    let Some(password) = settings::get(conn, "greader_password")? else {
         return Ok(None);
     };
     if endpoint.trim().is_empty() || username.trim().is_empty() || password.trim().is_empty() {
         return Ok(None);
     }
     Ok(Some((protocol, endpoint, username, password)))
+}
+
+/// 校验同步服务地址：必须为合法 `http://` 或 `https://` URL，且严禁在权限段内嵌
+/// `user:password@`（含空 userinfo `@` / `:@` 与 opaque scheme 绕过）。
+/// 凭据只允许经独立凭据栏 + DPAPI 存储，绝不混入非敏感地址字段或便携备份建议。
+pub fn validate_sync_endpoint_url(endpoint: &str) -> AppResult<()> {
+    let trimmed = endpoint.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::new("validate", "请填写同步服务地址"));
+    }
+    let after_scheme = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(trimmed);
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    if authority.contains('@') {
+        return Err(AppError::new(
+            "validate",
+            "同步服务地址不得内嵌用户名或密码，请在下方凭据栏单独填写",
+        ));
+    }
+    let parsed = url::Url::parse(trimmed).map_err(|_| {
+        AppError::new(
+            "validate",
+            "同步服务地址格式无效（须以 http:// 或 https:// 开头）",
+        )
+    })?;
+    if !matches!(parsed.scheme(), "http" | "https") || matches!(parsed.host_str(), None | Some(""))
+    {
+        return Err(AppError::new(
+            "validate",
+            "同步服务地址格式无效（须以 http:// 或 https:// 开头）",
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(AppError::new(
+            "validate",
+            "同步服务地址不得内嵌用户名或密码，请在下方凭据栏单独填写",
+        ));
+    }
+    Ok(())
+}
+
+/// 连接建议与便携导出边界的纵深防御净化：
+/// - 合法且无 userinfo 的地址原样返回（保留调用方尾斜杠形态）；
+/// - 历史或绕过写入的 `http(s)://user:secret@host...` 剥离 userinfo 后再复核；
+/// - 无法安全剥离（非 `http(s)` 或无 scheme 含 `@`）返回 `None`，绝不导出进 `.flxb`。
+pub fn sanitize_suggestion_endpoint(endpoint: &str) -> Option<String> {
+    let trimmed = endpoint.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if validate_sync_endpoint_url(trimmed).is_ok() {
+        return Some(trimmed.to_string());
+    }
+    let (_, after_scheme) = trimmed.split_once("://")?;
+    let mut parsed = url::Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") || matches!(parsed.host_str(), None | Some(""))
+    {
+        return None;
+    }
+    parsed.set_username("").ok()?;
+    parsed.set_password(None).ok()?;
+    let had_slash = after_scheme.contains('/');
+    let mut cleaned = parsed.to_string();
+    if !had_slash
+        && cleaned.ends_with('/')
+        && parsed.path() == "/"
+        && parsed.query().is_none()
+        && parsed.fragment().is_none()
+    {
+        cleaned.pop();
+    }
+    validate_sync_endpoint_url(&cleaned).ok()?;
+    Some(cleaned)
 }
 
 /// 规范化「服务器根」身份：scheme + host + **有效端口** + basepath（host 小写、
@@ -83,7 +161,7 @@ pub fn current_account(conn: &Connection) -> AppResult<Option<AccountContext>> {
     };
     Ok(Some(AccountContext {
         key: account_key(&protocol, &endpoint, &username),
-        generation: db::sync_generation(conn)?,
+        generation: sync_state::sync_generation(conn)?,
     }))
 }
 
@@ -237,9 +315,7 @@ mod tests {
     use super::*;
 
     fn conn() -> Connection {
-        let mut conn = Connection::open_in_memory().unwrap();
-        crate::db::MIGRATIONS.to_latest(&mut conn).unwrap();
-        conn
+        crate::storage::open_in_memory().unwrap()
     }
 
     /// R1 P2 三态语义：未配置 → Ok(None)；完整 → Ok(Some)；**损坏密文 → Err**
@@ -249,14 +325,14 @@ mod tests {
         let conn = conn();
         assert!(matches!(read_credentials(&conn), Ok(None)), "空库 = 未配置");
 
-        db::set_setting(&conn, "greader_endpoint", "http://example.com").unwrap();
-        db::set_setting(&conn, "greader_username", "u").unwrap();
+        settings::set(&conn, "greader_endpoint", "http://example.com").unwrap();
+        settings::set(&conn, "greader_username", "u").unwrap();
         assert!(
             matches!(read_credentials(&conn), Ok(None)),
             "缺密码 = 未配置"
         );
 
-        db::set_setting(&conn, "greader_password", "pw").unwrap();
+        settings::set(&conn, "greader_password", "pw").unwrap();
         let c = read_credentials(&conn).unwrap().unwrap();
         assert_eq!(
             (c.1.as_str(), c.2.as_str(), c.3.as_str()),
@@ -273,6 +349,52 @@ mod tests {
         assert!(
             err.code == "credentialCorrupt" || err.code == "credentialDecrypt",
             "错误码应指向解密失败：{err}"
+        );
+    }
+
+    #[test]
+    fn sync_endpoint_validation_blocks_userinfo_and_opaque_bypasses() {
+        for valid in [
+            "https://reader.example",
+            "https://reader.example/api/",
+            "http://127.0.0.1:8080/api/greader.php",
+        ] {
+            validate_sync_endpoint_url(valid).unwrap_or_else(|e| panic!("{valid} 应合法: {e}"));
+            assert_eq!(
+                sanitize_suggestion_endpoint(valid).as_deref(),
+                Some(valid),
+                "合法地址应原样保留形态"
+            );
+        }
+
+        for bad in [
+            "https://alice:secret@reader.example/api/",
+            "https://alice@reader.example",
+            "https://@reader.example",
+            "https://:@reader.example",
+            "foo:alice:secret@reader.example",
+            "alice:secret@reader.example/api",
+        ] {
+            let err = validate_sync_endpoint_url(bad)
+                .expect_err(&format!("含 userinfo 或非法形态必须拒绝: {bad}"));
+            assert_eq!(err.code, "validate", "{bad}");
+        }
+
+        assert_eq!(
+            sanitize_suggestion_endpoint("https://alice:secret@reader.example/api/").as_deref(),
+            Some("https://reader.example/api/")
+        );
+        assert_eq!(
+            sanitize_suggestion_endpoint("https://alice:secret@reader.example").as_deref(),
+            Some("https://reader.example")
+        );
+        assert_eq!(
+            sanitize_suggestion_endpoint("foo:alice:secret@reader.example"),
+            None
+        );
+        assert_eq!(
+            sanitize_suggestion_endpoint("alice:secret@reader.example/api"),
+            None
         );
     }
 }

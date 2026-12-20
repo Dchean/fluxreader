@@ -1,9 +1,12 @@
 //! sync 的 greader_pull 子模块（TASK-045 从 sync.rs 按既有章节拆分）。
 
 use super::*;
-use crate::db;
 use crate::error::{AppError, AppResult};
 use crate::greader::{self, GReaderClient};
+use crate::storage::{
+    repo::{articles, sync_state},
+    writer::writer_guard,
+};
 use chrono::Utc;
 use rusqlite::Connection;
 use std::collections::{BTreeSet, HashSet};
@@ -110,7 +113,7 @@ async fn merge_content_chunk(
     db: &Arc<Mutex<Connection>>,
     session: &SyncSession,
     entries: Vec<greader::ItemContent>,
-    maps: &mut db::SyncMatchMaps,
+    maps: &mut sync_state::SyncMatchMaps,
     report: &mut SyncReport,
     chunk_failures: &mut usize,
     binding_failures: &mut usize,
@@ -138,7 +141,7 @@ async fn merge_content_chunk(
             let mut merge_error: Option<(String, AppError)> = None;
             // OPT-006：合并是回写边界——响应在途期间换号则整块丢弃。
             for e in &entries {
-                let _writer = db::writer_guard(conn)?;
+                let _writer = writer_guard(conn)?;
                 SyncSession::ensure_generation(conn, generation)?;
                 if let Err(err) = merge_pulled_entry(conn, e, maps, report) {
                     if err.code == "staleSession" {
@@ -170,7 +173,7 @@ async fn merge_content_chunk(
         // 无变化」，后续块的旧远端状态即可回滚用户意图。
         let rebuilt = crate::state::database_work(db.clone(), move |conn| {
             SyncSession::ensure_generation(conn, generation)?;
-            Ok(db::sync_match_maps(conn))
+            Ok(sync_state::build_sync_match_maps(conn).map_err(AppError::from))
         })
         .await?;
         match rebuilt {
@@ -221,7 +224,7 @@ pub(super) async fn pull_entries_greader(
     client: &GReaderClient,
     report: &mut SyncReport,
     full: bool,
-    versions: Option<&db::SyncMatchMaps>,
+    versions: Option<&sync_state::SyncMatchMaps>,
 ) -> AppResult<()> {
     let generation = session.generation;
     if !pull_admitted(db, session, report).await? {
@@ -230,7 +233,7 @@ pub(super) async fn pull_entries_greader(
 
     let since_s = crate::state::database_work(db.clone(), move |conn| {
         SyncSession::ensure_generation(conn, generation)?;
-        db::last_sync_ts(conn)
+        Ok(sync_state::last_sync_ts(conn)?.unwrap_or(0))
     })
     .await?;
 
@@ -245,7 +248,7 @@ pub(super) async fn pull_entries_greader(
     // 同口径；错误可见 + 游标保留，下一轮重拉同一窗口）。
     let snapshot = crate::state::database_work(db.clone(), move |conn| {
         SyncSession::ensure_generation(conn, generation)?;
-        Ok(db::sync_match_maps(conn))
+        Ok(sync_state::build_sync_match_maps(conn).map_err(AppError::from))
     })
     .await?;
     let mut maps = {
@@ -271,7 +274,7 @@ pub(super) async fn pull_entries_greader(
         return Ok(());
     }
 
-    // Note: published 是源发布时间，不能当服务端入库墙钟；晚到旧文由完整 unread/starred 集合回补 — 见 .agents/notes/implemented/architecture/2026-11-13-同步写回与状态一致性.md
+    // Note: published 是源发布时间，不能当服务端入库墙钟；晚到旧文由完整 unread/starred 集合回补
     // ot 在固定 Miniflux 实现上是 published > ot，起点墙钟只缩小普通增量窗口。
     // 它不能保证抓到晚收录旧文或旧文章状态变化；完整权威集合负责状态与缺文发现。
     // 已读且未收藏的旧文章仍由 full 的 ot=0 列举覆盖，不把发布时间用作冲突时钟。
@@ -451,7 +454,7 @@ pub(super) async fn pull_entries_greader(
         let starred_ids = authority.starred.clone();
         authority_cursor_failures +=
             usize::from(curr_unread.is_none()) + usize::from(starred_ids.is_none());
-        // Note: 两个完整集合都补缺身份/正文，保持 pending/版本守卫 — 见 .agents/notes/implemented/architecture/2026-11-13-同步写回与状态一致性.md
+        // Note: 两个完整集合都补缺身份/正文，保持 pending/版本守卫
         if let Some(ids) = curr_unread.as_ref() {
             if !backfill_authority_collection(db, session, client, "unread", ids, &mut maps, report)
                 .await?
@@ -569,7 +572,7 @@ pub(super) async fn pull_states_greader(
     session: &SyncSession,
     client: &GReaderClient,
     report: &mut SyncReport,
-    versions: Option<&db::SyncMatchMaps>,
+    versions: Option<&sync_state::SyncMatchMaps>,
 ) -> AppResult<()> {
     let generation = session.generation;
     if !pull_admitted(db, session, report).await? {
@@ -577,7 +580,7 @@ pub(super) async fn pull_states_greader(
     }
     let mut maps = crate::state::database_work(db.clone(), move |conn| {
         SyncSession::ensure_generation(conn, generation)?;
-        db::sync_match_maps(conn)
+        Ok(sync_state::build_sync_match_maps(conn)?)
     })
     .await?;
     if let Some(versions) = versions {
@@ -624,7 +627,7 @@ pub(super) async fn pull_states_greader(
                     return Ok(false);
                 }
                 for remote_id in &ids {
-                    let _writer = db::writer_guard(conn)?;
+                    let _writer = writer_guard(conn)?;
                     SyncSession::ensure_generation(conn, generation)?;
                     let Some(&aid) = maps.mf_id_to_article.get(remote_id) else {
                         continue;
@@ -732,7 +735,7 @@ async fn backfill_authority_collection(
     client: &GReaderClient,
     collection: &'static str,
     ids: &[i64],
-    maps: &mut db::SyncMatchMaps,
+    maps: &mut sync_state::SyncMatchMaps,
     report: &mut SyncReport,
 ) -> AppResult<bool> {
     let progress_key = format!("greader_backfill_{collection}");
@@ -742,8 +745,9 @@ async fn backfill_authority_collection(
     let (mut needed_ids, previous_id) =
         pull_database_work(db, generation, maps, report, move |conn, maps, report| {
             let ids = &checked_ids;
-            let with_body: HashSet<i64> =
-                db::remote_ids_with_body(conn, ids)?.into_iter().collect();
+            let with_body: HashSet<i64> = articles::remote_ids_with_body_in(conn, ids)?
+                .into_iter()
+                .collect();
             let needed: BTreeSet<i64> = ids
                 .iter()
                 .copied()
@@ -756,7 +760,7 @@ async fn backfill_authority_collection(
                     }
                 })
                 .collect();
-            let previous = db::get_setting(conn, &checked_key)?
+            let previous = sync_state::cursor(conn, &checked_key)?
                 .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
                 .filter(|value| value["generation"].as_i64() == Some(generation))
                 .and_then(|value| value["last_id"].as_i64());
@@ -838,7 +842,7 @@ async fn backfill_authority_collection(
                     let mut merge_error: Option<AppError> = None;
                     // OPT-006：合并是回写边界——响应在途期间换号则本块丢弃。
                     for e in &entries {
-                        let _writer = db::writer_guard(conn)?;
+                        let _writer = writer_guard(conn)?;
                         SyncSession::ensure_generation(conn, generation)?;
                         if let Err(err) = merge_pulled_entry(conn, e, maps, report) {
                             if err.code == "staleSession" {
@@ -865,9 +869,9 @@ async fn backfill_authority_collection(
     let generation = session.generation;
     let last_id = needed_ids[budget - 1];
     crate::state::database_work(db.clone(), move |conn| {
-        let _writer = db::writer_guard(conn)?;
+        let _writer = writer_guard(conn)?;
         SyncSession::ensure_generation(conn, generation)?;
-        db::set_setting(
+        sync_state::set_cursor(
             conn,
             &progress_key,
             &serde_json::json!({
@@ -960,19 +964,13 @@ async fn collect_unread_diff_candidates(
     db: &Arc<Mutex<Connection>>,
     session: &SyncSession,
     curr_unread: &[i64],
-    maps: &mut db::SyncMatchMaps,
+    maps: &mut sync_state::SyncMatchMaps,
     report: &mut SyncReport,
 ) -> AppResult<Vec<(i64, i64)>> {
     let curr_unread_set: HashSet<i64> = curr_unread.iter().copied().collect();
     let generation = session.generation;
     pull_database_work(db, generation, maps, report, move |conn, maps, _| {
-        let mut stmt = conn.prepare(
-            "SELECT remote_id FROM articles WHERE is_read = 0 AND remote_id IS NOT NULL",
-        )?;
-        let unread_remote: HashSet<i64> = stmt
-            .query_map([], |row| row.get::<_, i64>(0))?
-            .collect::<Result<HashSet<_>, _>>()?;
-        drop(stmt);
+        let unread_remote = sync_state::list_unread_remote_ids(conn)?;
         Ok(maps
             .mf_id_to_article
             .iter()
@@ -1059,12 +1057,12 @@ fn apply_unread_diff_marks(
     generation: i64,
     confirmed: &[i64],
     candidates: &[(i64, i64)],
-    maps: &db::SyncMatchMaps,
+    maps: &sync_state::SyncMatchMaps,
     report: &mut SyncReport,
 ) -> AppResult<()> {
     let confirmed_set: HashSet<i64> = confirmed.iter().copied().collect();
     for (remote_id, aid) in candidates {
-        let _writer = db::writer_guard(conn)?;
+        let _writer = writer_guard(conn)?;
         SyncSession::ensure_generation(conn, generation)?;
         if !maps.state_binding_is_current(conn, *aid, *remote_id)? {
             continue;
@@ -1113,12 +1111,12 @@ fn reconcile_reader_state(
     conn: &Connection,
     read_ids: Option<&[i64]>,
     starred_ids: Option<&[i64]>,
-    maps: &db::SyncMatchMaps,
+    maps: &sync_state::SyncMatchMaps,
     report: &mut SyncReport,
 ) -> AppResult<()> {
     reconcile_reader_state_at(
         conn,
-        db::sync_generation(conn)?,
+        sync_state::sync_generation(conn)?,
         read_ids,
         starred_ids,
         maps,
@@ -1131,7 +1129,7 @@ fn reconcile_reader_state_at(
     generation: i64,
     read_ids: Option<&[i64]>,
     starred_ids: Option<&[i64]>,
-    maps: &db::SyncMatchMaps,
+    maps: &sync_state::SyncMatchMaps,
     report: &mut SyncReport,
 ) -> AppResult<()> {
     use std::collections::HashSet;
@@ -1139,7 +1137,7 @@ fn reconcile_reader_state_at(
     let starred_set: Option<HashSet<i64>> = starred_ids.map(|ids| ids.iter().copied().collect());
 
     for (remote_id, aid) in &maps.mf_id_to_article {
-        let _writer = db::writer_guard(conn)?;
+        let _writer = writer_guard(conn)?;
         SyncSession::ensure_generation(conn, generation)?;
         let aid = *aid;
         if !maps.state_binding_is_current(conn, aid, *remote_id)? {
@@ -1187,74 +1185,74 @@ fn reconcile_reader_state_at(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{NewArticle, MIGRATIONS};
-
-    // TASK-113：本段是测试模块级说明而非某条目的文档——原 `///` 块后接空行
-    // 触发 clippy empty_line_after_doc_comments，且列表后的未缩进续行触发
-    // doc_lazy_continuation（-D warnings 下致命），故改普通注释（文字不变）。
-    // TASK-112 政策锁定测试：GR 轻量对账的「操作 × 协议」格逐格锁死。
-    // 判别力声明（「修前红」语义：对应政策被翻转/守卫被移除时必红）——
-    // - 双向格：GR_READ_DIRECTION 被改成单向 → remote_unread 用例红；
-    // - 双向格：GR_STAR_DIRECTION 被改成单向 → 两个 star 用例红；
-    // - pending 保护：守卫被移除 → pending 用例红。
-    // 本卡行为零变化，故全部用例在显式化前后都绿；CI（cargo test）承担执行。
+    use crate::contract::{ContentLayout, DisplayOrigin, EntityOrigin, PublishedAtSource};
+    use crate::storage::repo::{articles, feeds, folders};
 
     fn conn() -> rusqlite::Connection {
-        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-        MIGRATIONS.to_latest(&mut conn).unwrap();
-        conn
+        crate::storage::open_in_memory().unwrap()
     }
 
-    /// 造一篇已绑定远端 entry 的本地文章，返回新建文章的 id
-    /// （远端 entry id 即调用方传入的 remote_id，不重复返回）。
-    /// feeds.feed_url 有 UNIQUE 约束，故 feed/folder/guid 均按 remote_id 派生，
-    /// 同一连接内可造多篇。
     fn seed_bound(conn: &rusqlite::Connection, remote_id: i64) -> i64 {
-        let folder = db::create_folder(conn, &format!("测试分类{remote_id}"), "article").unwrap();
-        let feed = db::insert_feed(
+        let folder = folders::create(
             conn,
-            &format!("https://f.example/{remote_id}.rss"),
-            None,
-            "F",
-            None,
-            folder,
-            "inherit",
-            false,
-            false,
+            &format!("测试分类{remote_id}"),
+            ContentLayout::Article,
         )
         .unwrap();
-        let a = NewArticle {
-            guid: format!("g{remote_id}"),
-            url: Some(format!("https://e.example/p/{remote_id}")),
-            title: "t".into(),
-            author: None,
-            summary: None,
-            content_html: None,
-            body_text: "b".into(),
-            image_url: None,
-            enclosure_url: None,
-            enclosure_mime: None,
-            duration_sec: None,
-            published_at: Some("2026-01-01T00:00:00+00:00".into()),
-            source: "direct".into(),
-        };
-        let aid = db::upsert_article_with_feed(conn, feed, &a, false)
-            .unwrap()
-            .0;
-        db::set_article_remote_id(conn, aid, remote_id).unwrap();
-        // This policy fixture represents a prior content response with origin
-        // feed/10. A bare local binding is covered separately as untrusted.
-        assert!(db::confirm_article_remote_origin(conn, aid, remote_id, 10).unwrap());
+        let feed = feeds::create(
+            conn,
+            feeds::NewFeed {
+                folder_id: Some(folder),
+                feed_url: &format!("https://f.example/{remote_id}.rss"),
+                site_url: None,
+                title: "F",
+                favicon_url: None,
+                origin: EntityOrigin::Local,
+            },
+        )
+        .unwrap();
+        let aid = articles::insert(
+            conn,
+            &articles::NewArticle {
+                feed_id: feed,
+                source_guid: Some(&format!("g{remote_id}")),
+                remote_id: Some(remote_id),
+                remote_origin_feed_id: None,
+                first_source: "direct",
+                url: Some(&format!("https://e.example/p/{remote_id}")),
+                title: "t",
+                author: None,
+                summary: None,
+                image_url: None,
+                image_source: "rss",
+                enclosure_url: None,
+                enclosure_mime: None,
+                duration_sec: None,
+                published_at_ms: 1_767_225_600_000,
+                published_at_source: PublishedAtSource::Feed,
+                fetched_at_ms: 1_767_225_600_000,
+                is_read: false,
+                is_starred: false,
+                content_id: None,
+                rss_content_id: None,
+                display_origin: DisplayOrigin::Direct,
+                images: &[],
+            },
+        )
+        .unwrap();
+        assert!(sync_state::confirm_article_remote_origin(conn, aid, remote_id, 10).unwrap());
         aid
     }
 
-    /// 单条映射的 SyncMatchMaps（reconcile 消费 mf_id_to_article / 字段 pending /
-    /// 字段版本快照）。`pending=true` 表示**读/藏两字段都有**未推送意图（逐字段
-    /// 判定的旧口径对照）；版本快照取 (0,0) = 与夹具行（raw SQL 写入、版本 0）
-    /// 相等，即「拉取期间无本地写入」的默认起点。
-    fn maps_for(conn: &Connection, remote_id: i64, aid: i64, pending: bool) -> db::SyncMatchMaps {
-        db::SyncMatchMaps {
-            source_versions: db::sync_match_maps(conn).unwrap().source_versions,
+    fn maps_for(
+        conn: &Connection,
+        remote_id: i64,
+        aid: i64,
+        pending: bool,
+    ) -> sync_state::SyncMatchMaps {
+        let built = sync_state::build_sync_match_maps(conn).unwrap();
+        sync_state::SyncMatchMaps {
+            source_versions: built.source_versions,
             excluded_feed_ids: Default::default(),
             id_to_mf_id: Default::default(),
             id_to_feed_mf: Default::default(),
@@ -1276,7 +1274,7 @@ mod tests {
             id_to_versions: std::iter::once((aid, (0, 0))).collect(),
             feed_mf_to_id: Default::default(),
             mf_id_to_article: std::iter::once((remote_id, aid)).collect(),
-            verified_remote_ids: db::sync_match_maps(conn).unwrap().verified_remote_ids,
+            verified_remote_ids: built.verified_remote_ids,
         }
     }
 
@@ -1358,7 +1356,7 @@ mod tests {
 
         let mut report = SyncReport::default();
         // starred_ids 只含 104：103 未命中（远端已取消收藏），104 命中。
-        let maps = db::SyncMatchMaps {
+        let maps = sync_state::SyncMatchMaps {
             mf_id_to_article: [(103, starred), (104, unstarred)].into_iter().collect(),
             ..maps_for(&conn, 103, starred, false)
         };
@@ -1417,7 +1415,7 @@ mod tests {
     fn gr_reconcile_field_version_guard_protects_local_write_and_keeps_other_field() {
         let conn = conn();
         let aid = seed_bound(&conn, 106);
-        db::set_starred(&conn, aid, true).unwrap(); // 本地收藏：star_version 0→1
+        articles::set_starred(&conn, aid, true, 0, false).unwrap(); // 本地收藏：star_version 0→1
         let mut maps = maps_for(&conn, 106, aid, false);
         maps.id_to_versions.insert(aid, (0, 0)); // pull 起点快照早于该本地写入
 
@@ -1443,31 +1441,28 @@ mod tests {
         for reactivate in [false, true] {
             let conn = conn();
             let aid = seed_bound(&conn, 907);
-            db::set_starred(&conn, aid, true).unwrap();
-            let maps = db::sync_match_maps(&conn).unwrap();
+            articles::set_starred(&conn, aid, true, 0, false).unwrap();
+            let maps = sync_state::build_sync_match_maps(&conn).unwrap();
             let (feed, folder): (i64, i64) = conn.query_row(
                 "SELECT f.id,f.folder_id FROM feeds f JOIN articles a ON a.feed_id=f.id WHERE a.id=?1",
                 [aid], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
-            db::delete_feed(&conn, feed).unwrap();
+            feeds::retire_or_delete_feed(&conn, feed, "").unwrap();
             if reactivate {
-                assert_eq!(
-                    db::insert_feed(
-                        &conn,
-                        "https://f.example/907.rss",
-                        None,
-                        "F",
-                        None,
-                        folder,
-                        "inherit",
-                        false,
-                        false
-                    )
-                    .unwrap(),
-                    feed
-                );
+                feeds::reactivate_preserving_ai_modes(
+                    &conn,
+                    feed,
+                    Some(folder),
+                    "F",
+                    None,
+                    None,
+                    None,
+                    None,
+                    EntityOrigin::Local,
+                    "",
+                )
+                .unwrap();
             }
-            let mut rebuilt = db::sync_match_maps(&conn).unwrap();
-            // Preserve the old entry map too, exercising both commit rejection and snapshot rebuild.
+            let mut rebuilt = sync_state::build_sync_match_maps(&conn).unwrap();
             rebuilt.mf_id_to_article = maps.mf_id_to_article.clone();
             rebuilt.keep_field_versions_from(&maps);
             let mut report = SyncReport::default();

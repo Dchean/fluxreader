@@ -20,12 +20,12 @@
 //! - 会话不携带、也不日志输出密码（凭据只在构建 client 的一次性路径里使用）。
 //! - 已发出的请求不能事后撤回：守卫只阻止**本地回写与后续请求**，不宣称能
 //!   取消服务端（见任务卡「已发给旧账号的请求不能被事后撤回」）。
-// Note: 会话/代际边界与配置应用语义 — 见 .agents/notes/implemented/architecture/2026-10-08-账号会话与配置应用边界.md
+// Note: 会话/代际边界与配置应用语义
 
 use super::credentials::{read_credentials, Backend, ClientBuildFailure};
 use super::SyncReport;
-use crate::db;
 use crate::error::{AppError, AppResult};
+use crate::storage::{repo::sync_state, writer::writer_guard};
 use rusqlite::Connection;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -53,7 +53,7 @@ impl SyncSession {
     /// The original HTTP generation can cross the blocking boundary by value;
     /// never reacquire a new session to authorize a late result.
     pub(super) fn ensure_generation(conn: &Connection, generation: i64) -> AppResult<()> {
-        if db::sync_generation(conn)? == generation {
+        if sync_state::sync_generation(conn)? == generation {
             Ok(())
         } else {
             Err(Self::stale_error())
@@ -209,9 +209,9 @@ pub(super) async fn acquire_session(
                     })
                 }
             };
-            let generation = match db::sync_generation(conn) {
+            let generation = match sync_state::sync_generation(conn) {
                 Ok(g) => g,
-                Err(e) => return Err(ClientBuildFailure::CorruptGeneration(e)),
+                Err(e) => return Err(ClientBuildFailure::CorruptGeneration(e.into())),
             };
             Ok((credentials, generation))
         })())
@@ -236,14 +236,16 @@ pub(super) async fn acquire_session(
     let built_generation = session.generation;
     let (lease_identity, lease_generation, cacheable) =
         crate::state::database_work(db.clone(), move |conn| {
-            Ok(match (read_credentials(conn), db::sync_generation(conn)) {
-                (Ok(Some(c)), Ok(g)) => (
-                    super::account_key(&c.0, &c.1, &c.2),
-                    g,
-                    g == built_generation,
-                ),
-                _ => (fallback_identity, generation, false),
-            })
+            Ok(
+                match (read_credentials(conn), sync_state::sync_generation(conn)) {
+                    (Ok(Some(c)), Ok(g)) => (
+                        super::account_key(&c.0, &c.1, &c.2),
+                        g,
+                        g == built_generation,
+                    ),
+                    _ => (fallback_identity, generation, false),
+                },
+            )
         })
         .await
         .map_err(ClientBuildFailure::CorruptGeneration)?;
@@ -332,9 +334,9 @@ pub(super) async fn build_session(
                 };
                 // 同一次持锁内捕获代际（与凭据同源快照）。R1：现存非法代际是**可见的
                 // 协议错误**（不按 0 与会话假匹配），单列 CorruptGeneration 交给调用方。
-                let generation = match db::sync_generation(conn) {
+                let generation = match sync_state::sync_generation(conn) {
                     Ok(g) => g,
-                    Err(e) => return Err(ClientBuildFailure::CorruptGeneration(e)),
+                    Err(e) => return Err(ClientBuildFailure::CorruptGeneration(e.into())),
                 };
                 Ok((
                     credentials.0,
@@ -462,8 +464,8 @@ pub(super) async fn build_session(
 
     // 登录/探测期间账号可能已被切换：只有代际仍匹配才允许落缓存与返回会话。
     crate::state::database_work(db.clone(), move |conn| {
-        let _writer = db::writer_guard(conn)?;
-        let current = db::sync_generation(conn)?;
+        let _writer = writer_guard(conn)?;
+        let current = sync_state::sync_generation(conn)?;
         if current != generation {
             log::warn!(
                 "sync: 构建客户端期间账号配置已变更（代际 {generation} → {current}），丢弃本次会话"
@@ -497,11 +499,10 @@ pub(super) async fn build_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::repo::settings;
 
     fn conn() -> Connection {
-        let mut conn = Connection::open_in_memory().unwrap();
-        crate::db::MIGRATIONS.to_latest(&mut conn).unwrap();
-        conn
+        crate::storage::open_in_memory().unwrap()
     }
 
     /// OPT-006 守卫单元锁定：代际推进即旧会话失效；每库独立（两个库互不影响）。
@@ -509,7 +510,11 @@ mod tests {
     fn session_guard_flips_on_generation_bump_and_is_per_database() {
         let conn_a = conn();
         let conn_b = conn();
-        assert_eq!(db::sync_generation(&conn_a).unwrap(), 0, "初始代际为 0");
+        assert_eq!(
+            sync_state::sync_generation(&conn_a).unwrap(),
+            0,
+            "初始代际为 0"
+        );
 
         let session = SyncSession {
             generation: 0,
@@ -523,12 +528,12 @@ mod tests {
         SyncSession::ensure_generation(&conn_a, session.generation).unwrap();
 
         // 另一个库推进代际不影响本库
-        db::bump_sync_generation(&conn_b).unwrap();
+        sync_state::bump_sync_generation(&conn_b).unwrap();
         SyncSession::ensure_generation(&conn_a, session.generation).expect("每库代际独立");
-        assert_eq!(db::sync_generation(&conn_b).unwrap(), 1);
+        assert_eq!(sync_state::sync_generation(&conn_b).unwrap(), 1);
 
         // 本库推进 → 旧会话失效，错误码明确
-        db::bump_sync_generation(&conn_a).unwrap();
+        sync_state::bump_sync_generation(&conn_a).unwrap();
         let err = SyncSession::ensure_generation(&conn_a, session.generation)
             .expect_err("代际变化必须失效");
         assert_eq!(err.code, "staleSession");
@@ -540,38 +545,42 @@ mod tests {
     #[test]
     fn generation_missing_is_zero_and_corrupt_is_error() {
         let conn = conn();
-        assert_eq!(db::sync_generation(&conn).unwrap(), 0, "缺失 = 0");
+        assert_eq!(sync_state::sync_generation(&conn).unwrap(), 0, "缺失 = 0");
 
         for bad in ["", "  ", "not-a-number", "-1", "1.5", "9223372036854775808"] {
-            db::set_setting(&conn, "sync_generation", bad).unwrap();
-            let err =
-                db::sync_generation(&conn).expect_err("现存不可解析代际必须 Err（不得按 0 处理）");
+            settings::set(&conn, "sync_generation", bad).unwrap();
+            let err: AppError = sync_state::sync_generation(&conn)
+                .expect_err("现存不可解析代际必须 Err（不得按 0 处理）")
+                .into();
             assert_eq!(err.code, "protocol", "{bad:?} 应返回协议错误");
             assert!(err.message.contains("sync_generation"), "{err}");
             // 损坏现场不得被 bump 掩盖成 1：推进同样必须 Err 且不改写
-            assert!(db::bump_sync_generation(&conn).is_err());
-            let raw = db::get_setting(&conn, "sync_generation").unwrap();
+            assert!(sync_state::bump_sync_generation(&conn).is_err());
+            let raw = settings::get(&conn, "sync_generation").unwrap();
             assert_eq!(raw.as_deref(), Some(bad), "损坏值不得被覆写");
         }
 
         // 合法边界：i64::MAX 可读；推进必须 checked_add 溢出 Err（不是饱和复用）
-        db::set_setting(&conn, "sync_generation", &i64::MAX.to_string()).unwrap();
-        assert_eq!(db::sync_generation(&conn).unwrap(), i64::MAX);
-        let overflow = db::bump_sync_generation(&conn).expect_err("溢出必须 Err，不得饱和");
+        settings::set(&conn, "sync_generation", &i64::MAX.to_string()).unwrap();
+        assert_eq!(sync_state::sync_generation(&conn).unwrap(), i64::MAX);
+        let overflow: AppError = sync_state::bump_sync_generation(&conn)
+            .expect_err("溢出必须 Err，不得饱和")
+            .into();
         assert_eq!(overflow.code, "protocol");
         assert_eq!(
-            db::get_setting(&conn, "sync_generation")
-                .unwrap()
-                .as_deref(),
+            settings::get(&conn, "sync_generation").unwrap().as_deref(),
             Some(i64::MAX.to_string().as_str()),
             "溢出失败不得改写代际"
         );
 
         // 对照：缺失态推进正常 +1
-        let mut fresh = Connection::open_in_memory().unwrap();
-        crate::db::MIGRATIONS.to_latest(&mut fresh).unwrap();
-        assert_eq!(db::bump_sync_generation(&fresh).unwrap(), 1);
-        assert_eq!(db::bump_sync_generation(&fresh).unwrap(), 2);
+        let fresh = conn_fresh();
+        assert_eq!(sync_state::bump_sync_generation(&fresh).unwrap(), 1);
+        assert_eq!(sync_state::bump_sync_generation(&fresh).unwrap(), 2);
+    }
+
+    fn conn_fresh() -> Connection {
+        crate::storage::open_in_memory().unwrap()
     }
 
     /// W3-1：TTL 边界纯函数锁定——age < TTL 复用；恰满 TTL 即过期。

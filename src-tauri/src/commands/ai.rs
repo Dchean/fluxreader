@@ -1,24 +1,17 @@
 //! commands 的 ai 领域子模块（TASK-044 从 commands.rs 按既有章节拆分，纯搬运）。
 
-use crate::db;
+use crate::contract::AiStreamEvent;
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
+use crate::storage::repo::{ai_cache, articles, settings};
 use rusqlite::Connection;
 use tauri::State;
+
+const AI_PRODUCT_TRANSLATION: &str = "translation";
 
 /* ============================================================
 AI 引擎（OpenAI 兼容协议）
 ============================================================ */
-
-/// 推给前端的流式事件（camelCase）。
-/// TASK-070（REQ-104）：原 `Error(String)` 变体在生产从不构造（失败改由
-/// invoke rejection + 前端 .catch 传达），属未落实的宣称能力，已删除。
-#[derive(serde::Serialize, Clone)]
-#[serde(rename_all = "camelCase", tag = "type", content = "data")]
-pub enum AiEvent {
-    Delta(String),
-    Done,
-}
 
 /* ============================================================
 OPT-013 B1：输入快照与缓存签名
@@ -46,9 +39,9 @@ impl AiKind {
     }
 }
 
-/// 提示词默认文案（用户未自定义时）。设计文档承诺的默认行为。
-const DEFAULT_SUMMARIZE_SYSTEM: &str = "你是一名资讯编辑。请用简洁的中文总结这篇文章，输出 3-5 个要点，每个要点一行，以 - 开头。不要重复文章标题。";
-const DEFAULT_TRANSLATE_SYSTEM: &str = "你是一名专业译者。请把用户提供的 HTML 片段翻译成简体中文：保留所有 HTML 标签和属性原样不动，只翻译标签内的文本内容。直接输出翻译后的 HTML，不要任何解释或代码块包裹。";
+/// 提示词默认文案（单一事实源位于 `contract::limits`）。
+const DEFAULT_SUMMARIZE_SYSTEM: &str = crate::contract::limits::DEFAULT_SUMMARY_PROMPT;
+const DEFAULT_TRANSLATE_SYSTEM: &str = crate::contract::limits::DEFAULT_TRANSLATE_PROMPT;
 
 /// 一次读出的 AI 配置快照：有效模型/endpoint + 两类有效提示词。
 ///
@@ -101,7 +94,7 @@ fn expected_signature(
     system: &str,
     kind: AiKind,
     title: &str,
-    token: &db::AiCommitToken,
+    token: &ai_cache::AiCommitToken,
     body: &str,
 ) -> String {
     crate::ai::ai_cache_signature(&crate::ai::AiCacheInputs {
@@ -111,7 +104,7 @@ fn expected_signature(
         system,
         title,
         content_id: token.content_id,
-        content_revision: token.content_revision,
+        content_revision: token.content_revision.unwrap_or(0),
         input_body: body,
     })
 }
@@ -137,7 +130,7 @@ struct AiInputSnapshot {
     body: String,
     cached: Option<String>,
     cached_sig: Option<String>,
-    token: db::AiCommitToken,
+    token: ai_cache::AiCommitToken,
     /// 生成时算出的期望签名——提交时**原样落库**（与生成同一快照，不做二次读取）。
     signature: String,
 }
@@ -158,28 +151,46 @@ async fn load_ai_snapshot(
     kind: AiKind,
 ) -> AppResult<AiInputSnapshot> {
     crate::state::database_work(state.db.clone(), move |conn| {
-        let raw = match db::get_setting(conn, "ai_config") {
+        let raw = match settings::get(conn, "ai_config") {
             Ok(value) => value,
             Err(err) => {
                 log::warn!("ai: 读取 ai_config 失败: {err}");
-                return Err(err);
+                return Err(AppError::from(err));
             }
         };
         let cfg = AiConfigSnapshot::from_raw(raw.as_deref())?;
         let not_found = || AppError::not_found(format!("article {article_id}"));
-        let (title, body, cached, cached_sig) = match kind {
-            AiKind::Summary => {
-                let (title, body, cached, sig) =
-                    db::get_article_for_summary(conn, article_id)?.ok_or_else(not_found)?;
-                (title, body, cached, sig)
-            }
-            AiKind::Translation => {
-                let (title, body, cached, sig) =
-                    db::get_article_for_translation(conn, article_id)?.ok_or_else(not_found)?;
-                (title, body, cached, sig)
-            }
+        let detail = articles::get_detail(conn, article_id)?.ok_or_else(not_found)?;
+        let title = detail.article.title.clone();
+        let (body, cached, cached_sig) = match kind {
+            AiKind::Summary => (
+                detail
+                    .content
+                    .as_ref()
+                    .map(|c| c.body_text.clone())
+                    .unwrap_or_default(),
+                detail.summary.as_ref().map(|a| a.content.clone()),
+                detail
+                    .summary
+                    .as_ref()
+                    .map(|a| a.signature.clone())
+                    .filter(|s| !s.is_empty()),
+            ),
+            AiKind::Translation => (
+                detail
+                    .content
+                    .as_ref()
+                    .and_then(|c| c.content_html.clone())
+                    .unwrap_or_default(),
+                detail.translation.as_ref().map(|a| a.content.clone()),
+                detail
+                    .translation
+                    .as_ref()
+                    .map(|a| a.signature.clone())
+                    .filter(|s| !s.is_empty()),
+            ),
         };
-        let token = db::article_ai_commit_token(conn, article_id)?.ok_or_else(not_found)?;
+        let token = ai_cache::article_ai_commit_token(conn, article_id)?.ok_or_else(not_found)?;
         let system = cfg.system_for(kind).to_string();
         let signature = expected_signature(&cfg.cfg, &system, kind, &title, &token, &body);
         Ok(AiInputSnapshot {
@@ -229,10 +240,10 @@ fn translation_segment_plan(
     } else {
         crate::ai_segments::split_html_segments(html, crate::ai::TRANSLATE_SEGMENT_MAX_BYTES).len()
     };
-    let (completed, discarded) = db::ai_segment_stats(
+    let (completed, discarded) = ai_cache::segment_stats(
         conn,
         article_id,
-        db::AI_PRODUCT_TRANSLATION,
+        AI_PRODUCT_TRANSLATION,
         translation_signature,
     )?;
     // 当前签名固定同一分段计划，生成只写该计划中唯一的段号。
@@ -287,7 +298,7 @@ pub async fn ai_clear_cache(
 async fn ai_clear_cache_inner(state: &AppState, article_id: i64, product: &str) -> AppResult<()> {
     let product = product.to_owned();
     let cleared = crate::state::database_work(state.db.clone(), move |conn| {
-        db::clear_article_ai_product(conn, article_id, &product)
+        Ok(ai_cache::clear_product_checked(conn, article_id, &product)?)
     })
     .await?;
     if !cleared {
@@ -298,14 +309,34 @@ async fn ai_clear_cache_inner(state: &AppState, article_id: i64, product: &str) 
 
 async fn ai_cache_check_inner(state: &AppState, article_id: i64) -> AppResult<AiCacheCheck> {
     crate::state::database_work(state.db.clone(), move |conn| {
-        let raw = db::get_setting(conn, "ai_config")?;
+        let raw = settings::get(conn, "ai_config")?;
         let cfg = AiConfigSnapshot::from_raw(raw.as_deref())?;
         let not_found = || AppError::not_found(format!("article {article_id}"));
-        let (title, body_text, summary, summary_sig) =
-            db::get_article_for_summary(conn, article_id)?.ok_or_else(not_found)?;
-        let (_title, html, translated, translated_sig) =
-            db::get_article_for_translation(conn, article_id)?.ok_or_else(not_found)?;
-        let token = db::article_ai_commit_token(conn, article_id)?.ok_or_else(not_found)?;
+        let detail = articles::get_detail(conn, article_id)?.ok_or_else(not_found)?;
+        let title = detail.article.title;
+        let body_text = detail
+            .content
+            .as_ref()
+            .map(|c| c.body_text.clone())
+            .unwrap_or_default();
+        let html = detail
+            .content
+            .as_ref()
+            .and_then(|c| c.content_html.clone())
+            .unwrap_or_default();
+        let summary = detail.summary.as_ref().map(|a| a.content.clone());
+        let summary_sig = detail
+            .summary
+            .as_ref()
+            .map(|a| a.signature.clone())
+            .filter(|s| !s.is_empty());
+        let translated = detail.translation.as_ref().map(|a| a.content.clone());
+        let translated_sig = detail
+            .translation
+            .as_ref()
+            .map(|a| a.signature.clone())
+            .filter(|s| !s.is_empty());
+        let token = ai_cache::article_ai_commit_token(conn, article_id)?.ok_or_else(not_found)?;
         let summary_verified = signature_verified(
             &summary,
             &summary_sig,
@@ -343,23 +374,20 @@ async fn ai_cache_check_inner(state: &AppState, article_id: i64) -> AppResult<Ai
 #[tauri::command]
 pub async fn save_ai_config(state: State<'_, AppState>, value: String) -> AppResult<()> {
     crate::state::database_work(state.db.clone(), move |conn| {
-        db::set_setting(conn, "ai_config", &value)
+        Ok(settings::set(conn, "ai_config", &value)?)
     })
     .await
 }
 
 /// 读 AI 配置（前端启动时恢复表单）。
-///
-/// P3[2]：读失败不再静默降级成「无配置」——那会让设置页显示成空表单，用户以为
-/// 配置丢了而重新填写。读失败上报并留 warn。
 #[tauri::command]
 pub async fn get_ai_config(state: State<'_, AppState>) -> AppResult<Option<String>> {
     crate::state::database_work(state.db.clone(), move |conn| {
-        match db::get_setting(conn, "ai_config") {
+        match settings::get(conn, "ai_config") {
             Ok(value) => Ok(value),
             Err(err) => {
                 log::warn!("ai: 读取 ai_config 失败: {err}");
-                Err(err)
+                Err(AppError::from(err))
             }
         }
     })
@@ -387,7 +415,7 @@ pub async fn ai_list_models(
 pub async fn ai_summarize(
     state: State<'_, AppState>,
     article_id: i64,
-    on_channel: tauri::ipc::Channel<AiEvent>,
+    on_channel: tauri::ipc::Channel<AiStreamEvent>,
 ) -> AppResult<String> {
     ai_summarize_inner(&state, article_id, &on_channel).await
 }
@@ -397,7 +425,7 @@ pub async fn ai_summarize(
 async fn ai_summarize_inner(
     state: &AppState,
     article_id: i64,
-    on_channel: &tauri::ipc::Channel<AiEvent>,
+    on_channel: &tauri::ipc::Channel<AiStreamEvent>,
 ) -> AppResult<String> {
     let snap = load_ai_snapshot(state, article_id, AiKind::Summary).await?;
 
@@ -405,8 +433,8 @@ async fn ai_summarize_inner(
     // 正文/分段策略）→ 直接推给前端，不重算。无签名/签名不匹配（存量产物、
     // 换过模型或提示词、正文已更新）不短路：保留旧产物显示，走生成覆盖。
     if let Some(summary) = snap.verified_cache() {
-        let _ = on_channel.send(AiEvent::Delta(summary.to_string()));
-        let _ = on_channel.send(AiEvent::Done);
+        let _ = on_channel.send(AiStreamEvent::Delta(summary.to_string()));
+        let _ = on_channel.send(AiStreamEvent::Done);
         return Ok(summary.to_string());
     }
 
@@ -436,7 +464,9 @@ async fn ai_summarize_inner(
     let mut sink = |delta: &str| {
         // 前端关闭面板（Channel 被 drop）时 send 返回 Err → 返回 false 让
         // stream_chat 提前终止，不浪费 token、不落残缺产物（A-5）。
-        on_channel.send(AiEvent::Delta(delta.to_string())).is_ok()
+        on_channel
+            .send(AiStreamEvent::Delta(delta.to_string()))
+            .is_ok()
     };
     let outcome = crate::ai::stream_chat(
         &state.http,
@@ -466,7 +496,7 @@ async fn ai_summarize_inner(
             )
             .await?;
         }
-        let _ = on_channel.send(AiEvent::Done);
+        let _ = on_channel.send(AiStreamEvent::Done);
     }
     // completed=false（消费方取消）：不发 Done、不写缓存，返回已渲染文本。
     Ok(outcome.text)
@@ -474,13 +504,13 @@ async fn ai_summarize_inner(
 
 /// 完整 AI 产物落缓存（带提交前提 + 缓存签名）：任一前提不符返回 Err（前端
 /// 如实显示失败并可重试；绝不 Done 假成功——契约见
-/// .agents/notes/implemented/architecture/2026-10-08-AI完成信号与缓存提交.md）。
+/// .agents/decisions.md）。
 /// 签名与产物在**同一条 UPDATE** 内写入（db::set_article_ai_fields_checked），
 /// 不允许出现「新产物 + 旧签名」或「新签名 + 旧产物」。
 async fn commit_ai_product(
     db_lock: &std::sync::Arc<tokio::sync::Mutex<Connection>>,
     article_id: i64,
-    expected: &db::AiCommitToken,
+    expected: &ai_cache::AiCommitToken,
     kind: AiKind,
     signature: &str,
     text: &str,
@@ -488,18 +518,11 @@ async fn commit_ai_product(
     let expected = expected.clone();
     let signature = signature.to_owned();
     let text = text.to_owned();
+    let product = kind.id();
     let committed = crate::state::database_work(db_lock.clone(), move |conn| {
-        let product = match kind {
-            AiKind::Summary => db::AiProduct::Summary {
-                text: &text,
-                signature: &signature,
-            },
-            AiKind::Translation => db::AiProduct::Translation {
-                text: &text,
-                signature: &signature,
-            },
-        };
-        db::set_article_ai_fields_checked(conn, article_id, &expected, product)
+        Ok(ai_cache::put_checked_token(
+            conn, article_id, product, &text, &signature, &expected,
+        )?)
     })
     .await?;
     if !committed {
@@ -520,7 +543,7 @@ async fn commit_ai_product(
 pub async fn ai_translate(
     state: State<'_, AppState>,
     article_id: i64,
-    on_channel: tauri::ipc::Channel<AiEvent>,
+    on_channel: tauri::ipc::Channel<AiStreamEvent>,
 ) -> AppResult<String> {
     ai_translate_inner(&state, article_id, &on_channel).await
 }
@@ -552,14 +575,14 @@ fn segment_user_message(title: &str, segment: &str, index: usize, total: usize) 
 async fn ai_translate_inner(
     state: &AppState,
     article_id: i64,
-    on_channel: &tauri::ipc::Channel<AiEvent>,
+    on_channel: &tauri::ipc::Channel<AiStreamEvent>,
 ) -> AppResult<String> {
     let snap = load_ai_snapshot(state, article_id, AiKind::Translation).await?;
 
     // 缓存命中（同 ai_summarize：产物非空且签名匹配）。
     if let Some(translated) = snap.verified_cache() {
-        let _ = on_channel.send(AiEvent::Delta(translated.to_string()));
-        let _ = on_channel.send(AiEvent::Done);
+        let _ = on_channel.send(AiStreamEvent::Delta(translated.to_string()));
+        let _ = on_channel.send(AiStreamEvent::Done);
         return Ok(translated.to_string());
     }
 
@@ -576,8 +599,9 @@ async fn ai_translate_inner(
     let completed: std::collections::HashMap<i64, String> =
         crate::state::database_work(state.db.clone(), move |conn| {
             Ok(
-                db::list_ai_segments(conn, article_id, db::AI_PRODUCT_TRANSLATION, &signature)?
+                ai_cache::list_segments(conn, article_id, AI_PRODUCT_TRANSLATION, &signature)?
                     .into_iter()
+                    .map(|seg| (seg.segment_index, seg.content))
                     .collect(),
             )
         })
@@ -595,7 +619,9 @@ async fn ai_translate_inner(
         let mut sink = |delta: &str| {
             // 前端关闭面板（Channel 被 drop）时 send 返回 Err → 返回 false 让
             // stream_chat 提前终止，不浪费 token、不落残缺产物（A-5）。
-            on_channel.send(AiEvent::Delta(delta.to_string())).is_ok()
+            on_channel
+                .send(AiStreamEvent::Delta(delta.to_string()))
+                .is_ok()
         };
         let outcome = crate::ai::stream_chat(
             &state.http,
@@ -627,7 +653,7 @@ async fn ai_translate_inner(
             }
             // 未分段（单段）路径保持 013A/B1 语义：空文本不落缓存、照发 Done，
             // 也不写入空产物/空段。
-            let _ = on_channel.send(AiEvent::Done);
+            let _ = on_channel.send(AiStreamEvent::Done);
             return Ok(safe);
         }
         let source = crate::sanitize::sanitize(segment, None);
@@ -641,15 +667,15 @@ async fn ai_translate_inner(
             // 前进）→ 拒绝写入并立即中止（迟到的片段不得在清除之后复活恢复记录，
             // 否则「清除后零恢复」被破坏、UI 可能重新显示 partial）。
             let written = crate::state::database_work(state.db.clone(), move |conn| {
-                db::upsert_ai_segment(
+                Ok(ai_cache::put_segment_checked(
                     conn,
                     article_id,
-                    db::AI_PRODUCT_TRANSLATION,
+                    AI_PRODUCT_TRANSLATION,
                     &signature,
                     key,
                     &segment_text,
                     epoch,
-                )
+                )?)
             })
             .await?;
             if !written {
@@ -704,30 +730,35 @@ async fn ai_translate_inner(
     {
         let signature = snap.signature.clone();
         if let Err(err) = crate::state::database_work(state.db.clone(), move |conn| {
-            db::delete_stale_ai_segments(conn, article_id, db::AI_PRODUCT_TRANSLATION, &signature)
+            Ok(ai_cache::delete_stale_segments(
+                conn,
+                article_id,
+                AI_PRODUCT_TRANSLATION,
+                &signature,
+            )?)
         })
         .await
         {
             log::warn!("ai: 提交成功后清理旧签名片段失败（忽略，不影响本笔成功）: {err}");
         }
     }
-    let _ = on_channel.send(AiEvent::Done);
+    let _ = on_channel.send(AiStreamEvent::Done);
     Ok(safe_full)
 }
 
 #[cfg(test)]
 mod ai_event_tests {
-    use super::AiEvent;
+    use super::AiStreamEvent;
 
     /// 前端 api.ts 按 {type, data} 解析；序列化必须严格一致（camelCase tag）。
-    /// TASK-070：原断言还覆盖 `AiEvent::Error`——该变体在生产从不构造
+    /// TASK-070：原断言还覆盖 `AiStreamEvent::Error`——该变体在生产从不构造
     /// （失败经 invoke rejection + 前端 .catch 传达），属空壳，已随 REQ-104 删除。
     #[test]
     fn ai_event_serialization_matches_frontend() {
-        let delta = serde_json::to_value(AiEvent::Delta("你好".into())).unwrap();
+        let delta = serde_json::to_value(AiStreamEvent::Delta("你好".into())).unwrap();
         assert_eq!(delta["type"], "delta");
         assert_eq!(delta["data"], "你好");
-        let done = serde_json::to_value(AiEvent::Done).unwrap();
+        let done = serde_json::to_value(AiStreamEvent::Done).unwrap();
         assert_eq!(done["type"], "done");
     }
 }
@@ -737,7 +768,7 @@ mod ai_event_tests {
 /// 关键性质：缓存保存失败必须让命令返回 Err，且**不得**再发送 Done——
 /// 此前实现用 `let _ =` 吞掉保存错误后照发 Done，前端看到「成功」而缓存未写，
 /// 属假成功。测试经真实 Channel 观测事件流（不是只看 ChatOutcome 是否存在）。
-/// 决定与备选见 .agents/notes/implemented/architecture/2026-10-08-AI完成信号与缓存提交.md
+/// 决定与备选见 .agents/decisions.md
 #[cfg(test)]
 mod ai_commit_tests {
     use super::*;
@@ -747,7 +778,7 @@ mod ai_commit_tests {
     use tauri::ipc::{Channel, InvokeResponseBody};
 
     /// 记录事件类型的测试 Channel（事件按前端契约 {type, data} 序列化）。
-    fn recording_channel(events: Arc<StdMutex<Vec<String>>>) -> Channel<AiEvent> {
+    fn recording_channel(events: Arc<StdMutex<Vec<String>>>) -> Channel<AiStreamEvent> {
         Channel::new(move |body: InvokeResponseBody| {
             let v: serde_json::Value = body
                 .deserialize()
@@ -833,29 +864,25 @@ mod ai_commit_tests {
     /// OPT-008B 第二阶段：正文真值源 contents，条目经 content_id 引用）并构造
     /// AppState；`extra_sql` 用于注入触发器等故障。返回共享的事件类型表。
     fn setup(port: u16, extra_sql: &str) -> (AppState, Arc<StdMutex<Vec<String>>>) {
-        let conn = Connection::open_in_memory().unwrap();
+        let conn = crate::storage::open_in_memory().unwrap();
+        let now = crate::storage::now_ms();
         let cfg = format!(
             r#"{{"preset":"custom","baseUrl":"http://127.0.0.1:{port}","apiKey":"sk-test","model":"m1"}}"#
         );
         conn.execute_batch(&format!(
-            "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             CREATE TABLE contents (id INTEGER PRIMARY KEY, identity TEXT NOT NULL UNIQUE,
-                 content_html TEXT, body_text TEXT NOT NULL DEFAULT '', extraction_source TEXT NOT NULL DEFAULT 'rss',
-                 fulltext_extracted INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 1);
-             CREATE TABLE articles (id INTEGER PRIMARY KEY, title TEXT NOT NULL, content_id INTEGER,
-                 ai_summary TEXT, translated_content TEXT, ai_summary_sig TEXT, translated_sig TEXT,
-                 ai_epoch INTEGER NOT NULL DEFAULT 0);
-             CREATE TABLE ai_segments (article_id INTEGER NOT NULL, product TEXT NOT NULL,
-                 signature TEXT NOT NULL, segment_index INTEGER NOT NULL, content TEXT NOT NULL,
-                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
-                 PRIMARY KEY (article_id, product, signature, segment_index));
-             INSERT INTO contents (id, identity, content_html, body_text)
-                 VALUES (1, 'h|test', '<p>Hello World</p>', '这是正文内容。');
-             INSERT INTO articles (id, title, content_id) VALUES (1, '测试文章', 1);
-             INSERT INTO settings (key, value) VALUES ('ai_config', '{cfg}');
-             {extra_sql}"
+            "INSERT INTO folders (id, name, layout, created_at_ms, updated_at_ms) VALUES (1, 'F', 'article', {now}, {now});
+             INSERT INTO feeds (id, folder_id, feed_url, feed_url_norm, title, fetched_title, created_at_ms, updated_at_ms)
+                 VALUES (1, 1, 'https://a.example/rss', 'https://a.example/rss', 'A', 'A', {now}, {now});
+             INSERT INTO contents (id, identity, extraction_source, content_html, body_text, text_len, created_at_ms, updated_at_ms)
+                 VALUES (1, 'h|test', 'rss', '<p>Hello World</p>', '这是正文内容。', 7, {now}, {now});
+             INSERT INTO articles (id, feed_id, source_guid, title, title_norm, content_id, published_at_ms, published_at_source, fetched_at_ms, first_seen_at_ms)
+                 VALUES (1, 1, 'g1', '测试文章', '测试文章', 1, {now}, 'feed', {now}, {now});"
         ))
         .unwrap();
+        settings::set(&conn, "ai_config", &cfg).unwrap();
+        if !extra_sql.trim().is_empty() {
+            conn.execute_batch(extra_sql).unwrap();
+        }
         let state = AppState::new(
             conn,
             crate::ingestion::build_client(30),
@@ -865,19 +892,26 @@ mod ai_commit_tests {
     }
 
     fn query_summary(conn: &Connection) -> Option<String> {
-        conn.query_row("SELECT ai_summary FROM articles WHERE id = 1", [], |r| {
-            r.get(0)
-        })
+        use rusqlite::OptionalExtension;
+        conn.query_row(
+            "SELECT content FROM ai_artifacts WHERE article_id = 1 AND product = 'summary'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
         .unwrap()
     }
 
     fn query_summary_sig(conn: &Connection) -> Option<String> {
+        use rusqlite::OptionalExtension;
         conn.query_row(
-            "SELECT ai_summary_sig FROM articles WHERE id = 1",
+            "SELECT signature FROM ai_artifacts WHERE article_id = 1 AND product = 'summary'",
             [],
-            |r| r.get(0),
+            |r| r.get::<_, String>(0),
         )
+        .optional()
         .unwrap()
+        .filter(|s| !s.is_empty())
     }
 
     /// 夹具当前输入下的期望签名（与生产同一定义；测试用来伪造/预置缓存）。
@@ -975,7 +1009,8 @@ mod ai_commit_tests {
         let port = start_mock_sse(COMPLETE_SSE);
         let (state, events) = setup(
             port,
-            "CREATE TRIGGER fail_summary BEFORE UPDATE OF ai_summary ON articles
+            "CREATE TRIGGER fail_summary BEFORE INSERT ON ai_artifacts
+             WHEN NEW.product = 'summary'
              BEGIN SELECT RAISE(ABORT, 'injected cache failure'); END;",
         );
         let channel = recording_channel(events.clone());
@@ -1016,7 +1051,8 @@ mod ai_commit_tests {
         ));
         let (state, events) = setup(
             port,
-            "CREATE TRIGGER fail_translation BEFORE UPDATE OF translated_content ON articles
+            "CREATE TRIGGER fail_translation BEFORE INSERT ON ai_artifacts
+             WHEN NEW.product = 'translation'
              BEGIN SELECT RAISE(ABORT, 'injected cache failure'); END;",
         );
         let channel = recording_channel(events.clone());
@@ -1027,14 +1063,7 @@ mod ai_commit_tests {
         let types = events.lock().unwrap().clone();
         assert_eq!(types, vec!["delta"], "保存失败不得发送 Done: {types:?}");
         let conn = state.db.lock().await;
-        let translated: Option<String> = conn
-            .query_row(
-                "SELECT translated_content FROM articles WHERE id = 1",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(translated, None);
+        assert_eq!(ai_cache::get(&conn, 1, "translation").unwrap(), None);
     }
 
     /// 缓存命中（OPT-013 B1 语义）：产物非空**且签名匹配当前输入**——
@@ -1047,7 +1076,7 @@ mod ai_commit_tests {
         let (state, events) = setup(
             port,
             &format!(
-                "UPDATE articles SET ai_summary = '已缓存的摘要', ai_summary_sig = '{sig}' WHERE id = 1;"
+                "INSERT INTO ai_artifacts (article_id, product, content, signature, created_at_ms, updated_at_ms) VALUES (1, 'summary', '已缓存的摘要', '{sig}', 1, 1);"
             ),
         );
         let channel = recording_channel(events.clone());
@@ -1073,7 +1102,7 @@ mod ai_commit_tests {
         let (state, events) = setup(
             port,
             &format!(
-                "UPDATE articles SET ai_summary = '旧模型的摘要', ai_summary_sig = '{old_sig}' WHERE id = 1;"
+                "INSERT INTO ai_artifacts (article_id, product, content, signature, created_at_ms, updated_at_ms) VALUES (1, 'summary', '旧模型的摘要', '{old_sig}', 1, 1);"
             ),
         );
         let channel = recording_channel(events.clone());
@@ -1105,7 +1134,7 @@ mod ai_commit_tests {
         let port = start_counting_ok_sse(COMPLETE_SSE, counter.clone());
         let (state, events) = setup(
             port,
-            "UPDATE articles SET ai_summary = '存量无签名摘要' WHERE id = 1;",
+            "INSERT INTO ai_artifacts (article_id, product, content, signature, created_at_ms, updated_at_ms) VALUES (1, 'summary', '存量无签名摘要', '', 1, 1);",
         );
         {
             // 前置（反例 2 的「可见」）：无签名产物仍在行里（数据保留、可显示）
@@ -1145,10 +1174,10 @@ mod ai_commit_tests {
             let conn = tokio::time::timeout(std::time::Duration::from_secs(2), state.db.lock())
                 .await
                 .expect("网络期间不得持有 DB 锁");
+            conn.execute("DELETE FROM ai_artifacts WHERE article_id = 1", [])
+                .unwrap();
             conn.execute(
-                "UPDATE articles SET ai_summary = NULL, translated_content = NULL,
-                        ai_summary_sig = NULL, translated_sig = NULL, ai_epoch = ai_epoch + 1
-                 WHERE id = 1",
+                "UPDATE articles SET ai_epoch = ai_epoch + 1 WHERE id = 1",
                 [],
             )
             .unwrap();
@@ -1193,22 +1222,11 @@ mod ai_commit_tests {
         let err = res.expect_err("清除后的迟到写入必须拒绝");
         assert_eq!(err.code, "aiStale", "{err}");
         let conn = state.db.lock().await;
-        let translated: Option<String> = conn
-            .query_row(
-                "SELECT translated_content FROM articles WHERE id = 1",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(translated, None, "拒绝后不得写产物");
-        let sig: Option<String> = conn
-            .query_row(
-                "SELECT translated_sig FROM articles WHERE id = 1",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(sig, None, "拒绝后不得半写签名");
+        assert_eq!(
+            ai_cache::get(&conn, 1, "translation").unwrap(),
+            None,
+            "拒绝后不得写产物"
+        );
         let segs: i64 = conn
             .query_row("SELECT COUNT(*) FROM ai_segments", [], |r| r.get(0))
             .unwrap();
@@ -1279,11 +1297,7 @@ mod ai_commit_tests {
         );
         {
             let conn = state.db.lock().await;
-            conn.execute(
-                "UPDATE articles SET ai_summary = '摘要', ai_summary_sig = 'sig-x' WHERE id = 1",
-                [],
-            )
-            .unwrap();
+            ai_cache::put(&conn, 1, "summary", "摘要", "sig-x").unwrap();
         }
         assert!(
             !ai_cache_check_inner(&state, 1)
@@ -1296,11 +1310,8 @@ mod ai_commit_tests {
             let conn = state.db.lock().await;
             let sig = fixture_summary_sig(0);
             let tr_sig = fixture_translation_sig(0);
-            conn.execute(
-                "UPDATE articles SET ai_summary_sig = ?1, translated_content = '<p>译文</p>', translated_sig = ?2 WHERE id = 1",
-                rusqlite::params![sig, tr_sig],
-            )
-            .unwrap();
+            ai_cache::put(&conn, 1, "summary", "摘要", &sig).unwrap();
+            ai_cache::put(&conn, 1, "translation", "<p>译文</p>", &tr_sig).unwrap();
         }
         let hit = ai_cache_check_inner(&state, 1).await.unwrap();
         assert!(
@@ -1310,9 +1321,10 @@ mod ai_commit_tests {
         // 换模型：同一存盘签名不再匹配当前输入 → 两类都未命中
         {
             let conn = state.db.lock().await;
-            conn.execute(
-                "UPDATE settings SET value = '{\"preset\":\"custom\",\"baseUrl\":\"http://127.0.0.1:0\",\"apiKey\":\"sk-test\",\"model\":\"m2\"}' WHERE key = 'ai_config'",
-                [],
+            settings::set(
+                &conn,
+                "ai_config",
+                r#"{"preset":"custom","baseUrl":"http://127.0.0.1:0","apiKey":"sk-test","model":"m2"}"#,
             )
             .unwrap();
         }
@@ -1338,7 +1350,7 @@ mod ai_commit_tests {
     async fn cancel_does_not_send_done_and_writes_no_cache() {
         let port = start_mock_sse(COMPLETE_SSE);
         let (state, events) = setup(port, "");
-        let channel: Channel<AiEvent> = Channel::new({
+        let channel: Channel<AiStreamEvent> = Channel::new({
             let events = events.clone();
             move |body: InvokeResponseBody| {
                 let v: serde_json::Value = body
@@ -1411,7 +1423,7 @@ mod ai_commit_tests {
 /// 证据口径：记录型 SSE mock 逐请求记录**实际发送的请求体**（含分段正文），
 /// 断言发送的分段序列、恢复时的「只重发未完成段」与拼接无重复；「重启」用
 /// 文件库 + 新连接 + 新 AppState 真实模拟（片段必须来自 DB，不能靠内存）。
-/// 决定与备选见 .agents/notes/implemented/architecture/2026-10-08-AI完成信号与缓存提交.md
+/// 决定与备选见 .agents/decisions.md
 /// （OPT-013 B2 追加）。
 #[cfg(test)]
 mod ai_segment_tests {
@@ -1553,7 +1565,7 @@ mod ai_segment_tests {
     }
 
     /// 记录事件类型的测试 Channel（与 B1 测试同口径）。
-    fn recording_channel(events: Arc<StdMutex<Vec<String>>>) -> Channel<AiEvent> {
+    fn recording_channel(events: Arc<StdMutex<Vec<String>>>) -> Channel<AiStreamEvent> {
         Channel::new(move |body: InvokeResponseBody| {
             let v: serde_json::Value = body
                 .deserialize()
@@ -1592,9 +1604,8 @@ mod ai_segment_tests {
         }
     }
 
-    /// 迁移建库 + 最小条目夹具（真实 schema，含 v28 片段表与 FK 级联）。
     fn setup_migrated(path: &Path, port: u16, html: &str, body_text: &str) -> AppState {
-        let conn = db::open(path).expect("迁移建库");
+        let conn = crate::storage::open(path).expect("迁移建库");
         seed_fixture(&conn, port, html, body_text);
         AppState::new(
             conn,
@@ -1603,11 +1614,8 @@ mod ai_segment_tests {
         )
     }
 
-    /// 「重启」：同一文件库的新连接 + 新 AppState（片段只能来自 DB）。
-    /// 不改 `ai_config`——签名含 base_url/模型，重启本身不改变配置（否则
-    /// 测的就不是「恢复」而是「签名变化」）。
     fn reopen_migrated(path: &Path) -> AppState {
-        let conn = db::open(path).expect("重新打开库");
+        let conn = crate::storage::open(path).expect("重新打开库");
         AppState::new(
             conn,
             crate::ingestion::build_client(30),
@@ -1619,38 +1627,34 @@ mod ai_segment_tests {
         let cfg = format!(
             r#"{{"preset":"custom","baseUrl":"http://127.0.0.1:{port}","apiKey":"sk-test","model":"m1"}}"#
         );
-        conn.execute(
-            "INSERT OR REPLACE INTO settings (key, value) VALUES ('ai_config', ?1)",
-            rusqlite::params![cfg],
-        )
-        .unwrap();
+        settings::set(conn, "ai_config", &cfg).unwrap();
     }
 
     fn seed_fixture(conn: &Connection, port: u16, html: &str, body_text: &str) {
+        let now = crate::storage::now_ms();
         conn.execute(
-            "INSERT INTO folders (id, name, layout) VALUES (1, 'F', 'article')",
-            [],
+            "INSERT INTO folders (id, name, layout, created_at_ms, updated_at_ms) VALUES (1, 'F', 'article', ?1, ?1)",
+            [now],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO feeds (id, folder_id, feed_url, title) VALUES (1, 1, 'https://a.example/rss', 'A')",
-            [],
+            "INSERT INTO feeds (id, folder_id, feed_url, feed_url_norm, title, fetched_title, created_at_ms, updated_at_ms) VALUES (1, 1, 'https://a.example/rss', 'https://a.example/rss', 'A', 'A', ?1, ?1)",
+            [now],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO contents (id, identity, content_html, body_text) VALUES (1, 'h|seg', ?1, ?2)",
-            rusqlite::params![html, body_text],
+            "INSERT INTO contents (id, identity, extraction_source, content_html, body_text, text_len, created_at_ms, updated_at_ms) VALUES (1, 'h|seg', 'rss', ?1, ?2, ?3, ?4, ?4)",
+            rusqlite::params![html, body_text, body_text.chars().count() as i64, now],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO articles (id, feed_id, guid, title, content_id) VALUES (1, 1, 'g1', '测试文章', 1)",
-            [],
+            "INSERT INTO articles (id, feed_id, source_guid, title, title_norm, content_id, published_at_ms, published_at_source, fetched_at_ms, first_seen_at_ms) VALUES (1, 1, 'g1', '测试文章', '测试文章', 1, ?1, 'feed', ?1, ?1)",
+            [now],
         )
         .unwrap();
         update_ai_config(conn, port);
     }
 
-    /// 确定性长正文：n 个段落，每段带唯一标记（用于断言发送顺序与拼接）。
     fn long_html(paragraphs: usize) -> String {
         (0..paragraphs)
             .map(|i| format!("<p>段落{i}标记{}内容</p>", "字".repeat(180)))
@@ -1659,22 +1663,17 @@ mod ai_segment_tests {
 
     async fn translated_of(state: &AppState) -> Option<String> {
         let conn = state.db.lock().await;
-        conn.query_row(
-            "SELECT translated_content FROM articles WHERE id = 1",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap()
+        ai_cache::get(&conn, 1, "translation")
+            .unwrap()
+            .map(|a| a.content)
     }
 
     async fn translated_sig_of(state: &AppState) -> Option<String> {
         let conn = state.db.lock().await;
-        conn.query_row(
-            "SELECT translated_sig FROM articles WHERE id = 1",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap()
+        ai_cache::get(&conn, 1, "translation")
+            .unwrap()
+            .map(|a| a.signature)
+            .filter(|s| !s.is_empty())
     }
 
     /// 片段快照（签名, 序号, 内容），按签名 + 序号排序。
@@ -1701,7 +1700,7 @@ mod ai_segment_tests {
     async fn clear_full_product(state: &AppState) {
         let conn = state.db.lock().await;
         conn.execute(
-            "UPDATE articles SET translated_content = NULL, translated_sig = NULL WHERE id = 1",
+            "DELETE FROM ai_artifacts WHERE article_id = 1 AND product = 'translation'",
             [],
         )
         .unwrap();
@@ -1745,9 +1744,9 @@ mod ai_segment_tests {
                 "{label}: echo must reassemble original list structure"
             );
             let conn = state.db.lock().await;
-            let row = db::get_article(&conn, 1).unwrap().unwrap();
+            let detail = articles::get_detail(&conn, 1).unwrap().unwrap();
             assert_eq!(
-                row.translated_content.as_deref(),
+                detail.translation.as_ref().map(|t| t.content.as_str()),
                 Some(safe_original.as_str())
             );
             drop(conn);
@@ -1859,8 +1858,8 @@ mod ai_segment_tests {
         // 使用读写配置命令委托的真实存储入口，以及生成命令使用的同一 inner。
         let loaded = {
             let conn = state.db.lock().await;
-            db::set_setting(&conn, "ai_config", &original).unwrap();
-            db::get_setting(&conn, "ai_config").unwrap()
+            settings::set(&conn, "ai_config", &original).unwrap();
+            settings::get(&conn, "ai_config").unwrap()
         };
         assert!(
             loaded.as_deref() == Some(original.as_str()),
@@ -1882,14 +1881,14 @@ mod ai_segment_tests {
         {
             let conn = state.db.lock().await;
             assert!(
-                db::get_setting(&conn, "ai_config").unwrap() == loaded,
+                settings::get(&conn, "ai_config").unwrap() == loaded,
                 "生成拒绝不改写存量配置"
             );
-            db::set_setting(&conn, "ai_config", &completed).unwrap();
+            settings::set(&conn, "ai_config", &completed).unwrap();
         }
         drop(state);
         let reopened = reopen_migrated(&tmp.path);
-        let stored = db::get_setting(&*reopened.db.lock().await, "ai_config").unwrap();
+        let stored = settings::get(&*reopened.db.lock().await, "ai_config").unwrap();
         assert!(
             stored.as_deref() == Some(completed.as_str()),
             "关闭后重开保留配置及扩展字段"
@@ -1932,13 +1931,12 @@ mod ai_segment_tests {
     #[should_panic(expected = "超过计划 1")]
     fn segment_plan_debug_asserts_on_impossible_same_signature_count() {
         let tmp = TempAiDb::new("impossible-plan");
-        let conn = db::open(&tmp.path).unwrap();
+        let conn = crate::storage::open(&tmp.path).unwrap();
         seed_fixture(&conn, 0, "<p>正文</p>", "正文");
-        // 人为制造同签名但已有两个段号的不可达状态；生产只按当前分段写入。
         for index in [0, 1] {
             conn.execute(
-                "INSERT INTO ai_segments(article_id, product, signature, segment_index, content) VALUES(1, ?1, 'fixture', ?2, '<p>片段</p>')",
-                rusqlite::params![db::AI_PRODUCT_TRANSLATION, index],
+                "INSERT INTO ai_segments(article_id, product, signature, segment_index, content, created_at_ms) VALUES(1, ?1, 'fixture', ?2, '<p>片段</p>', 1)",
+                rusqlite::params![AI_PRODUCT_TRANSLATION, index],
             ).unwrap();
         }
         let _ = translation_segment_plan(&conn, 1, "<p>正文</p>", "fixture").unwrap();
@@ -2144,11 +2142,12 @@ mod ai_segment_tests {
         // 换模型（仅模型变化；签名随之变化）
         {
             let conn = state.db.lock().await;
-            conn.execute(
-                "UPDATE settings SET value = ?1 WHERE key = 'ai_config'",
-                rusqlite::params![format!(
+            settings::set(
+                &conn,
+                "ai_config",
+                &format!(
                     r#"{{"preset":"custom","baseUrl":"http://127.0.0.1:{port}","apiKey":"sk-test","model":"m2"}}"#
-                )],
+                ),
             )
             .unwrap();
         }
@@ -2284,7 +2283,7 @@ mod ai_segment_tests {
         let state = setup_migrated(&tmp.path, port, &html, "正文");
         let events = Arc::new(StdMutex::new(Vec::new()));
         // 第二段的第一个 delta 起通道关闭（模拟前端关闭面板）
-        let channel: Channel<AiEvent> = Channel::new({
+        let channel: Channel<AiStreamEvent> = Channel::new({
             let events = events.clone();
             move |body: InvokeResponseBody| {
                 let v: serde_json::Value = body
@@ -2331,37 +2330,8 @@ mod ai_segment_tests {
     async fn oversized_summary_input_fails_explicitly_without_network() {
         let (port, requests) = start_recording_sse(vec![]);
         let body = "字".repeat(crate::ai::SUMMARY_INPUT_MAX_BYTES + 1);
-        let conn = Connection::open_in_memory().unwrap();
-        let cfg = format!(
-            r#"{{"preset":"custom","baseUrl":"http://127.0.0.1:{port}","apiKey":"sk-test","model":"m1"}}"#
-        );
-        conn.execute_batch(&format!(
-            "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             CREATE TABLE contents (id INTEGER PRIMARY KEY, identity TEXT NOT NULL UNIQUE,
-                 content_html TEXT, body_text TEXT NOT NULL DEFAULT '', extraction_source TEXT NOT NULL DEFAULT 'rss',
-                 fulltext_extracted INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 1);
-             CREATE TABLE articles (id INTEGER PRIMARY KEY, title TEXT NOT NULL, content_id INTEGER,
-                 ai_summary TEXT, translated_content TEXT, ai_summary_sig TEXT, translated_sig TEXT,
-                 ai_epoch INTEGER NOT NULL DEFAULT 0);
-             CREATE TABLE ai_segments (article_id INTEGER NOT NULL, product TEXT NOT NULL,
-                 signature TEXT NOT NULL, segment_index INTEGER NOT NULL, content TEXT NOT NULL,
-                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
-                 PRIMARY KEY (article_id, product, signature, segment_index));
-             INSERT INTO contents (id, identity, content_html, body_text) VALUES (1, 'h|big', '<p>x</p>', '小');
-             INSERT INTO articles (id, title, content_id) VALUES (1, '超长文章', 1);
-             INSERT INTO settings (key, value) VALUES ('ai_config', '{cfg}');"
-        ))
-        .unwrap();
-        conn.execute(
-            "UPDATE contents SET body_text = ?1 WHERE id = 1",
-            rusqlite::params![body],
-        )
-        .unwrap();
-        let state = AppState::new(
-            conn,
-            crate::ingestion::build_client(30),
-            crate::media::MediaHandle::inactive(),
-        );
+        let tmp = TempAiDb::new("oversized-summary");
+        let state = setup_migrated(&tmp.path, port, "<p>正文</p>", &body);
         let events = Arc::new(StdMutex::new(Vec::new()));
         let err = ai_summarize_inner(&state, 1, &recording_channel(events.clone()))
             .await
@@ -2374,12 +2344,11 @@ mod ai_segment_tests {
         );
         assert!(events.lock().unwrap().is_empty(), "失败不得发送 delta/Done");
         let conn = state.db.lock().await;
-        let summary: Option<String> = conn
-            .query_row("SELECT ai_summary FROM articles WHERE id = 1", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!(summary, None, "超预算不得写缓存（不截断、不假称完整）");
+        assert_eq!(
+            ai_cache::get(&conn, 1, "summary").unwrap(),
+            None,
+            "超预算不得写缓存（不截断、不假称完整）"
+        );
     }
 
     /// R1 复审 P2-1（命令层，真实 wire）：退化输入——`body.trim()` 非空但分段
@@ -2397,7 +2366,10 @@ mod ai_segment_tests {
         let err = ai_translate_inner(&state, 1, &recording_channel(events.clone()))
             .await
             .expect_err("无有效内容必须显式失败，不得空产物 + Done");
-        assert_eq!(err.code, "aiIncomplete", "{err}");
+        // 全局红线 #2（写入口与读边界共用 sanitize）：v3 读边界在 contents::get_with_base
+        // 已将纯容器标签 "<html></html>" 净化为空串，在分段前即以 notFound 拒绝（仍满足零网络、
+        // 零事件、零缓存；分段器的零段不变量与 ai_translate_inner 的 total == 0 守卫继续保留）。
+        assert_eq!(err.code, "notFound", "{err}");
         assert!(
             requests.lock().unwrap().is_empty(),
             "退化输入必须在本地失败，不发起任何网络请求"
@@ -2422,10 +2394,10 @@ mod ai_segment_tests {
         {
             let conn = state.db.lock().await;
             // 旧签名残留片段 + 让清理 DELETE 必然失败（触发器注入）。
-            db::upsert_ai_segment(
+            ai_cache::put_segment_checked(
                 &conn,
                 1,
-                db::AI_PRODUCT_TRANSLATION,
+                AI_PRODUCT_TRANSLATION,
                 "old-sig",
                 0,
                 "旧翻译",
@@ -2609,10 +2581,10 @@ mod ai_segment_tests {
         {
             let conn = state.db.lock().await;
             // 另一签名下的旧片段（清除必须跨签名生效）
-            db::upsert_ai_segment(
+            ai_cache::put_segment_checked(
                 &conn,
                 1,
-                db::AI_PRODUCT_TRANSLATION,
+                AI_PRODUCT_TRANSLATION,
                 "old-sig",
                 0,
                 "旧签名片段",
@@ -2627,7 +2599,7 @@ mod ai_segment_tests {
         );
         let epoch_before = {
             let conn = state.db.lock().await;
-            db::article_ai_commit_token(&conn, 1)
+            ai_cache::article_ai_commit_token(&conn, 1)
                 .unwrap()
                 .unwrap()
                 .ai_epoch
@@ -2646,7 +2618,7 @@ mod ai_segment_tests {
         assert_eq!(
             {
                 let conn = state.db.lock().await;
-                db::article_ai_commit_token(&conn, 1)
+                ai_cache::article_ai_commit_token(&conn, 1)
                     .unwrap()
                     .unwrap()
                     .ai_epoch

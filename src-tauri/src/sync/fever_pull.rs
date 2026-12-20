@@ -1,11 +1,14 @@
 //! sync 的 fever_pull 子模块（TASK-045 从 sync.rs 按既有章节拆分）。
-// Note: 任一集合拉取失败即整轮跳过对账（失败 ≠ 空集合） — 见 .agents/notes/implemented/architecture/2026-11-13-同步写回与状态一致性.md
+// Note: 任一集合拉取失败即整轮跳过对账（失败 ≠ 空集合）
 
 use super::*;
-use crate::db;
 use crate::error::{AppError, AppResult};
 use crate::fever;
 use crate::greader::ItemContent;
+use crate::storage::{
+    repo::{articles, sync_state},
+    writer::{write_transaction, writer_guard},
+};
 use chrono::Utc;
 use rusqlite::Connection;
 use std::collections::{BTreeSet, HashSet};
@@ -29,7 +32,7 @@ fn page_id_bounds(page: &[ItemContent]) -> Option<(i64, i64)> {
     Some((min, max))
 }
 
-fn unbound_page_feeds(page: &[ItemContent], maps: &db::SyncMatchMaps) -> BTreeSet<i64> {
+fn unbound_page_feeds(page: &[ItemContent], maps: &sync_state::SyncMatchMaps) -> BTreeSet<i64> {
     page.iter()
         .filter_map(|entry| entry_unbound_feed(entry, maps))
         .collect()
@@ -115,19 +118,40 @@ async fn fetch_with_ids_batch(
     }
 }
 
+fn set_fever_history_pending(conn: &Connection, cursor: i64) -> AppResult<()> {
+    sync_state::set_fever_history_state(
+        conn,
+        &sync_state::FeverHistoryState {
+            complete: false,
+            next_max_id: Some(cursor),
+        },
+    )?;
+    Ok(())
+}
+
+fn set_fever_history_complete(conn: &Connection) -> AppResult<()> {
+    sync_state::set_fever_history_state(
+        conn,
+        &sync_state::FeverHistoryState {
+            complete: true,
+            next_max_id: None,
+        },
+    )?;
+    Ok(())
+}
+
 fn restore_fever_pull_state(
     conn: &mut Connection,
     previous_entry_id: i64,
-    previous_history: db::FeverHistoryState,
+    previous_history: sync_state::FeverHistoryState,
 ) -> AppResult<()> {
-    let tx = crate::db::write_transaction(conn)?;
-    db::set_last_sync_entry_id(&tx, previous_entry_id)?;
-    let restored = match previous_history {
-        db::FeverHistoryState::Unknown => db::reset_fever_history_state(&tx),
-        db::FeverHistoryState::Pending(cursor) => db::set_fever_history_pending(&tx, cursor),
-        db::FeverHistoryState::Complete => db::set_fever_history_complete(&tx),
-    };
-    restored?;
+    let tx = write_transaction(conn)?;
+    sync_state::set_last_sync_entry_id(&tx, previous_entry_id)?;
+    if !previous_history.complete && previous_history.next_max_id.is_none() {
+        sync_state::reset_fever_history_state(&tx)?;
+    } else {
+        sync_state::set_fever_history_state(&tx, &previous_history)?;
+    }
     tx.commit()?;
     Ok(())
 }
@@ -136,12 +160,12 @@ async fn restore_after_binding_failure(
     db: &Arc<Mutex<Connection>>,
     session: &SyncSession,
     previous_entry_id: i64,
-    previous_history: db::FeverHistoryState,
+    previous_history: sync_state::FeverHistoryState,
     report: &mut SyncReport,
 ) -> AppResult<()> {
     let generation = session.generation;
     let restored = crate::state::database_work(db.clone(), move |conn| {
-        let _writer = db::writer_guard(conn)?;
+        let _writer = writer_guard(conn)?;
         SyncSession::ensure_generation(conn, generation)?;
         Ok(restore_fever_pull_state(
             conn,
@@ -176,14 +200,14 @@ async fn apply_fever_page(
     generation: i64,
     page: Vec<ItemContent>,
     seen: &mut HashSet<i64>,
-    maps: &mut db::SyncMatchMaps,
+    maps: &mut sync_state::SyncMatchMaps,
     report: &mut SyncReport,
     cursor_write: Option<PageCursorWrite>,
 ) -> AppResult<AppResult<()>> {
     let mut owned_seen = std::mem::take(seen);
     let (returned_seen, result) =
         pull_database_work(db, generation, maps, report, move |conn, maps, report| {
-            let _writer = db::writer_guard(conn)?;
+            let _writer = writer_guard(conn)?;
             SyncSession::ensure_generation(conn, generation)?;
             let result = merge_page_tx(conn, page, &mut owned_seen, maps, report, cursor_write);
             Ok((owned_seen, result))
@@ -193,18 +217,11 @@ async fn apply_fever_page(
     Ok(result)
 }
 
-/// 逐页落库（**页事务**）：页内所有 DB 写 + 该页的游标（since/checkpoint）在
-/// 同一短事务里全有全无；离开函数后该页 `ItemContent`（含 HTML）即释放——
-/// 不累计全历史（内存只留 `seen` 的 id 集合与当前页）。
-///
-/// 任何行/绑定/状态/回填/游标写失败 → 回滚事务，并回滚内存统计（含 R3 数据
-/// 变化标记）与 `seen`（maps 由调用方按回滚后的 DB 重建——未提交绑定不得
-/// 当事实）。
 fn merge_page_tx(
     conn: &mut Connection,
     page: Vec<ItemContent>,
     seen: &mut HashSet<i64>,
-    maps: &mut db::SyncMatchMaps,
+    maps: &mut sync_state::SyncMatchMaps,
     report: &mut SyncReport,
     cursor_write: Option<PageCursorWrite>,
 ) -> AppResult<()> {
@@ -214,7 +231,7 @@ fn merge_page_tx(
         report.entries_data_changed,
     );
     let mut added: Vec<i64> = Vec::new();
-    let tx = crate::db::write_transaction(conn)?;
+    let tx = write_transaction(conn)?;
     let mut failure: Option<AppError> = None;
     for it in page {
         let eid = item_numeric_id(&it);
@@ -245,11 +262,16 @@ fn merge_page_tx(
     }
     if failure.is_none() {
         if let Some(w) = cursor_write {
-            let r = match w {
-                PageCursorWrite::Since(v) => db::set_last_sync_entry_id(&tx, v),
-                PageCursorWrite::Pending(v) => db::set_fever_history_pending(&tx, v),
-                PageCursorWrite::Top { since, pending } => db::set_last_sync_entry_id(&tx, since)
-                    .and_then(|_| db::set_fever_history_pending(&tx, pending)),
+            let r: AppResult<()> = match w {
+                PageCursorWrite::Since(v) => {
+                    sync_state::set_last_sync_entry_id(&tx, v).map_err(AppError::from)
+                }
+                PageCursorWrite::Pending(v) => set_fever_history_pending(&tx, v),
+                PageCursorWrite::Top { since, pending } => {
+                    sync_state::set_last_sync_entry_id(&tx, since)
+                        .map_err(AppError::from)
+                        .and_then(|_| set_fever_history_pending(&tx, pending))
+                }
             };
             if let Err(e) = r {
                 failure = Some(e);
@@ -276,29 +298,24 @@ fn merge_page_tx(
             report.pulled_entries = stats.0;
             report.merged_states = stats.1;
             report.entries_data_changed = stats.2;
-            Err(e)
+            Err(e.into())
         }
     }
 }
 
-/// 页事务失败后按 DB 重建匹配映射（未提交绑定不得当事实）。
-/// **重建失败必须错误传播**：调用方立即终止本轮（不执行后续 history/with_ids/
-/// 完成时间），Pending 与已确认 since 保留——绝不把 DB 错误退化成空映射继续
-/// （空 feed 映射会让 merge 全部「合法跳过」，却照常确认 since/checkpoint）。
 fn rebuild_maps_after_failure(
     conn: &Connection,
-    maps: &mut db::SyncMatchMaps,
+    maps: &mut sync_state::SyncMatchMaps,
     report: &mut SyncReport,
 ) -> AppResult<()> {
-    match db::sync_match_maps(conn) {
+    match sync_state::build_sync_match_maps(conn) {
         Ok(mut m) => {
-            // OPT-007：重建按 DB 现状，但字段版本快照保持轮内原值——与 GR 失败
-            // 重建同口径（见 db/sync_map.rs 的 keep_field_versions_from）。
             m.keep_field_versions_from(maps);
             *maps = m;
             Ok(())
         }
         Err(e) => {
+            let e: AppError = e.into();
             report.errors.push(format!(
                 "页回滚后重建匹配映射失败（本轮终止，保留 Pending 与已确认游标）: {e}"
             ));
@@ -323,30 +340,23 @@ fn rebuild_maps_after_failure(
 /// OPT-006：`session` 的代际在每个 HTTP→DB 边界复核（游标/历史状态读、Pending
 /// 初始化、每页请求与页事务、Complete、对账、完成时间）。代际失配立即以
 /// `staleSession` 终止本轮——Pending 页游标只对原会话有效，旧响应不落库。
-/// Note: 页事务/显式状态/失败回滚语义 — 见 .agents/notes/implemented/architecture/2026-10-08-Fever身份与历史回溯.md
+/// Note: 页事务/显式状态/失败回滚语义
 pub(super) async fn pull_entries_fever(
     db: &Arc<Mutex<Connection>>,
     session: &SyncSession,
     client: &fever::FeverClient,
     report: &mut SyncReport,
     full: bool,
-    versions: Option<&db::SyncMatchMaps>,
+    versions: Option<&sync_state::SyncMatchMaps>,
 ) -> AppResult<()> {
     let generation = session.generation;
     if !pull_admitted(db, session, report).await? {
         return Ok(());
     }
 
-    // 匹配映射一次构建；逐页合并时增量更新（新绑定/新条目立即可被后续页匹配）。
-    // R3-P1：读取失败**立即终止本轮**——绝不退化成空映射继续（空 feed 映射会让
-    // merge「合法跳过」却照常确认 since/checkpoint）。
-    //
-    // OPT-007 字段版本快照也必须在任何 HTTP 请求之前抓取。这里把它提前到
-    // history Pending 初始化之前：零远端 feed 绑定时既不写历史状态，也不请求
-    // 条目/权威集合。
     let snapshot = crate::state::database_work(db.clone(), move |conn| {
         SyncSession::ensure_generation(conn, generation)?;
-        Ok(db::sync_match_maps(conn))
+        Ok(sync_state::build_sync_match_maps(conn).map_err(AppError::from))
     })
     .await?;
     let mut maps = {
@@ -368,20 +378,19 @@ pub(super) async fn pull_entries_fever(
     }
 
     // Note: 零远端 feed 绑定不得初始化历史、请求集合或推进游标 — 见
-    // .agents/notes/implemented/architecture/2026-11-13-同步写回与状态一致性.md
+    // .agents/decisions.md
     if maps.feed_mf_to_id.is_empty() {
         log::debug!("fever pull: 尚无远端 feed 绑定，本轮跳过条目拉取");
         return Ok(());
     }
 
-    // 读取 since 与历史三态。状态损坏/读失败：显式报错并整轮不拉取、不动游标
-    // （绝不能把损坏/未知当完成继续推进）。
     let history = crate::state::database_work(db.clone(), move |conn| {
-        // OPT-006：读游标/历史状态即边界——旧会话不得基于已切换账号的进度拉取。
         SyncSession::ensure_generation(conn, generation)?;
-        let previous = db::last_sync_entry_id(conn)?;
+        let previous = sync_state::last_sync_entry_id(conn)?.unwrap_or(0);
         let since = if full { 0 } else { previous };
-        Ok(db::fever_history_state(conn).map(|state| (previous, since, state)))
+        Ok(sync_state::fever_history_state(conn)
+            .map_err(AppError::from)
+            .map(|state| (previous, since, state)))
     })
     .await?;
     let (previous_entry_id, since_id, history_state) = {
@@ -396,29 +405,23 @@ pub(super) async fn pull_entries_fever(
         }
     };
 
-    // 历史计划：
-    // - full / 首连（since==0）：从顶部全量重放（幂等；覆盖旧 Pending/Complete）。
-    // - Unknown（旧库只有 since、无状态键）：必须启动回溯（从顶部补旧历史）。
-    // - Pending(c)：从 c 续取（含 c==i64::MAX 的顶走重试）。
-    // - Complete：无需回溯。
     let history_plan: Option<(i64, bool)> = if full || since_id == 0 {
         Some((i64::MAX, true))
+    } else if history_state.complete {
+        None
     } else {
-        match history_state {
-            db::FeverHistoryState::Unknown => Some((i64::MAX, true)),
-            db::FeverHistoryState::Pending(c) => Some((c, c == i64::MAX)),
-            db::FeverHistoryState::Complete => None,
+        match history_state.next_max_id {
+            None => Some((i64::MAX, true)),
+            Some(c) => Some((c, c == i64::MAX)),
         }
     };
 
-    // R2-P1：先初始化 Pending 成功，之后才允许任何更大的 since 落库。
     if let Some((start, _)) = history_plan {
         let generation = session.generation;
-        // OPT-006：Pending 初始化是游标写边界——代际失配不得写。
         let pending = crate::state::database_work(db.clone(), move |conn| {
-            let _writer = db::writer_guard(conn)?;
+            let _writer = writer_guard(conn)?;
             SyncSession::ensure_generation(conn, generation)?;
-            Ok(db::set_fever_history_pending(conn, start))
+            Ok(set_fever_history_pending(conn, start))
         })
         .await?;
         if let Err(e) = pending {
@@ -496,7 +499,7 @@ pub(super) async fn pull_entries_fever(
                     db,
                     session,
                     previous_entry_id,
-                    history_state,
+                    history_state.clone(),
                     report,
                 )
                 .await;
@@ -758,9 +761,9 @@ pub(super) async fn pull_entries_fever(
             let generation = session.generation;
             // OPT-006：Complete 是历史状态写边界——代际失配不得落库。
             let complete = crate::state::database_work(db.clone(), move |conn| {
-                let _writer = db::writer_guard(conn)?;
+                let _writer = writer_guard(conn)?;
                 SyncSession::ensure_generation(conn, generation)?;
-                Ok(db::set_fever_history_complete(conn))
+                Ok(set_fever_history_complete(conn))
             })
             .await?;
             if let Err(e) = complete {
@@ -787,13 +790,13 @@ pub(super) async fn pull_entries_fever(
     // 状态对账由 ⑤ 的权威集合独立承担，不依赖本次正文往返。DB 读失败 =
     // 无法判定哪些已有正文 = has_body 视为空集（fail-open 退回全量重拉：
     // 宁多打请求，不漏补正文）。
-    // Note: 预过滤口径与 fail-open 方向的取舍 — 见 .agents/notes/implemented/architecture/2026-11-13-同步写回与状态一致性.md
+    // Note: 预过滤口径与 fail-open 方向的取舍
     let has_body: HashSet<i64> = if candidates.is_empty() {
         HashSet::new()
     } else {
         let covered = crate::state::database_work(db.clone(), move |conn| {
             SyncSession::ensure_generation(conn, generation)?;
-            Ok(db::remote_ids_with_body(conn, &candidates))
+            Ok(articles::remote_ids_with_body_in(conn, &candidates).map_err(AppError::from))
         })
         .await?;
         {
@@ -823,7 +826,7 @@ pub(super) async fn pull_entries_fever(
         .collect();
     let previous = crate::state::database_work(db.clone(), move |conn| {
         SyncSession::ensure_generation(conn, generation)?;
-        Ok(db::get_setting(conn, "fever_origin_proof_cursor")?
+        Ok(sync_state::cursor(conn, "fever_origin_proof_cursor")?
             .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
             .filter(|value| value["generation"].as_i64() == Some(generation))
             .and_then(|value| value["last_id"].as_i64()))
@@ -921,16 +924,17 @@ pub(super) async fn pull_entries_fever(
             let last_id = *last_id;
             let generation = session.generation;
             crate::state::database_work(db.clone(), move |conn| {
-                let _writer = db::writer_guard(conn)?;
+                let _writer = writer_guard(conn)?;
                 SyncSession::ensure_generation(conn, generation)?;
-                db::set_setting(
+                sync_state::set_cursor(
                     conn,
                     "fever_origin_proof_cursor",
                     &serde_json::json!({
                         "generation": generation, "last_id": last_id,
                     })
                     .to_string(),
-                )
+                )?;
+                Ok(())
             })
             .await?;
         }
@@ -998,7 +1002,7 @@ pub(super) async fn pull_states_fever(
     session: &SyncSession,
     client: &fever::FeverClient,
     report: &mut SyncReport,
-    versions: Option<&db::SyncMatchMaps>,
+    versions: Option<&sync_state::SyncMatchMaps>,
 ) -> AppResult<()> {
     let generation = session.generation;
     if !pull_admitted(db, session, report).await? {
@@ -1006,7 +1010,7 @@ pub(super) async fn pull_states_fever(
     }
     let mut maps = crate::state::database_work(db.clone(), move |conn| {
         SyncSession::ensure_generation(conn, generation)?;
-        db::sync_match_maps(conn)
+        Ok(sync_state::build_sync_match_maps(conn)?)
     })
     .await?;
     if let Some(versions) = versions {
@@ -1075,12 +1079,12 @@ fn reconcile_fever_state(
     conn: &Connection,
     unread: &[i64],
     starred: &[i64],
-    maps: &db::SyncMatchMaps,
+    maps: &sync_state::SyncMatchMaps,
     report: &mut SyncReport,
 ) -> AppResult<()> {
     reconcile_fever_state_at(
         conn,
-        db::sync_generation(conn)?,
+        sync_state::sync_generation(conn)?,
         unread,
         starred,
         maps,
@@ -1093,7 +1097,7 @@ fn reconcile_fever_state_at(
     generation: i64,
     unread: &[i64],
     starred: &[i64],
-    maps: &db::SyncMatchMaps,
+    maps: &sync_state::SyncMatchMaps,
     report: &mut SyncReport,
 ) -> AppResult<()> {
     use std::collections::HashSet;
@@ -1101,7 +1105,7 @@ fn reconcile_fever_state_at(
     let starred_set: HashSet<i64> = starred.iter().copied().collect();
 
     for (remote_id, aid) in &maps.mf_id_to_article {
-        let _writer = db::writer_guard(conn)?;
+        let _writer = writer_guard(conn)?;
         SyncSession::ensure_generation(conn, generation)?;
         let aid = *aid;
         if !maps.state_binding_is_current(conn, aid, *remote_id)? {
@@ -1144,76 +1148,78 @@ fn reconcile_fever_state_at(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{NewArticle, MIGRATIONS};
-
-    // TASK-113：本段是测试模块级说明而非某条目的文档——原 `///` 块后接空行
-    // 触发 clippy empty_line_after_doc_comments，且列表后的未缩进续行触发
-    // doc_lazy_continuation（-D warnings 下致命），故改普通注释（文字不变）。
-    // TASK-112 政策锁定测试：Fever 对账的「操作 × 协议」格逐格锁死。
-    // 判别力声明（对应政策被翻转/守卫被移除时必红）——
-    // - 双向格：FEVER_READ_DIRECTION 被改成单向（RemoteReadWins）→
-    //   remote_unread 复活用例红（本地已读不再被翻回未读）；
-    // - 单向命中侧被移除 → read 落地用例红；
-    // - pending 保护：守卫被移除 → pending 用例红。
-    // 本卡行为零变化，故全部用例在显式化前后都绿；CI（cargo test）承担执行。
-    //
-    // 失败守卫（reconcile_ok：集合拉取失败跳过对账）与 max_id 历史回溯的
-    // 端到端锁定在 tests/fever_compat_e2e.rs（OPT-005 严格 HTTP 夹具：缺字段/
-    // 分页失败/游标不前进/长 id 字符串都真实过 HTTP 层），单元测试只锁纯逻辑。
+    use crate::contract::{ContentLayout, DisplayOrigin, EntityOrigin, PublishedAtSource};
+    use crate::storage::repo::{
+        articles,
+        contents::{self, ContentInput},
+        feeds, folders,
+    };
 
     fn conn() -> rusqlite::Connection {
-        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-        MIGRATIONS.to_latest(&mut conn).unwrap();
-        conn
+        crate::storage::open_in_memory().unwrap()
     }
 
-    /// 造一篇已绑定远端 Fever item 的本地文章（feeds.feed_url UNIQUE →
-    /// feed/folder/guid 按 remote_id 派生，同一连接可造多篇）。
     fn seed_bound(conn: &rusqlite::Connection, remote_id: i64) -> i64 {
-        let folder = db::create_folder(conn, &format!("测试分类{remote_id}"), "article").unwrap();
-        let feed = db::insert_feed(
+        let folder = folders::create(
             conn,
-            &format!("https://f.example/{remote_id}.rss"),
-            None,
-            "F",
-            None,
-            folder,
-            "inherit",
-            false,
-            false,
+            &format!("测试分类{remote_id}"),
+            ContentLayout::Article,
         )
         .unwrap();
-        let a = NewArticle {
-            guid: format!("g{remote_id}"),
-            url: Some(format!("https://e.example/p/{remote_id}")),
-            title: "t".into(),
-            author: None,
-            summary: None,
-            content_html: None,
-            body_text: "b".into(),
-            image_url: None,
-            enclosure_url: None,
-            enclosure_mime: None,
-            duration_sec: None,
-            published_at: Some("2026-01-01T00:00:00+00:00".into()),
-            source: "direct".into(),
-        };
-        let aid = db::upsert_article_with_feed(conn, feed, &a, false)
-            .unwrap()
-            .0;
-        db::set_article_remote_id(conn, aid, remote_id).unwrap();
-        // Policy fixture: a prior content response explicitly supplied feed/10.
-        assert!(db::confirm_article_remote_origin(conn, aid, remote_id, 10).unwrap());
+        let feed = feeds::create(
+            conn,
+            feeds::NewFeed {
+                folder_id: Some(folder),
+                feed_url: &format!("https://f.example/{remote_id}.rss"),
+                site_url: None,
+                title: "F",
+                favicon_url: None,
+                origin: EntityOrigin::Local,
+            },
+        )
+        .unwrap();
+        let aid = articles::insert(
+            conn,
+            &articles::NewArticle {
+                feed_id: feed,
+                source_guid: Some(&format!("g{remote_id}")),
+                remote_id: Some(remote_id),
+                remote_origin_feed_id: None,
+                first_source: "direct",
+                url: Some(&format!("https://e.example/p/{remote_id}")),
+                title: "t",
+                author: None,
+                summary: None,
+                image_url: None,
+                image_source: "rss",
+                enclosure_url: None,
+                enclosure_mime: None,
+                duration_sec: None,
+                published_at_ms: 1_767_225_600_000,
+                published_at_source: PublishedAtSource::Feed,
+                fetched_at_ms: 1_767_225_600_000,
+                is_read: false,
+                is_starred: false,
+                content_id: None,
+                rss_content_id: None,
+                display_origin: DisplayOrigin::Direct,
+                images: &[],
+            },
+        )
+        .unwrap();
+        assert!(sync_state::confirm_article_remote_origin(conn, aid, remote_id, 10).unwrap());
         aid
     }
 
-    /// 单条映射的 SyncMatchMaps（reconcile 消费 mf_id_to_article / 字段 pending /
-    /// 字段版本快照）。`pending=true` 表示**读/藏两字段都有**未推送意图（逐字段
-    /// 判定的旧口径对照）；版本快照取 (0,0) = 与夹具行（raw SQL 写入、版本 0）
-    /// 相等，即「拉取期间无本地写入」的默认起点。
-    fn maps_for(conn: &Connection, remote_id: i64, aid: i64, pending: bool) -> db::SyncMatchMaps {
-        db::SyncMatchMaps {
-            source_versions: db::sync_match_maps(conn).unwrap().source_versions,
+    fn maps_for(
+        conn: &Connection,
+        remote_id: i64,
+        aid: i64,
+        pending: bool,
+    ) -> sync_state::SyncMatchMaps {
+        let built = sync_state::build_sync_match_maps(conn).unwrap();
+        sync_state::SyncMatchMaps {
+            source_versions: built.source_versions,
             id_to_mf_id: Default::default(),
             id_to_feed_mf: Default::default(),
             pending_ids: if pending {
@@ -1235,7 +1241,7 @@ mod tests {
             feed_mf_to_id: Default::default(),
             excluded_feed_ids: Default::default(),
             mf_id_to_article: std::iter::once((remote_id, aid)).collect(),
-            verified_remote_ids: db::sync_match_maps(conn).unwrap().verified_remote_ids,
+            verified_remote_ids: built.verified_remote_ids,
         }
     }
 
@@ -1319,7 +1325,7 @@ mod tests {
 
         let mut report = SyncReport::default();
         // saved 集合只含 204：203 未命中（远端已取消收藏），204 命中。
-        let maps = db::SyncMatchMaps {
+        let maps = sync_state::SyncMatchMaps {
             mf_id_to_article: [(203, starred), (204, unstarred)].into_iter().collect(),
             ..maps_for(&conn, 203, starred, false)
         };
@@ -1384,7 +1390,7 @@ mod tests {
     fn fever_reconcile_field_version_guard_protects_local_write_and_keeps_other_field() {
         let conn = conn();
         let aid = seed_bound(&conn, 206);
-        db::set_read(&conn, aid, true).unwrap(); // 本地标读：read_version 0→1
+        articles::set_read(&conn, aid, true, 0, false).unwrap(); // 本地标读：read_version 0→1
         let mut maps = maps_for(&conn, 206, aid, false);
         maps.id_to_versions.insert(aid, (0, 0)); // pull 起点快照早于该本地写入
 
@@ -1406,36 +1412,44 @@ mod tests {
         );
     }
 
-    /// P2 返工：cursor + history 恢复必须是单事务；history 第二次写失败时，
-    /// last_sync_entry_id 的第一笔恢复也必须回滚，不能留下半恢复。
     #[test]
     fn binding_failure_restore_is_atomic_when_second_write_fails() {
         let mut conn = conn();
-        db::set_last_sync_entry_id(&conn, 200).unwrap();
-        db::set_fever_history_pending(&conn, 55).unwrap();
+        sync_state::set_last_sync_entry_id(&conn, 200).unwrap();
+        set_fever_history_pending(&conn, 55).unwrap();
         conn.execute_batch(
             "CREATE TRIGGER opt019_fail_fever_history_insert
-             BEFORE INSERT ON settings
+             BEFORE INSERT ON sync_cursors
              WHEN NEW.key = 'fever_history_state'
              BEGIN SELECT RAISE(ABORT, 'injected history restore failure'); END;
              CREATE TRIGGER opt019_fail_fever_history_update
-             BEFORE UPDATE ON settings
+             BEFORE UPDATE ON sync_cursors
              WHEN NEW.key = 'fever_history_state'
              BEGIN SELECT RAISE(ABORT, 'injected history restore failure'); END;",
         )
         .unwrap();
 
-        let err = restore_fever_pull_state(&mut conn, 100, db::FeverHistoryState::Pending(55))
-            .expect_err("第二笔写入必须失败");
+        let err = restore_fever_pull_state(
+            &mut conn,
+            100,
+            sync_state::FeverHistoryState {
+                complete: false,
+                next_max_id: Some(55),
+            },
+        )
+        .expect_err("第二笔写入必须失败");
         assert!(err.to_string().contains("history restore failure"), "{err}");
         assert_eq!(
-            db::last_sync_entry_id(&conn).unwrap(),
-            200,
+            sync_state::last_sync_entry_id(&conn).unwrap(),
+            Some(200),
             "history 写失败时 cursor 恢复必须随事务回滚"
         );
         assert_eq!(
-            db::fever_history_state(&conn).unwrap(),
-            db::FeverHistoryState::Pending(55)
+            sync_state::fever_history_state(&conn).unwrap(),
+            sync_state::FeverHistoryState {
+                complete: false,
+                next_max_id: Some(55),
+            }
         );
     }
 
@@ -1459,67 +1473,94 @@ mod tests {
         assert_eq!(need.len(), sorted.len(), "夹具无重复输入");
     }
 
-    /// B2 预过滤 DB 判定锁定：`remote_ids_with_body` 只返回「绑定行正文
-    /// （html 或纯文本）非空」的 id；无绑定行的 id 天然不在集合里（取补集
-    /// 后留在 need，未拉过的远端条目不得被误跳过——修前 missing 查询只扫
-    /// 已有行会把它漏掉）。
     #[test]
     fn remote_ids_with_body_and_need_composition_keeps_unbound_ids() {
         let conn = conn();
-        let folder = db::create_folder(&conn, "分类", "article").unwrap();
-        let feed = db::insert_feed(
+        let folder = folders::create(&conn, "分类", ContentLayout::Article).unwrap();
+        let feed = feeds::create(
             &conn,
-            "https://f.example/body-prefilter",
-            None,
-            "F",
-            None,
-            folder,
-            "inherit",
-            false,
-            false,
+            feeds::NewFeed {
+                folder_id: Some(folder),
+                feed_url: "https://f.example/body-prefilter",
+                site_url: None,
+                title: "F",
+                favicon_url: None,
+                origin: EntityOrigin::Local,
+            },
         )
         .unwrap();
-        let with_body = NewArticle {
-            guid: "g-body".into(),
-            url: Some("https://e.example/with-body".into()),
-            title: "t".into(),
-            author: None,
-            summary: None,
-            content_html: Some("<p>正文</p>".into()),
-            body_text: "正文".into(),
-            image_url: None,
-            enclosure_url: None,
-            enclosure_mime: None,
-            duration_sec: None,
-            published_at: Some("2026-01-01T00:00:00+00:00".into()),
-            source: "direct".into(),
-        };
-        let aid_body = db::upsert_article_with_feed(&conn, feed, &with_body, false)
-            .unwrap()
-            .0;
-        db::set_article_remote_id(&conn, aid_body, 101).unwrap();
-        let empty_body = NewArticle {
-            guid: "g-empty".into(),
-            url: Some("https://e.example/empty-body".into()),
-            title: "t".into(),
-            author: None,
-            summary: None,
-            content_html: None,
-            body_text: String::new(),
-            image_url: None,
-            enclosure_url: None,
-            enclosure_mime: None,
-            duration_sec: None,
-            published_at: Some("2026-01-01T00:00:00+00:00".into()),
-            source: "direct".into(),
-        };
-        let aid_empty = db::upsert_article_with_feed(&conn, feed, &empty_body, false)
-            .unwrap()
-            .0;
-        db::set_article_remote_id(&conn, aid_empty, 102).unwrap();
+        let (cid, _, _) = contents::store(
+            &conn,
+            &ContentInput {
+                extraction_source: "rss",
+                content_html: Some("<p>正文</p>"),
+                body_text: "正文",
+                images: &[],
+                fulltext_extracted: false,
+                base_url: Some("https://e.example/with-body"),
+            },
+        )
+        .unwrap();
+        articles::insert(
+            &conn,
+            &articles::NewArticle {
+                feed_id: feed,
+                source_guid: Some("g-body"),
+                remote_id: Some(101),
+                remote_origin_feed_id: None,
+                first_source: "direct",
+                url: Some("https://e.example/with-body"),
+                title: "t",
+                author: None,
+                summary: None,
+                image_url: None,
+                image_source: "rss",
+                enclosure_url: None,
+                enclosure_mime: None,
+                duration_sec: None,
+                published_at_ms: 1_767_225_600_000,
+                published_at_source: PublishedAtSource::Feed,
+                fetched_at_ms: 1_767_225_600_000,
+                is_read: false,
+                is_starred: false,
+                content_id: Some(cid),
+                rss_content_id: Some(cid),
+                display_origin: DisplayOrigin::Direct,
+                images: &[],
+            },
+        )
+        .unwrap();
+        articles::insert(
+            &conn,
+            &articles::NewArticle {
+                feed_id: feed,
+                source_guid: Some("g-empty"),
+                remote_id: Some(102),
+                remote_origin_feed_id: None,
+                first_source: "direct",
+                url: Some("https://e.example/empty-body"),
+                title: "t",
+                author: None,
+                summary: None,
+                image_url: None,
+                image_source: "rss",
+                enclosure_url: None,
+                enclosure_mime: None,
+                duration_sec: None,
+                published_at_ms: 1_767_225_600_000,
+                published_at_source: PublishedAtSource::Feed,
+                fetched_at_ms: 1_767_225_600_000,
+                is_read: false,
+                is_starred: false,
+                content_id: None,
+                rss_content_id: None,
+                display_origin: DisplayOrigin::Direct,
+                images: &[],
+            },
+        )
+        .unwrap();
 
-        // 101 已有正文；102 绑定行无正文；103 无任何绑定行（远端未拉过）。
-        let mut with_body = db::remote_ids_with_body(&conn, &[101, 102, 103]).unwrap();
+        let mut with_body = articles::remote_ids_with_body_in(&conn, &[101, 102, 103]).unwrap();
         with_body.sort_unstable();
         assert_eq!(
             with_body,
@@ -1540,31 +1581,28 @@ mod tests {
         for reactivate in [false, true] {
             let conn = conn();
             let aid = seed_bound(&conn, 907);
-            db::set_starred(&conn, aid, true).unwrap();
-            let maps = db::sync_match_maps(&conn).unwrap();
+            articles::set_starred(&conn, aid, true, 0, false).unwrap();
+            let maps = sync_state::build_sync_match_maps(&conn).unwrap();
             let (feed, folder): (i64, i64) = conn.query_row(
                 "SELECT f.id,f.folder_id FROM feeds f JOIN articles a ON a.feed_id=f.id WHERE a.id=?1",
                 [aid], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
-            db::delete_feed(&conn, feed).unwrap();
+            feeds::retire_or_delete_feed(&conn, feed, "").unwrap();
             if reactivate {
-                assert_eq!(
-                    db::insert_feed(
-                        &conn,
-                        "https://f.example/907.rss",
-                        None,
-                        "F",
-                        None,
-                        folder,
-                        "inherit",
-                        false,
-                        false
-                    )
-                    .unwrap(),
-                    feed
-                );
+                feeds::reactivate_preserving_ai_modes(
+                    &conn,
+                    feed,
+                    Some(folder),
+                    "F",
+                    None,
+                    None,
+                    None,
+                    None,
+                    EntityOrigin::Local,
+                    "",
+                )
+                .unwrap();
             }
-            let mut rebuilt = db::sync_match_maps(&conn).unwrap();
-            // Preserve the old entry map too, exercising both commit rejection and snapshot rebuild.
+            let mut rebuilt = sync_state::build_sync_match_maps(&conn).unwrap();
             rebuilt.mf_id_to_article = maps.mf_id_to_article.clone();
             rebuilt.keep_field_versions_from(&maps);
             let mut report = SyncReport::default();

@@ -22,7 +22,13 @@ export default defineConfig({
       // 另外 tmp/ 同时承载本机审计证据、隔离数据根与 WebView2 profile：其中的
       // SQLite -wal 与 Edge profile 的 Cookies 会在运行期被独占持有，watcher
       // 撞上同样以 EBUSY 崩溃。整目录忽略（不参与应用依赖图）。
-      ignored: ['**/src-tauri/target/**', '**/tmp/**'],
+      ignored: [
+        '**/src-tauri/target/**',
+        '**/tmp/**',
+        '**/.dev-data/**',
+        '**/.dev-logs/**',
+        '**/.agents/**',
+      ],
     },
   },
   // Tauri 窗口内固定使用系统字体渲染，无需浏览器兼容性降级

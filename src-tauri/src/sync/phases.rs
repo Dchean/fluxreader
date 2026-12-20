@@ -1,15 +1,20 @@
 //! sync 的 phases 子模块（TASK-045 从 sync.rs 按既有章节拆分）。
 
 use super::*;
-use crate::db;
 use crate::error::{AppError, AppResult};
 use crate::fever;
 use crate::greader::GReaderClient;
-use chrono::Utc;
+use crate::storage::{
+    now_ms,
+    repo::{feeds, sync_state},
+    writer::writer_guard,
+};
 use rusqlite::Connection;
 use std::collections::HashSet;
 use std::sync::Arc;
 use tokio::sync::Mutex;
+
+const ZERO_BINDING_DISCOVERY_COOLDOWN_MS: i64 = 5 * 60 * 1000;
 
 /// 条目 pull 全局串行：cursor/history 的失败恢复依赖本轮快照不被另一 pull
 /// 交错改写。锁只覆盖同步编排，数据库锁仍按既有短临界区获取。
@@ -208,7 +213,7 @@ async fn begin_subscription_discovery(
 ) -> AppResult<bool> {
     let generation = session.generation;
     crate::state::database_work(db.clone(), move |conn| {
-        let _writer = db::writer_guard(conn)?;
+        let _writer = writer_guard(conn)?;
         SyncSession::ensure_generation(conn, generation)?;
         let account = super::current_account(conn)?.ok_or_else(|| {
             AppError::new(
@@ -216,11 +221,16 @@ async fn begin_subscription_discovery(
                 "订阅发现缺少当前同步账号身份，本轮不发起远端请求",
             )
         })?;
-        let now = Utc::now().timestamp();
-        if !db::zero_binding_discovery_due(conn, &account.key, now)? {
+        let now = now_ms();
+        if !sync_state::zero_binding_discovery_due(
+            conn,
+            &account.key,
+            now,
+            ZERO_BINDING_DISCOVERY_COOLDOWN_MS,
+        )? {
             return Ok(false);
         }
-        db::mark_zero_binding_discovery_attempt(conn, &account.key, now)?;
+        sync_state::mark_zero_binding_discovery_attempt(conn, &account.key, now)?;
         Ok(true)
     })
     .await
@@ -314,7 +324,7 @@ async fn states_phase_in_session(
     // user actions that happened during this round, even after their ACK.
     let maps_result = crate::state::database_work(db.clone(), move |conn| {
         SyncSession::ensure_generation(conn, generation)?;
-        Ok(db::sync_match_maps(conn))
+        Ok(sync_state::build_sync_match_maps(conn).map_err(AppError::from))
     })
     .await?;
     let mut versions = {
@@ -335,17 +345,17 @@ async fn states_phase_in_session(
     {
         let _guard = PUSH_LOCK.lock().await;
         let (plan, stale, returned_report) = crate::state::database_work(db.clone(), move |conn| {
-            let _writer = db::writer_guard(conn)?;
+            let _writer = writer_guard(conn)?;
             // OPT-006：计划构建即 HTTP→DB 边界（age_stale_queue 是写）——代际失配
             // 直接丢弃本轮，不发出任何请求。
             SyncSession::ensure_generation(conn, generation)?;
-            let stale = age_stale_queue(conn, &mut report);
+            let stale = age_stale_queue(conn, generation, &mut report);
             let retried = if full {
-                db::retry_target_missing(conn)?
+                sync_state::retry_target_missing(conn, generation)?
             } else {
                 0
             };
-            let mut plan = plan_push(conn)?;
+            let mut plan = plan_push(conn, generation)?;
             plan.reclassified += retried;
             Ok((plan, stale, report))
         })
@@ -355,48 +365,12 @@ async fn states_phase_in_session(
         attempted_this_round.extend(outcome.attempted.iter().copied());
         let (returned_report, returned_outcome, plan) =
             crate::state::database_work(db.clone(), move |conn| {
-                let _writer = db::writer_guard(conn)?;
+                let _writer = writer_guard(conn)?;
                 // OPT-006：推送确认/失败标记/剪除都是回写边界——账号已变更时旧队项
                 // 已随 purge 清空，且新账号可能复用编号语义，一律不得落库。
                 SyncSession::ensure_generation(conn, generation)?;
                 outcome.discard_stale(conn, &plan, &mut report)?;
-                let retry_push = outcome.failures_for(PushFailureClass::Push);
-                let retry_verification = outcome.failures_for(PushFailureClass::Verification);
-                let target_missing = outcome.failures_for(PushFailureClass::TargetMissing);
-                // TASK-116：失败项落库标记（attempts+1 / last_error，四态展示口径）
-                if !retry_push.is_empty() {
-                    if let Err(err) = db::mark_push_failed(conn, &retry_push) {
-                        log::warn!("sync: 推送失败标记落库失败（states 首次 push）: {err}");
-                        report
-                            .errors
-                            .push(format!("队列失败标记落库失败（states 首次 push）: {err}"));
-                    }
-                }
-                if !retry_verification.is_empty() {
-                    if let Err(err) = db::mark_push_verification_failed(conn, &retry_verification) {
-                        log::warn!("sync: 状态读回失败标记落库失败（states 首次 push）: {err}");
-                        report.errors.push(format!(
-                            "状态读回失败标记落库失败（states 首次 push）: {err}"
-                        ));
-                    }
-                }
-                if !target_missing.is_empty() {
-                    if let Err(err) = db::mark_queue_target_missing(conn, &target_missing) {
-                        log::warn!("sync: target_missing 标记落库失败（states 首次 push）: {err}");
-                        report.errors.push(format!(
-                            "target_missing 标记落库失败（states 首次 push）: {err}"
-                        ));
-                    }
-                }
-                // P3[1]：剪除失败此前静默 → 队项残留会被重复推送。改为 warn。
-                if !outcome.done.is_empty() {
-                    if let Err(err) = db::prune_sync(conn, &outcome.done) {
-                        log::warn!("sync: 剪除已推送队项失败（states 首次 push）: {err}");
-                        report
-                            .errors
-                            .push(format!("已推送队项出队失败（states 首次 push）: {err}"));
-                    }
-                }
+                apply_push_outcome(conn, &plan, &outcome, &mut report, "states 首次 push");
                 Ok((report, outcome, plan))
             })
             .await?;
@@ -433,11 +407,8 @@ async fn states_phase_in_session(
                 // any local field version after an in-flight user operation.
                 let original = Arc::get_mut(&mut versions)
                     .ok_or_else(|| AppError::internal("来源发现完成后同步基线仍被并发使用"))?;
-                for (id, token) in &report.discovered_sources {
-                    original
-                        .source_versions
-                        .entry(*id)
-                        .or_insert_with(|| token.clone());
+                for (id, version) in &report.discovered_sources {
+                    original.source_versions.entry(*id).or_insert(*version);
                 }
                 // 只重试一次；若仍不完整，report 保留错误供下一节流窗口处理。
                 pull_entries(db, session, &mut report, full, Some(&versions)).await?;
@@ -451,10 +422,10 @@ async fn states_phase_in_session(
     {
         let _guard = PUSH_LOCK.lock().await;
         let (plan, stale, returned_report) = crate::state::database_work(db.clone(), move |conn| {
-            let _writer = db::writer_guard(conn)?;
+            let _writer = writer_guard(conn)?;
             SyncSession::ensure_generation(conn, generation)?;
-            let stale = age_stale_queue(conn, &mut report);
-            let mut plan = plan_push(conn)?;
+            let stale = age_stale_queue(conn, generation, &mut report);
+            let mut plan = plan_push(conn, generation)?;
             plan.remove_attempted(&attempted_this_round);
             Ok((plan, stale, report))
         })
@@ -464,49 +435,12 @@ async fn states_phase_in_session(
             let mut outcome = exec_push(db, session, &plan, &mut report).await;
             let (returned_report, returned_outcome, plan) =
                 crate::state::database_work(db.clone(), move |conn| {
-                    let _writer = db::writer_guard(conn)?;
+                    let _writer = writer_guard(conn)?;
                     // TASK-116：失败项落库标记（pull 后补推段，同首次 push 段口径）
                     // OPT-006：同首次 push 段——回写前复核代际。
                     SyncSession::ensure_generation(conn, generation)?;
                     outcome.discard_stale(conn, &plan, &mut report)?;
-                    let retry_push = outcome.failures_for(PushFailureClass::Push);
-                    let retry_verification = outcome.failures_for(PushFailureClass::Verification);
-                    let target_missing = outcome.failures_for(PushFailureClass::TargetMissing);
-                    if !retry_push.is_empty() {
-                        if let Err(err) = db::mark_push_failed(conn, &retry_push) {
-                            log::warn!("sync: 推送失败标记落库失败（states 补推）: {err}");
-                            report
-                                .errors
-                                .push(format!("队列失败标记落库失败（states 补推）: {err}"));
-                        }
-                    }
-                    if !retry_verification.is_empty() {
-                        if let Err(err) =
-                            db::mark_push_verification_failed(conn, &retry_verification)
-                        {
-                            log::warn!("sync: 状态读回失败标记落库失败（states 补推）: {err}");
-                            report
-                                .errors
-                                .push(format!("状态读回失败标记落库失败（states 补推）: {err}"));
-                        }
-                    }
-                    if !target_missing.is_empty() {
-                        if let Err(err) = db::mark_queue_target_missing(conn, &target_missing) {
-                            log::warn!("sync: target_missing 标记落库失败（states 补推）: {err}");
-                            report
-                                .errors
-                                .push(format!("target_missing 标记落库失败（states 补推）: {err}"));
-                        }
-                    }
-                    // P3[1]：同上（pull 后补推段）。
-                    if !outcome.done.is_empty() {
-                        if let Err(err) = db::prune_sync(conn, &outcome.done) {
-                            log::warn!("sync: 剪除已推送队项失败（states 补推）: {err}");
-                            report
-                                .errors
-                                .push(format!("已推送队项出队失败（states 补推）: {err}"));
-                        }
-                    }
+                    apply_push_outcome(conn, &plan, &outcome, &mut report, "states 补推");
                     Ok((report, outcome, plan))
                 })
                 .await?;
@@ -544,9 +478,9 @@ async fn commit_content_cursor(
         if let Some(candidate) = report.content_cursor_candidate.take() {
             let generation = session.generation;
             let saved = crate::state::database_work(db.clone(), move |conn| {
-                let _writer = db::writer_guard(conn)?;
+                let _writer = writer_guard(conn)?;
                 SyncSession::ensure_generation(conn, generation)?;
-                Ok(db::set_last_sync_ts(conn, candidate))
+                Ok(sync_state::set_last_sync_ts(conn, candidate).map_err(AppError::from))
             })
             .await?;
             if let Err(error) = saved {
@@ -622,7 +556,7 @@ pub async fn sync_states_now(
 async fn read_states_in_session(
     db: &Arc<Mutex<Connection>>,
     session: &Arc<SyncSession>,
-    versions: Option<Arc<db::SyncMatchMaps>>,
+    versions: Option<Arc<sync_state::SyncMatchMaps>>,
     previous_authority: Option<Arc<AuthoritySnapshot>>,
 ) -> AppResult<SyncReport> {
     let runtime = runtime::for_db(db);
@@ -726,13 +660,13 @@ async fn discovery_pull_in_session(
     let generation = session.generation;
     let before = crate::state::database_work(db.clone(), move |conn| {
         SyncSession::ensure_generation(conn, generation)?;
-        db::remote_feed_binding_count(conn)
+        Ok(feeds::remote_feed_binding_count(conn)?)
     })
     .await?;
     pull_feeds(db, session, report).await?;
     let after = crate::state::database_work(db.clone(), move |conn| {
         SyncSession::ensure_generation(conn, generation)?;
-        db::remote_feed_binding_count(conn)
+        Ok(feeds::remote_feed_binding_count(conn)?)
     })
     .await?;
     if after > before {
@@ -768,6 +702,7 @@ pub async fn test_connection(
             "请先填写 Endpoint、用户名和密码",
         ));
     }
+    super::validate_sync_endpoint_url(endpoint)?;
     // 两个协议都要先**解析端点**（用户只填域名时自动适配），再用解析出的地址拉订阅。
     let (subs, base) = match protocol {
         "fever" => {

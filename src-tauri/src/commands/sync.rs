@@ -1,8 +1,15 @@
 //! commands 的 sync 领域子模块（TASK-044 从 commands.rs 按既有章节拆分，纯搬运）。
 
-use crate::db;
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
+pub use crate::storage::repo::outbox::SubscriptionOutboxStats;
+pub use crate::storage::repo::sync_state::ExpiredRetryResult;
+use crate::storage::{
+    now_ms,
+    repo::{articles, feeds, folders, outbox, settings, sync_state, tombstones},
+    url_norm::normalize_url,
+    writer::{write_transaction, writer_guard},
+};
 // OPT-009 阶段 B：账号身份判定与账号指纹（订阅 outbox）必须共用同一规范化实现。
 use crate::sync::normalized_server_root;
 use tauri::State;
@@ -44,6 +51,34 @@ pub async fn sync_test(
 /// - R1：`activate_pending_version`（可选）是配置导入建议的**专用激活信号**；
 ///   旧调用方不传（None）= 普通保存，不消费任何建议。激活的版本/身份在 HTTP 前
 ///   与提交事务内两次校验（CAS），不匹配整体拒绝、活动配置保持原样。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncSaveResult {
+    pub message: String,
+    pub first_connect: bool,
+    pub unbound_local_feeds: usize,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingConnectionDto {
+    pub version: u64,
+    pub sync_protocol: Option<String>,
+    pub greader_endpoint: Option<String>,
+    pub greader_username: Option<String>,
+}
+
+impl From<crate::connection_suggestion::PendingSuggestion> for PendingConnectionDto {
+    fn from(value: crate::connection_suggestion::PendingSuggestion) -> Self {
+        Self {
+            version: value.version,
+            sync_protocol: value.connection.sync_protocol,
+            greader_endpoint: value.connection.greader_endpoint,
+            greader_username: value.connection.greader_username,
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn sync_save(
     state: State<'_, AppState>,
@@ -52,7 +87,7 @@ pub async fn sync_save(
     username: String,
     password: String,
     activate_pending_version: Option<u64>,
-) -> AppResult<String> {
+) -> AppResult<SyncSaveResult> {
     sync_save_impl(
         &state.db,
         &state.http,
@@ -75,7 +110,7 @@ async fn sync_save_impl(
     username: String,
     password: String,
     activate_pending_version: Option<u64>,
-) -> AppResult<String> {
+) -> AppResult<SyncSaveResult> {
     // 协议归一：未知值回退 greader（前端下拉只有两个合法项）
     let protocol = if protocol == "fever" {
         "fever"
@@ -89,7 +124,7 @@ async fn sync_save_impl(
     let (old, expected_generation) = crate::state::database_work(db.clone(), |conn| {
         Ok((
             crate::sync::read_credentials(conn),
-            db::sync_generation(conn),
+            sync_state::sync_generation(conn).map_err(AppError::from),
         ))
     })
     .await?;
@@ -151,15 +186,6 @@ async fn sync_save_impl(
     )
     .await?;
 
-    let recovery = crate::local_sync::runtime::background_database(db).await?;
-    while crate::local_sync::runtime::blocking(
-        recovery.clone(),
-        crate::local_sync::database::resume_local_slice,
-    )
-    .await?
-    {
-        tokio::task::yield_now().await;
-    }
     let old_was_empty = plan.old_was_empty;
     let unbound_local = crate::state::database_work(db.clone(), move |conn| {
         commit_account_settings(
@@ -172,12 +198,15 @@ async fn sync_save_impl(
     .await?;
     // 首连判定：保存前无凭据，且清理后仍有未绑定的本地直连源
     let first_connect = old_was_empty && unbound_local > 0;
-    Ok(serde_json::json!({
-        "message": msg,
-        "firstConnect": first_connect,
-        "unboundLocalFeeds": if first_connect { unbound_local } else { 0 },
+    Ok(SyncSaveResult {
+        message: msg,
+        first_connect,
+        unbound_local_feeds: if first_connect {
+            usize::try_from(unbound_local).unwrap_or(0)
+        } else {
+            0
+        },
     })
-    .to_string())
 }
 
 /// doc(hidden) 集成测试入口：与 `sync_save` 完全同一实现（本地 mock 服务替代
@@ -191,7 +220,7 @@ pub async fn sync_save_for_test(
     username: &str,
     password: &str,
     activate_pending_version: Option<u64>,
-) -> AppResult<String> {
+) -> AppResult<SyncSaveResult> {
     sync_save_impl(
         db,
         http,
@@ -270,6 +299,7 @@ fn resolve_save_plan(
     expected_generation: i64,
 ) -> AppResult<SavePlan> {
     let old = old?;
+    crate::sync::validate_sync_endpoint_url(endpoint)?;
     let typed_pw = password.trim();
     let (endpoint, username, password) = match (&old, typed_pw.is_empty()) {
         (Some((_old_p, _old_ep, old_user, old_pw)), true) => {
@@ -346,28 +376,16 @@ fn resolve_save_plan(
 ///
 /// `encrypt` 注入仅本模块单测使用（生产恒为 `credentials::encrypt_secret`）；
 /// 不是 IPC 命令参数，webview 无法触达。
-// Note: 提交前复核代际/身份-密码分离/激活建议 CAS — 见 .agents/notes/implemented/architecture/2026-10-08-账号会话与配置应用边界.md
+// Note: 提交前复核代际/身份-密码分离/激活建议 CAS
 fn commit_account_settings(
     conn: &mut rusqlite::Connection,
     plan: &SavePlan,
     resolved_base: &str,
     encrypt: fn(&str) -> AppResult<String>,
 ) -> AppResult<i64> {
-    let tx = crate::db::write_transaction(conn)?;
+    let tx = write_transaction(conn)?;
     // 并发保存防覆盖：提交前复核开始验证时捕获的代际。
-    if crate::local_sync::runtime::configured(&tx)? {
-        return Err(AppError::new(
-            "localSyncMode",
-            "请先断开 WebDAV 持续同步，再连接 RSS 服务",
-        ));
-    }
-    if !crate::local_sync::logical::settled(&tx)? {
-        return Err(AppError::new(
-            "localSyncPending",
-            "本地已接受状态仍在恢复，完成后可连接 RSS 服务",
-        ));
-    }
-    let current_generation = db::sync_generation(&tx)?;
+    let current_generation = sync_state::sync_generation(&tx)?;
     if current_generation != plan.expected_generation {
         return Err(AppError::new(
             "staleAccountSave",
@@ -375,61 +393,63 @@ fn commit_account_settings(
         ));
     }
     if plan.identity_changed {
-        let (feeds, _) = db::purge_remote_data_in(&tx)?;
+        let old_key = disconnected_account_key(&tx)?;
+        let (feeds, _) = feeds::purge_remote_data_in(&tx)?;
         log::info!("sync: 账号切换，清理旧账号数据：{feeds} 个订阅");
         // 订阅 outbox 生命周期终点：身份切换即清旧账号队项（同一事务、
         // bump 代际之前）。旧「换号暂停、回原账号恢复」语义就此放弃——
         // 已消失账号的 pending 行不再永久滞留。
-        // Note: 同身份保留、身份切换清账 — 见 .agents/notes/implemented/architecture/2026-11-13-同步写回与状态一致性.md
         let new_key = crate::sync::account_key(&plan.protocol, &plan.endpoint, &plan.username);
-        let removed = db::abandon_stale_outbox(&tx, &new_key)?;
+        let removed = outbox::abandon_stale(&tx, &new_key)?;
         if removed > 0 {
             log::info!("sync: 账号切换，清理旧账号订阅写回队项 {removed} 行");
         }
         // 旧账号的删除墓碑不压制新账号订阅导入（F05；断开不调用，保防复活）。
-        db::clear_feed_tombstones(&tx)?;
+        if let Some(ref ok) = old_key {
+            tombstones::clear_for_kind(&tx, ok, "feed")?;
+        }
+        tombstones::clear_for_kind(&tx, "", "feed")?;
         crate::endpoint_resolve::clear_cached_base(&tx)?;
         // 新账号的远端 id/游标命名空间不同：两端游标与 Fever 历史全部归零/Unknown。
-        db::set_setting_with(&tx, "sync_last_sync", "0", encrypt)?;
-        db::set_setting_with(&tx, "sync_last_entry_id", "0", encrypt)?;
-        db::reset_fever_history_state(&tx)?;
-        db::clear_zero_binding_discovery_attempts(&tx)?;
-        db::clear_binding_incomplete_attempts(&tx)?;
+        sync_state::set_last_sync_ts(&tx, 0)?;
+        sync_state::set_last_sync_entry_id(&tx, 0)?;
+        sync_state::reset_fever_history_state(&tx)?;
+        sync_state::clear_zero_binding_discovery_attempts(&tx)?;
+        sync_state::clear_binding_incomplete_attempts(&tx)?;
     } else if plan.old_was_empty {
         // 无凭据的保存 = 首连或「断开后重连」。断开时刻刻意保留的墓碑属于
         // 断开前的身份：本次连接身份不同则一并清理（对齐 identity_changed
         // 路径，旧账号删除意图不得压制新账号同 URL 订阅——F05）；重连同一
         // 身份则保留（TASK-055 防复活）。身份判定复用 account_key 单点指纹。
-        // Note: 断开→新身份清理墓碑 — 见 .agents/notes/implemented/architecture/2026-11-13-同步写回与状态一致性.md
-        if let Some(last_key) = db::get_setting(&tx, LAST_DISCONNECTED_ACCOUNT_KEY)? {
+        if let Some(last_key) = settings::get(&tx, LAST_DISCONNECTED_ACCOUNT_KEY)? {
             let new_key = crate::sync::account_key(&plan.protocol, &plan.endpoint, &plan.username);
             if last_key != new_key {
                 log::info!("sync: 断开前账号与新身份不同，清理遗留订阅删除墓碑");
-                db::clear_feed_tombstones(&tx)?;
+                tombstones::clear_for_kind(&tx, &last_key, "feed")?;
                 // 订阅 outbox 生命周期终点：换身份重连同样清旧账号队项
                 // （同一事务、bump 代际之前）；同身份重连走不到这里，行保留。
-                let removed = db::abandon_stale_outbox(&tx, &new_key)?;
+                let removed = outbox::abandon_stale(&tx, &new_key)?;
                 if removed > 0 {
                     log::info!("sync: 断开前账号与新身份不同，清理旧账号订阅写回队项 {removed} 行");
                 }
             }
         }
         // 游标/历史未知状态归零，从全量开始。
-        db::set_setting_with(&tx, "sync_last_sync", "0", encrypt)?;
-        db::set_setting_with(&tx, "sync_last_entry_id", "0", encrypt)?;
-        db::reset_fever_history_state(&tx)?;
-        db::clear_zero_binding_discovery_attempts(&tx)?;
-        db::clear_binding_incomplete_attempts(&tx)?;
+        sync_state::set_last_sync_ts(&tx, 0)?;
+        sync_state::set_last_sync_entry_id(&tx, 0)?;
+        sync_state::reset_fever_history_state(&tx)?;
+        sync_state::clear_zero_binding_discovery_attempts(&tx)?;
+        sync_state::clear_binding_incomplete_attempts(&tx)?;
     } else if plan.password_changed {
         // 同账号仅密码变化：数据/游标/Fever 历史进度**保留**（不清内容、不重置
         // 历史）；代际推进在下方统一做——旧请求仍失效（OPT-006 明确边界）。
         log::info!("sync: 同账号凭据更新，保留本地数据与历史进度（代际推进使旧请求失效）");
     }
-    let unbound_local = db::count_unbound_local_feeds(&tx)?;
-    db::set_setting_with(&tx, "sync_protocol", &plan.protocol, encrypt)?;
-    db::set_setting_with(&tx, "greader_endpoint", &plan.endpoint, encrypt)?;
-    db::set_setting_with(&tx, "greader_username", &plan.username, encrypt)?;
-    db::set_setting_with(&tx, "greader_password", &plan.password, encrypt)?;
+    let unbound_local = feeds::count_unbound_local(&tx)? as i64;
+    settings::set_with_encryptor(&tx, "sync_protocol", &plan.protocol, encrypt)?;
+    settings::set_with_encryptor(&tx, "greader_endpoint", &plan.endpoint, encrypt)?;
+    settings::set_with_encryptor(&tx, "greader_username", &plan.username, encrypt)?;
+    settings::set_with_encryptor(&tx, "greader_password", &plan.password, encrypt)?;
     // 端点解析结果落库（TASK-059）：设置页刚刚已验证过，同步侧直接复用，
     // 不必每轮再探测一遍。`greader_endpoint` 存的仍是用户原始输入。
     if let Err(e) =
@@ -457,7 +477,7 @@ fn commit_account_settings(
     }
     // 普通保存（activate_pending=None）绝不触碰建议——无关保存不得清理它。
     // 推进代际：所有既有会话（含仅密码更新场景的在途请求）自此失效。
-    db::bump_sync_generation(&tx)?;
+    sync_state::bump_sync_generation(&tx)?;
     tx.commit()?;
     Ok(unbound_local)
 }
@@ -470,12 +490,12 @@ const LAST_DISCONNECTED_ACCOUNT_KEY: &str = "sync_last_disconnected_account_key"
 /// `greader_password`（不做 DPAPI 解密）——只按协议 + 端点 + 用户名拼
 /// [`crate::sync::account_key`]。未配置 → None。
 fn disconnected_account_key(conn: &rusqlite::Connection) -> AppResult<Option<String>> {
-    let endpoint = db::get_setting(conn, "greader_endpoint")?.unwrap_or_default();
-    let username = db::get_setting(conn, "greader_username")?.unwrap_or_default();
+    let endpoint = settings::get(conn, "greader_endpoint")?.unwrap_or_default();
+    let username = settings::get(conn, "greader_username")?.unwrap_or_default();
     if endpoint.trim().is_empty() || username.trim().is_empty() {
         return Ok(None);
     }
-    let protocol = db::get_setting(conn, "sync_protocol")?
+    let protocol = settings::get(conn, "sync_protocol")?
         .filter(|p| p == "fever" || p == "greader")
         .unwrap_or_else(|| "greader".to_string());
     Ok(Some(crate::sync::account_key(
@@ -491,9 +511,9 @@ fn commit_disconnect(
     expected_generation: i64,
     encrypt: fn(&str) -> AppResult<String>,
 ) -> AppResult<(usize, usize)> {
-    let tx = crate::db::write_transaction(conn)?;
+    let tx = write_transaction(conn)?;
     // 与保存同规则：提交前复核代际，避免与并发保存交错出半套状态。
-    let current_generation = db::sync_generation(&tx)?;
+    let current_generation = sync_state::sync_generation(&tx)?;
     if current_generation != expected_generation {
         return Err(AppError::new(
             "staleAccountSave",
@@ -503,22 +523,22 @@ fn commit_disconnect(
     // 断开时刻记录账号身份指纹（凭据仍在场）：墓碑仍刻意保留（TASK-055），
     // 该见证只供下次「无凭据保存」判定是否换了身份。
     if let Some(key) = disconnected_account_key(&tx)? {
-        db::set_setting(&tx, LAST_DISCONNECTED_ACCOUNT_KEY, &key)?;
+        settings::set(&tx, LAST_DISCONNECTED_ACCOUNT_KEY, &key)?;
     }
-    let r = db::purge_remote_data_in(&tx)?;
-    db::set_setting_with(&tx, "greader_endpoint", "", encrypt)?;
-    db::set_setting_with(&tx, "greader_password", "", encrypt)?;
-    db::set_setting_with(&tx, "greader_username", "", encrypt)?;
-    db::set_setting_with(&tx, "sync_last_sync", "0", encrypt)?;
+    let r = feeds::purge_remote_data_in(&tx)?;
+    settings::set_with_encryptor(&tx, "greader_endpoint", "", encrypt)?;
+    settings::set_with_encryptor(&tx, "greader_password", "", encrypt)?;
+    settings::set_with_encryptor(&tx, "greader_username", "", encrypt)?;
     // OPT-006：Fever 历史进度同步回 Unknown（不能只重置 GR 时间戳而让下一个
     // 账号继承旧 Complete/页游标）；端点缓存一并清除。墓碑保留：重连同一
     // 账号时仍要防「已删订阅复活」（TASK-055）。
-    db::set_setting_with(&tx, "sync_last_entry_id", "0", encrypt)?;
-    db::reset_fever_history_state(&tx)?;
-    db::clear_zero_binding_discovery_attempts(&tx)?;
-    db::clear_binding_incomplete_attempts(&tx)?;
+    sync_state::set_last_sync_ts(&tx, 0)?;
+    sync_state::set_last_sync_entry_id(&tx, 0)?;
+    sync_state::reset_fever_history_state(&tx)?;
+    sync_state::clear_zero_binding_discovery_attempts(&tx)?;
+    sync_state::clear_binding_incomplete_attempts(&tx)?;
     crate::endpoint_resolve::clear_cached_base(&tx)?;
-    db::bump_sync_generation(&tx)?;
+    sync_state::bump_sync_generation(&tx)?;
     tx.commit()?;
     Ok(r)
 }
@@ -545,7 +565,7 @@ pub fn save_account_for_test(
     }
     .to_string();
     let old = crate::sync::read_credentials(conn)?;
-    let generation = db::sync_generation(conn)?;
+    let generation = sync_state::sync_generation(conn)?;
     let plan = resolve_save_plan(Ok(old), &protocol, endpoint, username, password, generation)?;
     commit_account_settings(
         conn,
@@ -553,32 +573,17 @@ pub fn save_account_for_test(
         resolved_base,
         crate::credentials::encrypt_secret,
     )?;
-    db::sync_generation(conn)
+    Ok(sync_state::sync_generation(conn)?)
 }
 
 /// doc(hidden) 集成测试入口：断开走生产同一事务内核。返回 (清理订阅数, 清文章数)。
 #[doc(hidden)]
 pub fn disconnect_for_test(conn: &mut rusqlite::Connection) -> AppResult<(usize, usize)> {
-    let generation = db::sync_generation(conn)?;
+    let generation = sync_state::sync_generation(conn)?;
     commit_disconnect(conn, generation, crate::credentials::encrypt_secret)
 }
 
-/// 分步同步：which="feeds"（订阅层，秒级）| "states"（状态+条目层，慢）。
-/// states 全量对账只在 full=true（手动/首连）时做。
-#[tauri::command]
-pub async fn sync_phase(
-    state: State<'_, AppState>,
-    which: String,
-    full: Option<bool>,
-) -> AppResult<crate::sync::SyncReport> {
-    match which.as_str() {
-        "feeds" => crate::sync::feeds_phase(&state.db, &state.http).await,
-        "states" => crate::sync::states_phase(&state.db, &state.http, full.unwrap_or(false)).await,
-        _ => Err(AppError::new("validate", "which 必须是 feeds 或 states")),
-    }
-}
-
-// Note: 部分失败必须由结构体携带，不能压成 Ok 字符串；Fever 在入队前分流 — 见 .agents/notes/implemented/feature/2026-11-04-同步灯与账户状态.md
+// Note: 部分失败必须由结构体携带，不能压成 Ok 字符串；Fever 在入队前分流
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncLocalFeedsResult {
@@ -669,14 +674,14 @@ pub async fn sync_local_feeds(
     // 经用户确认，不能绕过 SyncTab 的 firstConnect 流程）。
     let (queued, generation, protocol, scope) =
         crate::state::database_work(state.db.clone(), move |conn| {
-            let _writer = db::writer_guard(conn)?;
+            let _writer = writer_guard(conn)?;
             // OPT-014 R1：凭据读取失败 → Err（不得当未连接静默返回）。
             // OPT-009 阶段 B：账号身份 + 代际一次快照；入队携带账号指纹，推送端按
             // key/代际屏障执行（换号不会把本地订阅推给新账号）。
             let Some(ctx) = crate::sync::current_account(conn)? else {
                 return Err(AppError::new("notConnected", "未连接同步服务"));
             };
-            let protocol = db::get_setting(conn, "sync_protocol")?
+            let protocol = settings::get(conn, "sync_protocol")?
                 .filter(|p| p == "fever" || p == "greader")
                 .unwrap_or_else(|| "greader".into());
             if !super::subscription_write_back_supported(&protocol) {
@@ -688,90 +693,73 @@ pub async fn sync_local_feeds(
                 .map(str::trim)
                 .filter(|url| !url.is_empty());
             let target_url_norm = match feed_id {
-                Some(target) => match db::feed_url_by_id(conn, target)? {
-                    Some(url) => Some(db::normalize_url(&url)),
-                    None => requested_url.map(db::normalize_url),
+                Some(target) => match feeds::get(conn, target)?.map(|f| f.feed_url) {
+                    Some(url) => Some(normalize_url(&url)),
+                    None => requested_url.map(normalize_url),
                 },
-                None => requested_url.map(db::normalize_url),
+                None => requested_url.map(normalize_url),
             };
             let target_url_norms: Option<std::collections::HashSet<String>> =
                 targeted.then(|| target_url_norm.into_iter().collect());
             let matches_target = |url: &str| {
                 target_url_norms
                     .as_ref()
-                    .map_or(true, |targets| targets.contains(&db::normalize_url(url)))
+                    .map_or(true, |targets| targets.contains(&normalize_url(url)))
             };
-            let rows = db::list_unbound_local_feeds(conn)?;
-            let rows: Vec<_> = rows
+            let rows: Vec<_> = feeds::list_unbound_local(conn)?
                 .into_iter()
-                .filter(|(id, url, _)| match feed_id {
-                    Some(target) => *id == target,
-                    None => matches_target(url),
+                .filter(|feed| match feed_id {
+                    Some(target) => feed.id == target,
+                    None => matches_target(&feed.feed_url),
                 })
                 .collect();
-            // P3[7]（REQ-104）：读队列失败**不能降级成空队列**再继续入队——那样
-            // pending_urls 变空，下面会把每个未绑定源都重新 enqueue，产生重复 add_feed
-            // 队项（重复推送订阅）。此前是 warn + Vec::new() 后照常入队。
-            // 读失败说明无法判断「谁已在队列」，此时正确做法是中止本次操作：宁可让用户
-            // 重试，也不要写入重复队项（重复是**不可逆**的，重试是幂等的）。
-            let queued_items = db::take_sync_queue(conn).map_err(|e| {
-                log::warn!("sync: 读队列失败，中止本次推送以免重复入队: {e}");
-                e
-            })?;
-            let legacy_add_queue_ids: std::collections::HashSet<i64> = queued_items
-                .iter()
-                .filter(|i| i.action == "add_feed")
-                .filter(|i| i.feed_url.as_deref().is_some_and(matches_target))
-                .map(|i| i.id)
-                .collect();
-            let mut pending_urls: std::collections::HashSet<String> = queued_items
-                .iter()
-                .filter(|i| i.action == "add_feed")
-                .filter_map(|i| i.feed_url.clone())
-                .filter(|url| matches_target(url))
-                .collect();
+            let legacy_add_queue_ids: std::collections::HashSet<i64> =
+                std::collections::HashSet::new();
+            let mut pending_urls: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
             // OPT-009：订阅 outbox 中**同账号且同为 subscribe** 的 pending URL 同样
             // 算「已在队列」（连点不堆积）。其它 edit/move/unsubscribe 意图不参与
             // 定向新增的跳过判断，也不得被本次定向推送执行。
-            for item in db::pending_outbox(conn)? {
+            for item in outbox::pending_all(conn)? {
                 if item.account_key == ctx.key
-                    && item.action == db::ACTION_SUBSCRIBE
+                    && item.action == outbox::ACTION_SUBSCRIBE
                     && matches_target(&item.feed_url)
                 {
                     pending_urls.insert(item.feed_url);
                 }
             }
             let mut n = 0usize;
-            for (_id, url, folder) in rows {
-                if pending_urls.contains(&url) {
+            for feed in rows {
+                if pending_urls.contains(&feed.feed_url) {
                     continue; // 已在队列（上次失败待重试）
                 }
-                let folder_label = match folder {
-                    Some(fid) => db::folder_name(conn, fid)?,
+                let folder_label = match feed.folder_id {
+                    Some(fid) => folders::get(conn, fid)?.map(|f| f.name),
                     None => None,
                 };
-                db::enqueue_subscribe(
+                outbox::enqueue_subscribe(
                     conn,
                     ctx.generation,
                     &ctx.key,
-                    &url,
+                    &feed.feed_url,
                     // 首连推送的未绑定本地源：标题沿用本地既有值（含源抓取发现的
                     // 标题），不在此处新造目标——B2-5 的标题目标由导入/新增路径给出。
                     None,
                     folder_label.as_deref(),
                 )?;
-                pending_urls.insert(url);
+                pending_urls.insert(feed.feed_url);
                 n += 1;
             }
-            let subscription_outbox_ids: std::collections::HashSet<i64> = db::pending_outbox(conn)?
-                .into_iter()
-                .filter(|item| {
-                    item.account_key == ctx.key
-                        && item.action == db::ACTION_SUBSCRIBE
-                        && matches_target(&item.feed_url)
-                })
-                .map(|item| item.id)
-                .collect();
+            let subscription_outbox_ids: std::collections::HashSet<i64> =
+                outbox::pending_all(conn)?
+                    .into_iter()
+                    .filter(|item| {
+                        item.account_key == ctx.key
+                            && item.action == outbox::ACTION_SUBSCRIBE
+                            && matches_target(&item.feed_url)
+                    })
+                    .map(|item| item.id)
+                    .collect();
             let scope = targeted.then(|| crate::sync::FeedsPushScope {
                 legacy_add_queue_ids,
                 subscription_outbox_ids,
@@ -790,25 +778,13 @@ pub async fn sync_local_feeds(
     }
     if queued == 0 {
         // 没有新入队，但可能仍有待推队列项（上次失败的）——检查后再决定。
-        // P3[7]：读队列失败时**不能**当作「没有待推项」直接返回「无需同步」——
-        // 那会在队列非空时误导用户以为已同步完。改为按「可能有待推」处理
-        // （继续走 feeds_phase；它是幂等的，多跑一次无害，漏跑才有害）。
         let has_pending = {
             if let Some(scope) = &scope {
                 !scope.legacy_add_queue_ids.is_empty() || !scope.subscription_outbox_ids.is_empty()
             } else {
                 crate::state::database_work(state.db.clone(), |conn| {
-                    let legacy = match db::take_sync_queue(conn) {
-                        Ok(q) => q.iter().any(|i| i.action == "add_feed"),
-                        Err(e) => {
-                            log::warn!(
-                                "sync: 读队列失败，按「可能有待推项」继续（避免误报无需同步）: {e}"
-                            );
-                            true
-                        }
-                    };
                     let outbox = match crate::sync::current_account(conn) {
-                        Ok(Some(ctx)) => match db::pending_outbox(conn) {
+                        Ok(Some(ctx)) => match outbox::pending_all(conn) {
                             Ok(items) => items.iter().any(|i| i.account_key == ctx.key),
                             Err(e) => {
                                 log::warn!("sync: 读订阅写回队列失败，按「可能有待推项」继续: {e}");
@@ -818,7 +794,7 @@ pub async fn sync_local_feeds(
                         // 身份读取失败/未配置：按保守「可能有待推」，由 feeds_phase 报错
                         _ => true,
                     };
-                    Ok(legacy || outbox)
+                    Ok(outbox)
                 })
                 .await?
             }
@@ -851,7 +827,7 @@ pub async fn sync_local_feeds(
 #[tauri::command]
 pub async fn sync_disconnect(state: State<'_, AppState>) -> AppResult<String> {
     let (feeds, articles) = crate::state::database_work(state.db.clone(), |conn| {
-        let generation = db::sync_generation(conn)?;
+        let generation = sync_state::sync_generation(conn)?;
         commit_disconnect(conn, generation, crate::credentials::encrypt_secret)
     })
     .await?;
@@ -870,9 +846,10 @@ pub async fn sync_disconnect(state: State<'_, AppState>) -> AppResult<String> {
 #[tauri::command]
 pub async fn sync_pending_connection(
     state: State<'_, AppState>,
-) -> AppResult<Option<crate::connection_suggestion::PendingSuggestion>> {
+) -> AppResult<Option<PendingConnectionDto>> {
     crate::state::database_work(state.db.clone(), move |conn| {
-        crate::connection_suggestion::read_pending_suggestion(conn)
+        Ok(crate::connection_suggestion::read_pending_suggestion(conn)?
+            .map(PendingConnectionDto::from))
     })
     .await
 }
@@ -914,7 +891,21 @@ pub async fn cache_cleanup(
     }
     let cleanup_scope = scope.clone();
     let (deleted, ai_cleared) = crate::state::database_work(state.db.clone(), move |conn| {
-        db::cleanup_cache(conn, days, &cleanup_scope)
+        if cleanup_scope == "articles" {
+            let deleted = articles::cache_cleanup(
+                conn,
+                articles::CacheCleanupMode::OlderThanDays(days as u32),
+                now_ms(),
+            )?;
+            Ok((deleted, 0))
+        } else {
+            let ai_cleared = articles::cache_cleanup(
+                conn,
+                articles::CacheCleanupMode::AiOlderThanDays(days as u32),
+                now_ms(),
+            )?;
+            Ok((0, ai_cleared))
+        }
     })
     .await?;
     Ok(cache_cleanup_receipt(days, &scope, deleted, ai_cleared))
@@ -922,6 +913,7 @@ pub async fn cache_cleanup(
 
 /// 同步配置状态（设置页显示用）。account = 连接时记录的服务端用户名。
 #[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SyncStatusInfo {
     pub connected: bool,
     pub endpoint: Option<String>,
@@ -934,11 +926,11 @@ pub struct SyncStatusInfo {
 #[tauri::command]
 pub async fn sync_status(state: State<'_, AppState>) -> AppResult<SyncStatusInfo> {
     crate::state::database_work(state.db.clone(), move |conn| {
-        let endpoint = db::get_setting(conn, "greader_endpoint")
+        let endpoint = settings::get(conn, "greader_endpoint")
             .ok()
             .flatten()
             .filter(|e| !e.trim().is_empty());
-        let account = db::get_setting(conn, "greader_username")
+        let account = settings::get(conn, "greader_username")
             .ok()
             .flatten()
             .filter(|a| !a.trim().is_empty());
@@ -946,8 +938,8 @@ pub async fn sync_status(state: State<'_, AppState>) -> AppResult<SyncStatusInfo
             connected: endpoint.is_some(),
             endpoint,
             account,
-            last_sync: db::last_sync_ts(conn).unwrap_or(0),
-            protocol: db::get_setting(conn, "sync_protocol")
+            last_sync: sync_state::last_sync_ts(conn).ok().flatten().unwrap_or(0),
+            protocol: settings::get(conn, "sync_protocol")
                 .ok()
                 .flatten()
                 .filter(|p| p == "fever" || p == "greader"),
@@ -956,20 +948,29 @@ pub async fn sync_status(state: State<'_, AppState>) -> AppResult<SyncStatusInfo
     .await
 }
 
-/// 同步队列统计（TASK-116 四态展示）：侧栏 pill 与设置页「同步状态」摘要卡的
-/// 等待/部分失败口径。waiting 只含真正可推送且未确认的 bound_pending/retry_wait；
-/// local_only/bindable_retry/expired_unconfirmed 分开计数；failed 为终态失败，
-/// retry_wait 单独暴露；last_error 取最近失败摘要。纯读命令，未连接也可调。
+fn sync_queue_stats_from_conn(
+    conn: &rusqlite::Connection,
+) -> AppResult<crate::contract::SyncQueuePayload> {
+    let generation = sync_state::sync_generation(conn)?;
+    Ok(sync_state::stats(conn, generation as u64)?)
+}
+
+/// 同步队列统计（2.0 五态模型，直接返回 `contract::SyncQueuePayload`）。
 #[tauri::command]
-pub async fn sync_queue_stats(state: State<'_, AppState>) -> AppResult<db::SyncQueueStats> {
-    crate::state::database_work(state.db.clone(), move |conn| db::sync_queue_stats(conn)).await
+pub async fn sync_queue_stats(
+    state: State<'_, AppState>,
+) -> AppResult<crate::contract::SyncQueuePayload> {
+    crate::state::database_work(state.db.clone(), move |conn| {
+        sync_queue_stats_from_conn(conn)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn sync_retry_expired(
     state: State<'_, AppState>,
     expected_account_generation: i64,
-) -> AppResult<db::ExpiredRetryResult> {
+) -> AppResult<ExpiredRetryResult> {
     let result = crate::state::database_work(state.db.clone(), move |conn| {
         retry_expired_from_conn(conn, expected_account_generation)
     })
@@ -981,7 +982,7 @@ pub async fn sync_retry_expired(
 fn retry_expired_from_conn(
     conn: &mut rusqlite::Connection,
     expected_account_generation: i64,
-) -> AppResult<db::ExpiredRetryResult> {
+) -> AppResult<ExpiredRetryResult> {
     let account = crate::sync::current_account(conn)?
         .ok_or_else(|| AppError::new("notConnected", "请先连接同步账户，再重试过期项"))?;
     if account.generation != expected_account_generation {
@@ -990,7 +991,11 @@ fn retry_expired_from_conn(
             "同步账号已变更，本次未重试过期项；请刷新后重试",
         ));
     }
-    db::retry_expired_intents(conn, expected_account_generation)
+    Ok(sync_state::retry_expired_detailed(
+        conn,
+        now_ms(),
+        expected_account_generation,
+    )?)
 }
 
 /* ============================================================
@@ -1027,6 +1032,7 @@ pub struct SubscriptionCapabilityLimit {
 
 /// 订阅写回能力矩阵（`subscription_capabilities` 返回）。
 #[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SubscriptionCapabilities {
     pub connected: bool,
     /// "greader" | "fever"；未连接为 null
@@ -1066,8 +1072,8 @@ fn limit(code: &str, detail: &str) -> SubscriptionCapabilityLimit {
 /// 故为 Unsupported——本地照常生效、如实不宣称远端。
 /// 协议串沿用 `sync_save` 的归一纪律（未知值按 greader 兜底，实际落库只会是
 /// greader/fever 二者之一）。
-// Note: 能力矩阵的枚举契约与限制清单 — 见 .agents/notes/implemented/architecture/2026-10-15-订阅写回能力矩阵与持久回执.md
-// Note: 概述保持主界面单句、限制用用户后果而非内部术语 — 见 .agents/notes/implemented/simplification/2026-11-04-用户文案精简与能力矩阵折叠.md
+// Note: 能力矩阵的枚举契约与限制清单
+// Note: 概述保持主界面单句、限制用用户后果而非内部术语
 fn subscription_capabilities_for(protocol: Option<&str>) -> SubscriptionCapabilities {
     use SubscriptionWriteSupport as W;
     match protocol {
@@ -1133,12 +1139,23 @@ fn subscription_capabilities_from_conn(
 
 fn subscription_outbox_stats_from_conn(
     conn: &rusqlite::Connection,
-) -> AppResult<db::SubscriptionOutboxStats> {
+) -> AppResult<crate::contract::SyncOutboxPayload> {
     match crate::sync::current_account(conn)? {
-        Some(ctx) => db::subscription_outbox_stats(conn, &ctx.key),
-        // 未连接：没有当前账号 → 全零（当前账号限定语义下「无待办」为真；
-        // 异账号的暂停行不属于任何「当前账号」，不虚构展示）
-        None => Ok(db::SubscriptionOutboxStats::default()),
+        Some(ctx) => {
+            let stats = outbox::stats(conn, &ctx.key)?;
+            Ok(crate::contract::SyncOutboxPayload {
+                pending: stats.pending as u64,
+                failed: stats.failed as u64,
+                local_only: stats.local_only as u64,
+                last_error: stats.last_error,
+            })
+        }
+        None => Ok(crate::contract::SyncOutboxPayload {
+            pending: 0,
+            failed: 0,
+            local_only: 0,
+            last_error: None,
+        }),
     }
 }
 
@@ -1154,14 +1171,11 @@ pub async fn subscription_capabilities(
     .await
 }
 
-/// 订阅写回持久回执（只读）：**当前账号限定**的 pending（含失败子集
-/// attempts>0）/local_only/最近错误摘要。异账号（换号暂停）的行不混入；
-/// 读取失败（含凭据损坏、表级故障）→ Err，不得静默返回 0 冒充「无待办」。
-/// 只承载计数与错误摘要——不回传 token/密码/密文/URL。
+/// 订阅写回持久回执（只读，直接返回 `contract::SyncOutboxPayload`）。
 #[tauri::command]
 pub async fn subscription_outbox_stats(
     state: State<'_, AppState>,
-) -> AppResult<db::SubscriptionOutboxStats> {
+) -> AppResult<crate::contract::SyncOutboxPayload> {
     crate::state::database_work(state.db.clone(), move |conn| {
         subscription_outbox_stats_from_conn(conn)
     })
@@ -1181,7 +1195,7 @@ pub fn subscription_capabilities_for_test(
 #[doc(hidden)]
 pub fn subscription_outbox_stats_for_test(
     conn: &rusqlite::Connection,
-) -> AppResult<db::SubscriptionOutboxStats> {
+) -> AppResult<crate::contract::SyncOutboxPayload> {
     subscription_outbox_stats_from_conn(conn)
 }
 
@@ -1192,16 +1206,32 @@ R1 返工：账号提交事务与读取错误区分（OPT-014 F22 收口）
 #[cfg(test)]
 mod account_commit_tests {
     use super::*;
-    use crate::db;
+    use crate::contract::{ContentLayout, DisplayOrigin, EntityOrigin, PublishedAtSource};
 
     fn conn() -> rusqlite::Connection {
-        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-        db::MIGRATIONS.to_latest(&mut conn).unwrap();
-        conn
+        crate::storage::open_in_memory().unwrap()
     }
 
     fn count(conn: &rusqlite::Connection, sql: &str) -> i64 {
         conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    fn feed_tombstones_for(conn: &rusqlite::Connection, account_key: &str) -> Vec<String> {
+        tombstones::list(conn, account_key)
+            .unwrap()
+            .into_iter()
+            .filter(|t| t.entity_kind == "feed")
+            .map(|t| t.entity_key)
+            .collect()
+    }
+
+    fn folder_tombstones_for(conn: &rusqlite::Connection, account_key: &str) -> Vec<String> {
+        tombstones::list(conn, account_key)
+            .unwrap()
+            .into_iter()
+            .filter(|t| t.entity_kind == "folder")
+            .map(|t| t.entity_key)
+            .collect()
     }
 
     /// 测试用提交计划（字段与纯函数产物同构）。
@@ -1238,17 +1268,17 @@ mod account_commit_tests {
         pw: &str,
     ) -> SavePlan {
         SavePlan {
-            expected_generation: db::sync_generation(conn).unwrap(),
+            expected_generation: sync_state::sync_generation(conn).unwrap(),
             ..plan(identity_changed, protocol, endpoint, user, pw)
         }
     }
 
     /// 旧账号配置（完整四键）
     fn seed_old_account(conn: &rusqlite::Connection) {
-        db::set_setting(conn, "sync_protocol", "greader").unwrap();
-        db::set_setting(conn, "greader_endpoint", "http://old.example").unwrap();
-        db::set_setting(conn, "greader_username", "old-user").unwrap();
-        db::set_setting(conn, "greader_password", "old-pw").unwrap();
+        settings::set(conn, "sync_protocol", "greader").unwrap();
+        settings::set(conn, "greader_endpoint", "http://old.example").unwrap();
+        settings::set(conn, "greader_username", "old-user").unwrap();
+        settings::set(conn, "greader_password", "old-pw").unwrap();
     }
 
     #[test]
@@ -1261,13 +1291,13 @@ mod account_commit_tests {
             "notConnected"
         );
         seed_old_account(&connection);
-        let old_generation = db::sync_queue_stats(&connection)
+        let old_generation = sync_queue_stats_from_conn(&connection)
             .unwrap()
             .account_generation;
-        db::set_setting(&connection, "greader_username", "new-user").unwrap();
-        db::bump_sync_generation(&connection).unwrap();
+        settings::set(&connection, "greader_username", "new-user").unwrap();
+        sync_state::bump_sync_generation(&connection).unwrap();
         assert_eq!(
-            retry_expired_from_conn(&mut connection, old_generation)
+            retry_expired_from_conn(&mut connection, old_generation as i64)
                 .unwrap_err()
                 .code,
             "staleAccount"
@@ -1284,42 +1314,61 @@ mod account_commit_tests {
 
     /// 旧账号的远端数据：订阅 + 文章 + 绑定 + 队列 + 墓碑
     fn seed_remote(conn: &rusqlite::Connection) {
-        let folder = db::create_folder(conn, "远端分类", "article").unwrap();
-        let feed = db::insert_feed_origin(
+        let folder = folders::create(conn, "远端分类", ContentLayout::Article).unwrap();
+        conn.execute("UPDATE folders SET origin='remote' WHERE id=?1", [folder])
+            .unwrap();
+        let feed = feeds::create(
             conn,
-            "http://old.example/feed.xml",
-            None,
-            "Remote",
-            None,
-            folder,
-            "inherit",
-            true,
-            false,
-            "remote",
+            feeds::NewFeed {
+                folder_id: Some(folder),
+                feed_url: "http://old.example/feed.xml",
+                site_url: None,
+                title: "Remote",
+                favicon_url: None,
+                origin: EntityOrigin::Remote,
+            },
         )
         .unwrap();
-        let a = db::NewArticle {
-            guid: "r1".into(),
-            url: Some("http://old.example/a1".into()),
-            title: "A".into(),
-            author: None,
-            summary: None,
-            content_html: None,
-            body_text: "a".into(),
-            image_url: None,
-            enclosure_url: None,
-            enclosure_mime: None,
-            duration_sec: None,
-            published_at: Some(chrono::Utc::now().to_rfc3339()),
-            source: "miniflux".into(),
-        };
-        let (aid, _) = db::upsert_article_with_feed(conn, feed, &a, false).unwrap();
-        db::set_article_remote_id(conn, aid, 100).unwrap();
-        db::set_feed_remote_id(conn, feed, 10).unwrap();
-        db::enqueue_sync(conn, Some(aid), None, "read", None).unwrap();
-        conn.execute(
-            "INSERT INTO deduped_urls (url, kept_aid) VALUES ('http://old.example/dup', ?1)",
-            [aid],
+        let lv = feeds::get(conn, feed).unwrap().unwrap().lifecycle_version;
+        feeds::bind_remote(conn, feed, Some(10), lv).unwrap();
+        let now = now_ms();
+        let aid = articles::insert(
+            conn,
+            &articles::NewArticle {
+                feed_id: feed,
+                source_guid: Some("r1"),
+                remote_id: Some(100),
+                remote_origin_feed_id: Some(10),
+                first_source: "remote",
+                url: Some("http://old.example/a1"),
+                title: "A",
+                author: None,
+                summary: None,
+                image_url: None,
+                image_source: "rss",
+                enclosure_url: None,
+                enclosure_mime: None,
+                duration_sec: None,
+                published_at_ms: now,
+                published_at_source: PublishedAtSource::Feed,
+                fetched_at_ms: now,
+                is_read: false,
+                is_starred: false,
+                content_id: None,
+                rss_content_id: None,
+                display_origin: DisplayOrigin::Remote,
+                images: &[],
+            },
+        )
+        .unwrap();
+        sync_state::enqueue(conn, aid, "read", true, 0, true).unwrap();
+        let old_key = crate::sync::account_key("greader", "http://old.example", "old-user");
+        tombstones::put(
+            conn,
+            &old_key,
+            "feed",
+            &normalize_url("http://old.example/dup"),
+            None,
         )
         .unwrap();
     }
@@ -1350,19 +1399,19 @@ mod account_commit_tests {
 
         // 旧配置四键原样（密码仍可正常读回旧值）
         assert_eq!(
-            db::get_setting(&conn, "sync_protocol").unwrap().unwrap(),
+            settings::get(&conn, "sync_protocol").unwrap().unwrap(),
             "greader"
         );
         assert_eq!(
-            db::get_setting(&conn, "greader_endpoint").unwrap().unwrap(),
+            settings::get(&conn, "greader_endpoint").unwrap().unwrap(),
             "http://old.example"
         );
         assert_eq!(
-            db::get_setting(&conn, "greader_username").unwrap().unwrap(),
+            settings::get(&conn, "greader_username").unwrap().unwrap(),
             "old-user"
         );
         assert_eq!(
-            db::get_setting(&conn, "greader_password").unwrap().unwrap(),
+            settings::get(&conn, "greader_password").unwrap().unwrap(),
             "old-pw"
         );
         // 远端订阅/绑定/队列/墓碑原样
@@ -1385,7 +1434,7 @@ mod account_commit_tests {
             "待推队列必须原样"
         );
         assert_eq!(
-            count(&conn, "SELECT COUNT(*) FROM deduped_urls"),
+            count(&conn, "SELECT COUNT(*) FROM tombstones"),
             1,
             "墓碑必须原样"
         );
@@ -1420,15 +1469,15 @@ mod account_commit_tests {
         );
         assert_eq!(count(&conn, "SELECT COUNT(*) FROM sync_queue"), 0);
         assert_eq!(
-            db::get_setting(&conn, "greader_endpoint").unwrap().unwrap(),
+            settings::get(&conn, "greader_endpoint").unwrap().unwrap(),
             "http://new.example"
         );
         assert_eq!(
-            db::get_setting(&conn, "greader_password").unwrap().unwrap(),
+            settings::get(&conn, "greader_password").unwrap().unwrap(),
             "new-pw"
         );
         assert_eq!(
-            db::sync_generation(&conn).unwrap(),
+            sync_state::sync_generation(&conn).unwrap(),
             1,
             "每次成功提交必须推进代际"
         );
@@ -1440,12 +1489,22 @@ mod account_commit_tests {
         let mut conn = conn();
         seed_old_account(&conn);
         seed_remote(&conn);
-        db::set_fever_history_pending(&conn, 76).unwrap();
-        db::set_last_sync_ts(&conn, 1234).unwrap();
-        db::set_setting(
+        let old_key = crate::sync::account_key("greader", "http://old.example", "old-user");
+        sync_state::set_fever_history_state(
             &conn,
-            "feed_tombstones",
-            r#"["http://old.example/gone.xml"]"#,
+            &sync_state::FeverHistoryState {
+                complete: false,
+                next_max_id: Some(76),
+            },
+        )
+        .unwrap();
+        sync_state::set_last_sync_ts(&conn, 1234).unwrap();
+        tombstones::put(
+            &conn,
+            &old_key,
+            "feed",
+            &normalize_url("http://old.example/gone.xml"),
+            None,
         )
         .unwrap();
 
@@ -1476,26 +1535,29 @@ mod account_commit_tests {
             "队列保留"
         );
         assert_eq!(
-            db::last_sync_ts(&conn).unwrap(),
+            sync_state::last_sync_ts(&conn).unwrap().unwrap_or(0),
             1234,
             "同账号历史进度（时间戳游标）保留"
         );
         assert_eq!(
-            db::fever_history_state(&conn).unwrap(),
-            db::FeverHistoryState::Pending(76),
+            sync_state::fever_history_state(&conn).unwrap(),
+            sync_state::FeverHistoryState {
+                complete: false,
+                next_max_id: Some(76),
+            },
             "同账号 Fever 历史进度保留"
         );
         assert_eq!(
-            db::get_setting(&conn, "greader_password").unwrap().unwrap(),
+            settings::get(&conn, "greader_password").unwrap().unwrap(),
             "new-pw"
         );
         assert_eq!(
-            db::sync_generation(&conn).unwrap(),
+            sync_state::sync_generation(&conn).unwrap(),
             1,
             "密码更新仍推进代际使旧请求失效"
         );
         assert!(
-            !db::feed_tombstones(&conn).unwrap().is_empty(),
+            !feed_tombstones_for(&conn, &old_key).is_empty(),
             "同账号换密码不清删除墓碑"
         );
     }
@@ -1507,15 +1569,25 @@ mod account_commit_tests {
         let mut conn = conn();
         seed_old_account(&conn);
         seed_remote(&conn);
-        db::set_fever_history_complete(&conn).unwrap();
-        db::set_last_sync_ts(&conn, 4321).unwrap();
-        db::set_last_sync_entry_id(&conn, 987).unwrap();
-        db::mark_zero_binding_discovery_attempt(&conn, "old-account", 1234).unwrap();
-        db::mark_binding_incomplete(&conn, "old-account").unwrap();
-        db::set_setting(
+        let old_key = crate::sync::account_key("greader", "http://old.example", "old-user");
+        sync_state::set_fever_history_state(
             &conn,
-            "feed_tombstones",
-            r#"["http://old.example/gone.xml"]"#,
+            &sync_state::FeverHistoryState {
+                complete: true,
+                next_max_id: None,
+            },
+        )
+        .unwrap();
+        sync_state::set_last_sync_ts(&conn, 4321).unwrap();
+        sync_state::set_last_sync_entry_id(&conn, 987).unwrap();
+        sync_state::mark_zero_binding_discovery_attempt(&conn, "old-account", 1234).unwrap();
+        sync_state::mark_binding_incomplete(&conn, "old-account").unwrap();
+        tombstones::put(
+            &conn,
+            &old_key,
+            "feed",
+            &normalize_url("http://old.example/gone.xml"),
+            None,
         )
         .unwrap();
         crate::endpoint_resolve::remember_base(
@@ -1563,21 +1635,25 @@ mod account_commit_tests {
             0,
             "换号清队列"
         );
-        assert_eq!(db::last_sync_ts(&conn).unwrap(), 0, "时间戳游标重置");
         assert_eq!(
-            db::last_sync_entry_id(&conn).unwrap(),
+            sync_state::last_sync_ts(&conn).unwrap().unwrap_or(0),
+            0,
+            "时间戳游标重置"
+        );
+        assert_eq!(
+            sync_state::last_sync_entry_id(&conn).unwrap().unwrap_or(0),
             0,
             "Fever 条目游标重置"
         );
         assert_eq!(
-            db::fever_history_state(&conn).unwrap(),
-            db::FeverHistoryState::Unknown,
+            sync_state::fever_history_state(&conn).unwrap(),
+            sync_state::FeverHistoryState::default(),
             "Fever 历史状态回 Unknown（不继承旧 Complete/页游标）"
         );
         assert_eq!(
             count(
                 &conn,
-                "SELECT COUNT(*) FROM settings WHERE key LIKE 'sync_zero_binding_discovery_at:%'"
+                "SELECT COUNT(*) FROM sync_cursors WHERE key LIKE 'zero_binding_discovery:%'"
             ),
             0,
             "换号必须清旧账号的订阅发现节流键"
@@ -1585,20 +1661,20 @@ mod account_commit_tests {
         assert_eq!(
             count(
                 &conn,
-                "SELECT COUNT(*) FROM settings WHERE key LIKE 'sync_binding_incomplete:%'"
+                "SELECT COUNT(*) FROM sync_cursors WHERE key LIKE 'binding_incomplete:%'"
             ),
             0,
             "换号必须清旧账号的绑定不完整标记"
         );
         assert!(
-            db::feed_tombstones(&conn).unwrap().is_empty(),
+            feed_tombstones_for(&conn, &old_key).is_empty(),
             "旧账号删除墓碑不得压制新账号订阅导入"
         );
         assert!(
             crate::endpoint_resolve::cached_base(&conn, "greader", "http://old.example").is_none(),
             "旧端点缓存清除"
         );
-        assert_eq!(db::sync_generation(&conn).unwrap(), 1);
+        assert_eq!(sync_state::sync_generation(&conn).unwrap(), 1);
     }
 
     /// OPT-006：两个保存并发——迟到的验证（旧代际计划）不得覆盖较新保存。
@@ -1644,20 +1720,20 @@ mod account_commit_tests {
         assert_eq!(err.code, "staleAccountSave");
 
         assert_eq!(
-            db::get_setting(&conn, "greader_endpoint").unwrap().unwrap(),
+            settings::get(&conn, "greader_endpoint").unwrap().unwrap(),
             "http://winner.example",
             "较新保存的地址必须保持"
         );
         assert_eq!(
-            db::get_setting(&conn, "greader_username").unwrap().unwrap(),
+            settings::get(&conn, "greader_username").unwrap().unwrap(),
             "win-user"
         );
         assert_eq!(
-            db::get_setting(&conn, "greader_password").unwrap().unwrap(),
+            settings::get(&conn, "greader_password").unwrap().unwrap(),
             "win-pw"
         );
         assert_eq!(
-            db::sync_generation(&conn).unwrap(),
+            sync_state::sync_generation(&conn).unwrap(),
             1,
             "代际只被较新保存推进一次"
         );
@@ -1684,14 +1760,18 @@ mod account_commit_tests {
         );
         assert_eq!(count(&conn, "SELECT COUNT(*) FROM sync_queue"), 1);
         assert_eq!(
-            db::get_setting(&conn, "greader_endpoint").unwrap().unwrap(),
+            settings::get(&conn, "greader_endpoint").unwrap().unwrap(),
             "http://old.example"
         );
         assert_eq!(
-            db::get_setting(&conn, "greader_password").unwrap().unwrap(),
+            settings::get(&conn, "greader_password").unwrap().unwrap(),
             "old-pw"
         );
-        assert_eq!(db::sync_generation(&conn).unwrap(), 0, "失败不得推进代际");
+        assert_eq!(
+            sync_state::sync_generation(&conn).unwrap(),
+            0,
+            "失败不得推进代际"
+        );
     }
 
     /// 断开成功：远端数据清理 + 凭据清空提交（本地直连保留由既有 e2e 锁）。
@@ -1701,13 +1781,23 @@ mod account_commit_tests {
         let mut conn = conn();
         seed_old_account(&conn);
         seed_remote(&conn);
-        db::set_fever_history_pending(&conn, 55).unwrap();
-        db::mark_zero_binding_discovery_attempt(&conn, "old-account", 1234).unwrap();
-        db::mark_binding_incomplete(&conn, "old-account").unwrap();
-        db::set_setting(
+        let old_key = crate::sync::account_key("greader", "http://old.example", "old-user");
+        sync_state::set_fever_history_state(
             &conn,
-            "feed_tombstones",
-            r#"["http://old.example/gone.xml"]"#,
+            &sync_state::FeverHistoryState {
+                complete: false,
+                next_max_id: Some(55),
+            },
+        )
+        .unwrap();
+        sync_state::mark_zero_binding_discovery_attempt(&conn, "old-account", 1234).unwrap();
+        sync_state::mark_binding_incomplete(&conn, "old-account").unwrap();
+        tombstones::put(
+            &conn,
+            &old_key,
+            "feed",
+            &normalize_url("http://old.example/gone.xml"),
+            None,
         )
         .unwrap();
         crate::endpoint_resolve::remember_base(
@@ -1727,14 +1817,14 @@ mod account_commit_tests {
         );
         assert!(matches!(crate::sync::read_credentials(&conn), Ok(None)));
         assert_eq!(
-            db::fever_history_state(&conn).unwrap(),
-            db::FeverHistoryState::Unknown,
+            sync_state::fever_history_state(&conn).unwrap(),
+            sync_state::FeverHistoryState::default(),
             "断开必须把 Fever 历史状态回 Unknown"
         );
         assert_eq!(
             count(
                 &conn,
-                "SELECT COUNT(*) FROM settings WHERE key LIKE 'sync_zero_binding_discovery_at:%'"
+                "SELECT COUNT(*) FROM sync_cursors WHERE key LIKE 'zero_binding_discovery:%'"
             ),
             0,
             "断开必须清订阅发现节流键"
@@ -1742,7 +1832,7 @@ mod account_commit_tests {
         assert_eq!(
             count(
                 &conn,
-                "SELECT COUNT(*) FROM settings WHERE key LIKE 'sync_binding_incomplete:%'"
+                "SELECT COUNT(*) FROM sync_cursors WHERE key LIKE 'binding_incomplete:%'"
             ),
             0,
             "断开必须清绑定不完整标记"
@@ -1751,9 +1841,13 @@ mod account_commit_tests {
             crate::endpoint_resolve::cached_base(&conn, "greader", "http://old.example").is_none(),
             "断开清端点缓存"
         );
-        assert_eq!(db::sync_generation(&conn).unwrap(), 1, "断开推进代际");
+        assert_eq!(
+            sync_state::sync_generation(&conn).unwrap(),
+            1,
+            "断开推进代际"
+        );
         assert!(
-            !db::feed_tombstones(&conn).unwrap().is_empty(),
+            !feed_tombstones_for(&conn, &old_key).is_empty(),
             "断开不清删除墓碑（重连同一账号仍须防复活）"
         );
     }
@@ -1816,6 +1910,20 @@ mod account_commit_tests {
         let err = resolve_save_plan(Ok(None), "greader", "http://x", "u", "", 0).unwrap_err();
         assert_eq!(err.code, "validate");
         assert_eq!(err.message, "请填写密码");
+    }
+
+    #[test]
+    fn save_plan_rejects_endpoint_with_embedded_userinfo() {
+        for bad in [
+            "https://alice:secret@reader.example/api",
+            "https://alice@reader.example",
+            "https://@reader.example",
+            "foo:alice:secret@reader.example",
+        ] {
+            let err = resolve_save_plan(Ok(None), "greader", bad, "u", "pw", 0)
+                .expect_err(&format!("内嵌 userinfo 的同步地址必须拒绝: {bad}"));
+            assert_eq!(err.code, "validate", "{bad}");
+        }
     }
 
     #[test]
@@ -2006,7 +2114,7 @@ mod account_commit_tests {
         )
         .unwrap();
 
-        let raw = db::get_setting(&conn, "pending_connection_config")
+        let raw = settings::get(&conn, "pending_connection_config")
             .unwrap()
             .unwrap_or_default();
         assert!(
@@ -2059,15 +2167,19 @@ mod account_commit_tests {
         .expect_err("迟到激活必须整体拒绝");
         assert_eq!(err.code, "staleActivation");
         assert_eq!(
-            db::get_setting(&conn, "greader_endpoint").unwrap().unwrap(),
+            settings::get(&conn, "greader_endpoint").unwrap().unwrap(),
             "http://old.example",
             "拒绝时活动配置必须保持原样"
         );
-        let raw = db::get_setting(&conn, "pending_connection_config")
+        let raw = settings::get(&conn, "pending_connection_config")
             .unwrap()
             .unwrap_or_default();
         assert!(raw.contains("c.example"), "新建议 C 不得被消费：{raw}");
-        assert_eq!(db::sync_generation(&conn).unwrap(), 0, "拒绝不得推进代际");
+        assert_eq!(
+            sync_state::sync_generation(&conn).unwrap(),
+            0,
+            "拒绝不得推进代际"
+        );
 
         // ② 身份不一致（保存目标 D，token 指向 C 的建议）同样拒绝
         let mut mismatch = plan_now(&conn, true, "greader", "http://d.example", "user-d", "pw-d");
@@ -2083,7 +2195,7 @@ mod account_commit_tests {
             .code,
             "staleActivation"
         );
-        assert!(db::get_setting(&conn, "pending_connection_config")
+        assert!(settings::get(&conn, "pending_connection_config")
             .unwrap()
             .unwrap_or_default()
             .contains("c.example"));
@@ -2125,7 +2237,7 @@ mod account_commit_tests {
         )
         .unwrap();
         assert_eq!(
-            db::get_setting(&conn, "greader_endpoint").unwrap().unwrap(),
+            settings::get(&conn, "greader_endpoint").unwrap().unwrap(),
             "http://b.example"
         );
         assert!(
@@ -2134,7 +2246,7 @@ mod account_commit_tests {
                 .is_none(),
             "CAS 命中才消费建议"
         );
-        assert_eq!(db::sync_generation(&conn).unwrap(), 1);
+        assert_eq!(sync_state::sync_generation(&conn).unwrap(), 1);
     }
 
     /// 密码留空复用旧密码（同身份）；用户名留空回落旧值、显式输入以本次为准（P3[3] 语义保持）。
@@ -2232,13 +2344,20 @@ mod account_commit_tests {
             "http://a.example",
         )
         .unwrap();
-        db::add_feed_tombstone(&conn, "http://a.example/feed.xml").unwrap();
         let key_a = crate::sync::account_key("greader", "http://a.example", "user-a");
-        db::add_folder_tombstone(&conn, &key_a, "A已删").unwrap();
+        tombstones::put(
+            &conn,
+            &key_a,
+            "feed",
+            &normalize_url("http://a.example/feed.xml"),
+            None,
+        )
+        .unwrap();
+        tombstones::put(&conn, &key_a, "folder", "A已删", None).unwrap();
 
         disconnect_for_test(&mut conn).unwrap();
         assert_eq!(
-            db::get_setting(&conn, LAST_DISCONNECTED_ACCOUNT_KEY)
+            settings::get(&conn, LAST_DISCONNECTED_ACCOUNT_KEY)
                 .unwrap()
                 .as_deref(),
             Some(key_a.as_str()),
@@ -2256,7 +2375,7 @@ mod account_commit_tests {
         )
         .unwrap();
         assert!(
-            !db::feed_tombstones(&conn).unwrap().is_empty(),
+            !feed_tombstones_for(&conn, &key_a).is_empty(),
             "重连同一身份不得清理墓碑（TASK-055 防复活）"
         );
 
@@ -2272,21 +2391,21 @@ mod account_commit_tests {
         )
         .unwrap();
         assert!(
-            db::feed_tombstones(&conn).unwrap().is_empty(),
+            feed_tombstones_for(&conn, &key_a).is_empty(),
             "断开→新身份必须清理遗留订阅墓碑（否则 A 的删除意图压制 B 的同 URL 订阅）"
         );
         let key_b = crate::sync::account_key("greader", "http://a.example", "user-b");
-        let left = db::folder_tombstones(&conn).unwrap();
         assert!(
-            left.iter()
-                .any(|t| t.account_key == key_a && t.label == "A已删"),
+            folder_tombstones_for(&conn, &key_a)
+                .iter()
+                .any(|label| label == "A已删"),
             "分类墓碑按 key 隔离保留（对 A 的 pull 仍防复活）"
         );
         assert!(
-            !left
+            !folder_tombstones_for(&conn, &key_b)
                 .iter()
-                .any(|t| t.account_key == key_b && t.label == "A已删"),
-            "A 的分类墓碑对 B 不生效（folder_tombstones_for 按 key 过滤）"
+                .any(|label| label == "A已删"),
+            "A 的分类墓碑对 B 不生效（tombstones 按 key 过滤）"
         );
     }
 }
@@ -2299,18 +2418,14 @@ mod opt009_b3_tests {
     use super::*;
 
     fn conn() -> rusqlite::Connection {
-        let mut c = rusqlite::Connection::open_in_memory().unwrap();
-        db::MIGRATIONS.to_latest(&mut c).unwrap();
-        c
+        crate::storage::open_in_memory().unwrap()
     }
 
-    /// 明文凭据（与 sync/credentials.rs 单测同形态：无 dpapi: 前缀 = 明文，
-    /// 不必经 DPAPI 加密即可被 read_credentials 读回）。
     fn seed_creds(c: &rusqlite::Connection, protocol: &str, user: &str) {
-        db::set_setting(c, "sync_protocol", protocol).unwrap();
-        db::set_setting(c, "greader_endpoint", "http://b3.example").unwrap();
-        db::set_setting(c, "greader_username", user).unwrap();
-        db::set_setting(c, "greader_password", "pw-b3").unwrap();
+        settings::set(c, "sync_protocol", protocol).unwrap();
+        settings::set(c, "greader_endpoint", "http://b3.example").unwrap();
+        settings::set(c, "greader_username", user).unwrap();
+        settings::set(c, "greader_password", "pw-b3").unwrap();
     }
 
     /// B3 契约：`SubscriptionWriteSupport` 的 serde 名称即前后端契约
@@ -2618,7 +2733,7 @@ mod opt009_b3_tests {
         // 账号 A（greader · u）：入队一条退订意图 → 统计可见
         seed_creds(&c, "greader", "u");
         let ctx = crate::sync::current_account(&c).unwrap().unwrap();
-        db::enqueue_subscribe(
+        outbox::enqueue_subscribe(
             &c,
             ctx.generation,
             &ctx.key,
@@ -2678,8 +2793,7 @@ mod cache_cleanup_receipt_tests {
     }
 }
 
-/// `sync_local_feeds` 的结构化回执：部分失败必须可被前端识别为未完成，
-/// Fever 能力门不得伪装成写回成功。
+/// Fever 能力门不得伪装成写回成功，部分失败必须由结构化回执如实暴露。
 #[cfg(test)]
 mod local_sync_feeds_result_tests {
     use super::{super::subscription_write_back_supported, SyncLocalFeedsResult};

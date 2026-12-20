@@ -3,8 +3,9 @@
 use super::favicon::{discover_favicon, FAVICON_TRIED};
 use super::http::{conditional_get, Fetched};
 use super::parse::{parse_feed, ParsedFeed};
-use crate::db;
 use crate::error::AppResult;
+use crate::storage::{now_ms, repo::feeds, url_norm::normalize_url, writer::write_transaction};
+use crate::sync::reconciler::reconcile_direct_entry;
 use reqwest::Client;
 use rusqlite::Connection;
 use std::collections::HashSet;
@@ -21,7 +22,7 @@ use std::sync::{LazyLock, Mutex as StdMutex};
 /// 该 id，新源不能被旧源的未完成请求误跳过。同 URL 第二次请求返回
 /// `SkippedInFlight`（new_articles=0），由第一轮完成写库与事件；这比排队后重复抓取
 /// 更符合「refresh 是不可叠加动作」。
-// Note: 同源在途去重与 generation CAS — 见 .agents/notes/implemented/architecture/2026-11-04-刷新编排与源名分域.md
+// Note: 同源在途去重与 generation CAS
 static IN_FLIGHT_FEEDS: LazyLock<StdMutex<HashSet<(usize, String)>>> =
     LazyLock::new(|| StdMutex::new(HashSet::new()));
 
@@ -48,7 +49,7 @@ pub mod refresh_claim_hook {
     impl ClaimObserver {
         pub fn install(db: &Arc<tokio::sync::Mutex<Connection>>, feed_url: &str) -> Self {
             let (sender, receiver) = tokio::sync::oneshot::channel();
-            let key = (Arc::as_ptr(db) as usize, crate::db::normalize_url(feed_url));
+            let key = (Arc::as_ptr(db) as usize, normalize_url(feed_url));
             *IN_FLIGHT_CLAIM_OBSERVER
                 .lock()
                 .unwrap_or_else(|error| error.into_inner()) = Some((key, sender));
@@ -92,7 +93,7 @@ fn claim_feed_refresh(
     db: &Arc<tokio::sync::Mutex<Connection>>,
     feed_url: &str,
 ) -> Option<InFlightFeed> {
-    let key = (Arc::as_ptr(db) as usize, crate::db::normalize_url(feed_url));
+    let key = (Arc::as_ptr(db) as usize, normalize_url(feed_url));
     let mut in_flight = IN_FLIGHT_FEEDS.lock().unwrap_or_else(|e| e.into_inner());
     if !in_flight.insert(key.clone()) {
         return None;
@@ -163,18 +164,18 @@ struct RefreshArticleSnapshot {
     duration_sec: Option<i64>,
     author: Option<String>,
     url: Option<String>,
-    published_at: Option<String>,
+    published_at_ms: i64,
     media_revision: i64,
 }
 
 fn refresh_visible_snapshot(conn: &Connection, feed_id: i64) -> AppResult<RefreshVisibleSnapshot> {
     let feed = conn.query_row(
-        "SELECT title,favicon_url,site_url,fetch_failed,fetch_error FROM feeds WHERE id=?1",
+        "SELECT title,favicon_url,site_url,fail_count>0,fetch_error FROM feeds WHERE id=?1",
         [feed_id],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
     )?;
     let mut stmt=conn.prepare("SELECT a.id,a.title,a.content_id,COALESCE(c.revision,0),a.summary,a.image_url,
-        a.enclosure_url,a.enclosure_mime,a.duration_sec,a.author,a.url,a.published_at,a.media_revision
+        a.enclosure_url,a.enclosure_mime,a.duration_sec,a.author,a.url,a.published_at_ms,a.media_revision
         FROM articles a LEFT JOIN contents c ON c.id=a.content_id WHERE a.feed_id=?1 ORDER BY a.id")?;
     let articles = stmt
         .query_map([feed_id], |r| {
@@ -190,7 +191,7 @@ fn refresh_visible_snapshot(conn: &Connection, feed_id: i64) -> AppResult<Refres
                 duration_sec: r.get(8)?,
                 author: r.get(9)?,
                 url: r.get(10)?,
-                published_at: r.get(11)?,
+                published_at_ms: r.get(11)?,
                 media_revision: r.get(12)?,
             })
         })?
@@ -227,7 +228,7 @@ impl<'a> RefreshWriteContext<'a> {
 /// rowid 会被 SQLite 复用，generation 在新行上也可能从同一数值重新开始。
 /// 因此写回必须同时确认当前行仍是本轮抓取时的那个 URL。
 fn feed_url_matches(conn: &Connection, feed_id: i64, expected: &str) -> AppResult<bool> {
-    Ok(db::feed_url_by_id(conn, feed_id)?.as_deref() == Some(expected))
+    Ok(feeds::url_by_id(conn, feed_id)?.as_deref() == Some(expected))
 }
 
 /// 第二阶段：锁外条件 GET + 解析。HTTP 失败与解析失败统一为 Err，
@@ -267,21 +268,22 @@ pub fn apply_refresh_result(
     write: &RefreshWriteContext<'_>,
     fetched: &Fetched,
     parsed: &ParsedFeed,
-    dedup: bool,
+    _dedup: bool,
 ) -> AppResult<RefreshApplyOutcome> {
+    let fetched_at_ms = now_ms();
     match fetched {
         Fetched::NotModified => {
             if !feed_url_matches(conn, feed_id, write.feed_url)? {
                 return Ok(RefreshApplyOutcome::Superseded);
             }
-            let current = db::set_feed_fetch_state_if_generation(
+            let current = feeds::finish_fetch(
                 conn,
                 feed_id,
                 write.generation,
-                false,
-                None,
+                fetched_at_ms,
                 write.old_etag,
                 write.old_last_modified,
+                None,
             )?;
             Ok(if current {
                 RefreshApplyOutcome::Applied(0)
@@ -294,29 +296,22 @@ pub fn apply_refresh_result(
             last_modified,
             ..
         } => {
-            // Note: Body 写回的源元数据/条目/条件头/失败状态必须同一短事务提交（HTTP 已锁外完成） — 见 docs/architecture.md
-            // OPT-003：三段式只保证 HTTP 在锁外；写回内部此前逐语句自动提交，
-            // 中途任一失败（条目插入/触发器/磁盘错误）会留下「标题与条件头已换新、
-            // 条目只进一半」的半提交状态。包进单一事务后，数据与状态同生共死；
-            // 失败注入回归见 tests/staged_refresh_e2e.rs（BEFORE INSERT 触发器反例）。
-            let tx = crate::db::write_transaction(conn)?;
-            // CAS 必须先行：旧轮次连标题/文章都不允许进入写路径。条件更新命中后，
-            // 同一事务持写锁到 commit，本轮 generation 不可能再被替换。
+            let tx = write_transaction(conn)?;
             if !feed_url_matches(&tx, feed_id, write.feed_url)? {
                 return Ok(RefreshApplyOutcome::Superseded);
             }
-            if !db::set_feed_fetch_state_if_generation(
+            if !feeds::finish_fetch(
                 &tx,
                 feed_id,
                 write.generation,
-                false,
-                None,
+                fetched_at_ms,
                 etag.as_deref(),
                 last_modified.as_deref(),
+                None,
             )? {
                 return Ok(RefreshApplyOutcome::Superseded);
             }
-            db::set_feed_title_and_icon(
+            feeds::set_title_and_icon(
                 &tx,
                 feed_id,
                 parsed.title.as_deref(),
@@ -324,15 +319,12 @@ pub fn apply_refresh_result(
                 parsed.site_url.as_deref(),
             )?;
             let mut new_count = 0;
-            for a in &parsed.articles {
-                let (_, was_new) = db::upsert_article_with_feed_source(
-                    &tx,
-                    feed_id,
-                    &a.article,
-                    dedup,
-                    a.published_at_clamped,
-                )?;
-                if was_new {
+            for entry in &parsed.articles {
+                let Some(outcome) = reconcile_direct_entry(&tx, feed_id, write.generation, entry)?
+                else {
+                    return Ok(RefreshApplyOutcome::Superseded);
+                };
+                if outcome.created {
                     new_count += 1;
                 }
             }
@@ -355,14 +347,17 @@ pub async fn refresh_feed_staged(
 ) -> AppResult<FeedRefreshOutcome> {
     let claim_db = db.clone();
     let claimed = crate::state::database_work(db.clone(), move |conn| {
-        let feed_url = db::feed_url_by_id(conn, feed_id)?.ok_or_else(|| {
+        let feed_url = feeds::url_by_id(conn, feed_id)?.ok_or_else(|| {
             crate::error::AppError::not_found(format!("feed {feed_id} not found"))
         })?;
         let Some(in_flight) = claim_feed_refresh(&claim_db, &feed_url) else {
             log::debug!("ingestion: feed {feed_id} 已有刷新在途，跳过重复请求");
             return Ok(None);
         };
-        Ok(Some((db::begin_feed_refresh(conn, feed_id)?, in_flight)))
+        let snapshot = feeds::begin_fetch_snapshot(conn, feed_id)?.ok_or_else(|| {
+            crate::error::AppError::not_found(format!("feed {feed_id} not found or inactive"))
+        })?;
+        Ok(Some((snapshot, in_flight)))
     })
     .await?;
     let Some((attempt, _in_flight)) = claimed else {
@@ -428,13 +423,7 @@ pub async fn refresh_feed_staged(
                             // 失败不影响抓取，但写不进去会让用户看到「图标一直不出现」
                             // 却无任何线索。改为 warn。
                             if let Err(err) = crate::state::database_work(db.clone(), move |conn| {
-                                let _writer = db::writer_guard(conn)?;
-                                conn.execute(
-                                    "UPDATE feeds SET favicon_url = ?1
-                                  WHERE id = ?2 AND feed_url = ?3
-                                    AND (favicon_url IS NULL OR favicon_url = '')",
-                                    rusqlite::params![icon, feed_id, write_feed_url],
-                                )?;
+                                feeds::set_favicon_if_empty(conn, feed_id, &write_feed_url, &icon)?;
                                 Ok(())
                             })
                             .await
@@ -457,7 +446,7 @@ pub async fn refresh_feed_staged(
                     feed_id,
                     &RefreshWriteContext::new(
                         &attempt.feed_url,
-                        attempt.generation,
+                        attempt.fetch_generation,
                         attempt.etag.as_deref(),
                         attempt.last_modified.as_deref(),
                     ),
@@ -486,14 +475,14 @@ pub async fn refresh_feed_staged(
                 // 吞错更重——fetch_failed/fail_count/next_retry_at 写不进去，
                 // **指数退避就不会生效**，失败源会被每轮调度反复重抓（放大对站点的压力、
                 // 且前端错误标志不亮）。此处必须显式记录，让现场可诊断。
-                match db::set_feed_fetch_state_if_generation(
+                match feeds::finish_fetch(
                     conn,
                     feed_id,
-                    attempt.generation,
-                    true,
-                    Some(&e.message),
+                    attempt.fetch_generation,
+                    now_ms(),
                     attempt.etag.as_deref(),
                     attempt.last_modified.as_deref(),
+                    Some(&e.message),
                 ) {
                     Ok(true) => Err(e),
                     Ok(false) => {

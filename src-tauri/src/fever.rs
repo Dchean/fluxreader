@@ -68,7 +68,7 @@ JSON 数字；greader 侧的 `stream/items/ids` 同样返回十进制字符串�
 显式报错，不静默过滤。
 ============================================================ */
 
-// Note: 两种 JSON 形态（数字/十进制字符串）都按十进制、绝不猜十六进制 — 见 .agents/notes/implemented/architecture/2026-10-08-Fever身份与历史回溯.md
+// Note: 两种 JSON 形态（数字/十进制字符串）都按十进制、绝不猜十六进制
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct FeverId(i64);
 
@@ -461,7 +461,7 @@ impl FeverClient {
         let groups_env = self.call("groups", &[]).await?;
 
         // Note: Fever 集合字段按 action 校验；缺失是协议错误，显式空数组合法 — 见
-        // .agents/notes/implemented/architecture/2026-11-13-同步写回与状态一致性.md
+        // .agents/decisions.md
         let feeds = feeds_env.feeds.ok_or_else(|| {
             AppError::new(
                 "protocol",
@@ -785,10 +785,12 @@ fn fever_item_to_item_content(item: FeverItem) -> AppResult<ItemContent> {
         author: item.author,
         published: item.created_on_time,
         updated: item.created_on_time,
+        canonical: Vec::new(),
         alternate: vec![LinkRef {
             href: item.url.clone().unwrap_or_default(),
             r#type: Some("text/html".into()),
         }],
+        origin_id: None,
         summary: None,
         content: Some(ContentBlock {
             content: item.html.unwrap_or_default(),

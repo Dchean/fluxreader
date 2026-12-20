@@ -5,7 +5,7 @@
 mod mock_greader;
 
 use super::*;
-use crate::db;
+use crate::storage::repo::{settings, sync_state};
 use mock_greader::MockGReader;
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,29 +21,25 @@ async fn old_content_must_not_undo_new_remote_flags(initial: bool) {
         initial,
         1_600_000_000,
     );
-    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-    db::MIGRATIONS.to_latest(&mut conn).unwrap();
-    db::set_setting(&conn, "greader_endpoint", &server.url()).unwrap();
-    db::set_setting(&conn, "greader_username", "test").unwrap();
-    db::set_setting(&conn, "greader_password", "test-token").unwrap();
-    conn.execute_batch(
-        "INSERT INTO feeds(id,feed_url,title,remote_id)
-         VALUES(1,'http://127.0.0.1:8765/local_feed.xml','Overlap',10);
-         INSERT INTO articles(id,feed_id,guid,title,url,remote_id,remote_origin_feed_id)
-         VALUES(1,1,'overlap','Overlap','https://state-lane.invalid/overlap',501,10);",
-    )
+    let conn = crate::storage::open_in_memory().unwrap();
+    settings::set(&conn, "greader_endpoint", &server.url()).unwrap();
+    settings::set(&conn, "greader_username", "test").unwrap();
+    settings::set(&conn, "greader_password", "test-token").unwrap();
+    let now = crate::storage::now_ms();
+    conn.execute_batch(&format!(
+        "INSERT INTO feeds(id,feed_url,feed_url_norm,title,fetched_title,remote_id,created_at_ms,updated_at_ms)
+         VALUES(1,'http://127.0.0.1:8765/local_feed.xml','http://127.0.0.1:8765/local_feed.xml','Overlap','Overlap',10,{now},{now});
+         INSERT INTO articles(id,feed_id,source_guid,title,title_norm,url,url_norm,remote_id,remote_origin_feed_id,published_at_ms,published_at_source,fetched_at_ms,first_seen_at_ms)
+         VALUES(1,1,'overlap','Overlap','overlap','https://state-lane.invalid/overlap','https://state-lane.invalid/overlap',501,10,{now},'feed',{now},{now});"
+    ))
     .unwrap();
     assert_eq!(remote_id, 501);
-    // This steady-state race starts after an earlier Content response proved
-    // feed/10. The held response is a later revision, not first identity proof.
     conn.execute(
         "UPDATE articles SET is_read=?1,is_starred=?1 WHERE id=1",
         [initial],
     )
     .unwrap();
-    // Only content full pulls see this old article; the incoming light path must use
-    // its real authority/diff logic, not a second full-body refresh.
-    db::set_last_sync_ts(&conn, chrono::Utc::now().timestamp() + 3600).unwrap();
+    sync_state::set_last_sync_ts(&conn, chrono::Utc::now().timestamp() + 3600).unwrap();
     let database = Arc::new(Mutex::new(conn));
     let http = reqwest::Client::builder()
         .no_proxy()

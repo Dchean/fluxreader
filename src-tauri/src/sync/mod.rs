@@ -40,6 +40,7 @@ pub struct AuthoritySnapshot {
 }
 
 #[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SyncReport {
     pub pushed_states: usize,
     pub pushed_feeds: usize,
@@ -85,7 +86,7 @@ pub struct SyncReport {
     /// These receipts may extend a later content pass's source baseline, never
     /// replace an already-captured lifecycle. They are not part of the IPC schema.
     #[serde(skip)]
-    pub discovered_sources: std::collections::HashMap<i64, (String, i64)>,
+    pub discovered_sources: std::collections::HashMap<i64, i64>,
     #[serde(skip)]
     #[doc(hidden)]
     pub authority_snapshot: Option<std::sync::Arc<AuthoritySnapshot>>,
@@ -387,7 +388,9 @@ mod entries;
 mod fever_pull;
 mod greader_pull;
 mod phases;
+pub mod providers;
 mod push;
+pub mod reconciler;
 pub mod runtime;
 mod session;
 mod subscriptions;

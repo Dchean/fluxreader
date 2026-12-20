@@ -1,4 +1,4 @@
-// Note: 404 才继续试下一个候选，其他状态码立即按真实错误码报 — 见 .agents/notes/implemented/feature/2026-11-13-前端交互契约.md
+// Note: 404 才继续试下一个候选，其他状态码立即按真实错误码报
 //! Endpoint 解析：把「用户填的域名」自动适配到实际的 API 根地址（TASK-059）。
 //!
 //! ## 为什么需要
@@ -119,7 +119,9 @@ struct CacheEntry {
 
 /// 读缓存：命中返回**已解析**的 API 根。协议或输入不一致 → 视为未命中。
 pub fn cached_base(conn: &Connection, protocol: &str, input: &str) -> Option<String> {
-    let raw = crate::db::get_setting(conn, CACHE_KEY).ok().flatten()?;
+    let raw = crate::storage::repo::settings::get(conn, CACHE_KEY)
+        .ok()
+        .flatten()?;
     let entry: CacheEntry = serde_json::from_str(&raw).ok()?;
     if entry.protocol == protocol && entry.input == normalize(input) {
         Some(entry.base)
@@ -140,7 +142,8 @@ pub fn remember_base(
         input: normalize(input),
         base: normalize(base),
     };
-    crate::db::set_setting(conn, CACHE_KEY, &serde_json::to_string(&entry)?)
+    crate::storage::repo::settings::set(conn, CACHE_KEY, &serde_json::to_string(&entry)?)?;
+    Ok(())
 }
 
 /// 清空解析缓存（OPT-006：账号身份变更/断开时与凭据清理同事务调用）。
@@ -148,11 +151,7 @@ pub fn remember_base(
 /// 显式清除覆盖「换回同一地址的另一个账号」与「断开后重连」两类残留，
 /// 让新账号的解析结果必须重新写入（写回前 build_session 会复核代际）。
 pub fn clear_cached_base(conn: &Connection) -> crate::error::AppResult<()> {
-    let _writer = crate::db::writer_guard(conn)?;
-    conn.execute(
-        "DELETE FROM settings WHERE key = ?1",
-        rusqlite::params![CACHE_KEY],
-    )?;
+    crate::storage::repo::settings::remove(conn, CACHE_KEY)?;
     Ok(())
 }
 

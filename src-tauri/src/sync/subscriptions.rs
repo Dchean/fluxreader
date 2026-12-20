@@ -1,10 +1,16 @@
 //! sync 的 subscriptions 子模块（TASK-045 从 sync.rs 按既有章节拆分）。
 
 use super::*;
-use crate::db;
+use crate::contract::{ContentLayout, EntityOrigin};
 use crate::error::AppResult;
-use crate::greader::{self};
+use crate::greader;
+use crate::storage::{
+    repo::{feeds, folders, outbox, sync_state, tombstones},
+    url_norm::normalize_url,
+    writer::{write_transaction, writer_guard},
+};
 use rusqlite::{Connection, OptionalExtension};
+use std::collections::HashSet;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -32,10 +38,12 @@ fn subscription_writer(
     generation: i64,
     report: &mut SyncReport,
 ) -> Option<impl Drop> {
-    match db::writer_guard(conn).and_then(|guard| {
-        SyncSession::ensure_generation(conn, generation)?;
-        Ok(guard)
-    }) {
+    match writer_guard(conn)
+        .map_err(crate::error::AppError::from)
+        .and_then(|guard| {
+            SyncSession::ensure_generation(conn, generation)?;
+            Ok(guard)
+        }) {
         Ok(guard) => Some(guard),
         Err(error) => {
             report
@@ -64,8 +72,9 @@ static SUBSCRIPTION_EVENT_TARGET: std::sync::OnceLock<tauri::AppHandle> =
 /// 离线重试期「record 落账 + try_push 兜底」每 tick 会产生 2–4 个同值事件——
 /// payload 未变不重发。消费方语义是「状态变化通知」，同值不刷新正确；账号切换
 /// 的可见性由挂载/保存/断开后的主动刷新承担（B3 既有口径），不依赖事件。
-static LAST_OUTBOX_PAYLOAD: std::sync::OnceLock<std::sync::Mutex<Option<serde_json::Value>>> =
-    std::sync::OnceLock::new();
+static LAST_OUTBOX_PAYLOAD: std::sync::OnceLock<
+    std::sync::Mutex<Option<crate::contract::SyncOutboxPayload>>,
+> = std::sync::OnceLock::new();
 
 /// setup 时注册事件目标（lib.rs；幂等：重复注册以首次为准）。
 pub fn init_subscription_event_target(app: tauri::AppHandle) {
@@ -86,15 +95,21 @@ pub async fn notify_subscription_outbox_changed(db: &Arc<Mutex<Connection>>) {
         return;
     };
     let snapshot = crate::state::database_work(db.clone(), |conn| {
-        Ok(super::current_account(conn)
-            .map(|account| account.map(|ctx| db::subscription_outbox_stats(conn, &ctx.key))))
+        Ok(super::current_account(conn).map(|account| {
+            account.map(|ctx| outbox::stats(conn, &ctx.key).map_err(crate::error::AppError::from))
+        }))
     })
     .await;
     let payload = {
         match snapshot.and_then(|result| result) {
             // 当前账号限定：异账号暂停行不进入展示口径
             Ok(Some(result)) => match result {
-                Ok(stats) => db::subscription_outbox_changed_payload(&stats, true),
+                Ok(stats) => Some(crate::contract::SyncOutboxPayload {
+                    pending: stats.pending as u64,
+                    failed: stats.failed as u64,
+                    local_only: stats.local_only as u64,
+                    last_error: stats.last_error,
+                }),
                 Err(error) => {
                     emit_sync_error(&format!("订阅写回状态读取失败，请重试：{error}"));
                     None
@@ -123,7 +138,7 @@ pub async fn notify_subscription_outbox_changed(db: &Arc<Mutex<Connection>>) {
         return;
     }
     use tauri::Emitter;
-    if app.emit("subscription-outbox-changed", &p).is_ok() {
+    if app.emit(crate::contract::SYNC_OUTBOX_EVENT, &p).is_ok() {
         *guard = Some(p);
     } else {
         crate::diagnostics::record(0, "subscriptions", "event_failed", None);
@@ -221,304 +236,14 @@ pub async fn unsubscribe_remote(
     }
 }
 
-/// 未连接期间本地新增的订阅推到远端（三段式：锁内读队列 → 锁外 HTTP → 锁内落库）
+/// Legacy sync_queue `add_feed` path is retired in v3; subscription writes flow exclusively
+/// through `subscription_outbox` (`push_subscription_outbox`).
 pub(super) async fn push_feeds(
-    db: &Arc<Mutex<Connection>>,
-    session: &SyncSession,
-    report: &mut SyncReport,
-    queue_scope: Option<&std::collections::HashSet<i64>>,
+    _db: &Arc<Mutex<Connection>>,
+    _session: &SyncSession,
+    _report: &mut SyncReport,
+    _queue_scope: Option<&std::collections::HashSet<i64>>,
 ) {
-    // add_feed 队列动作：锁内读出全部待处理项（feed_url + 目标分类）
-    struct PendingFeed {
-        queue_id: i64,
-        url: String,
-        /// A-3：队列 payload 携带的目标分类名（本地 folder id → name 解析）。
-        /// quick_add 只传 URL，订阅会落到远端默认分类——推送后需补一次
-        /// edit_subscription(a=label) 才能保住 OPML/add_feed 选择的目录结构。
-        folder_label: Option<String>,
-    }
-    enum BindingStep {
-        Bound(Option<i64>),
-        Retry,
-        Stale,
-    }
-    let generation = session.generation;
-    let queue_scope = queue_scope.cloned();
-    let queue_scope_for_work = queue_scope.clone();
-    let snapshot = subscription_database_work(db, report, move |conn, report| {
-        // OPT-006：读队列入 HTTP 前先复核代际——账号已切换时旧队列已随 purge
-        // 清空，本段不应再向新账号发起任何 add_feed。
-        if let Err(e) = SyncSession::ensure_generation(conn, generation) {
-            log::warn!("sync: 订阅推送前账号代际已变更，跳过本轮推送: {e}");
-            return None;
-        }
-        let queued = match db::take_sync_queue(conn) {
-            Ok(v) => v,
-            Err(e) => {
-                // C-2：读队列失败不再静默当空队列
-                report.errors.push(format!("读取同步队列失败: {e}"));
-                Vec::new()
-            }
-        };
-        let mut out = Vec::new();
-        for item in queued {
-            if queue_scope_for_work
-                .as_ref()
-                .is_some_and(|scope| !scope.contains(&item.id))
-            {
-                continue;
-            }
-            if item.action != "add_feed" {
-                continue;
-            }
-            let Some(url) = item.feed_url.filter(|u| !u.trim().is_empty()) else {
-                continue;
-            };
-            // P3-2（自检 2026-09-29）：folder_name 的 Err 不再被 `.ok()` 压成 None。
-            // 处置选择：warn + 记入 report.errors + 跳过该队项（不中止本轮）——
-            // 依据：push_feeds 是 best-effort 阶段（A-2），单条目录名解析失败不应
-            // 阻塞其余订阅的推送；而「静默当作 None」会把订阅挂到远端默认分类
-            // （目录结构丢失）且无线索。跳过的队项不进 done、不被 prune_sync 剪除，
-            // 下一轮自动重试（take_sync_queue 不删除队列行，可自愈）。
-            let folder_id = item
-                .payload
-                .as_deref()
-                .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
-                .and_then(|v| v.get("folder_id").and_then(|f| f.as_i64()));
-            let folder_label = match folder_id {
-                Some(fid) => match db::folder_name(conn, fid) {
-                    Ok(label) => label,
-                    Err(e) => {
-                        log::warn!(
-                            "sync: 解析队列项 {} 的目标分类名失败（folder={fid}，下轮重试）: {e}",
-                            item.id
-                        );
-                        report.errors.push(format!(
-                            "解析订阅 {} 的目标分类名失败（下轮重试）: {e}",
-                            url
-                        ));
-                        continue;
-                    }
-                },
-                None => None,
-            };
-            out.push(PendingFeed {
-                queue_id: item.id,
-                url,
-                folder_label,
-            });
-        }
-        Some(out)
-    })
-    .await;
-    let items: Vec<PendingFeed> = match snapshot {
-        Ok(Some(items)) => items,
-        Ok(None) => return,
-        Err(error) => {
-            report
-                .errors
-                .push(format!("订阅队列数据库读取失败: {error}"));
-            return;
-        }
-    };
-    if items.is_empty() {
-        return;
-    }
-    // 锁外：逐个订阅。B1（F2）：先以列表证据解析「是否已订阅」（崩溃窗口/
-    // 另一设备已订阅都会让重复 quick_add 被真服务端拒绝），确认不存在才
-    // quick_add；quick_add 未返回 id（FreshRSS numResults=0）或失败时同样转
-    // 列表证据解析——创建可能已在错误返回前落地。
-    let mut done: Vec<i64> = Vec::new();
-    // 挂载失败保留的 legacy 队项（W2 复审 P3-3）：保留 ≠ 无记录——落账
-    // attempts/last_error（与 outbox 的 Retry 口径一致），否则 attempts 恒 0、
-    // waiting 永不清零，失败不可见。
-    let mut mount_failed: Vec<(i64, String)> = Vec::new();
-    for it in &items {
-        // OPT-006：每个订阅推送（新批次）前复核代际——账号已切换即停止后续请求。
-        if !session_is_current(db, session).await {
-            log::warn!("sync: 订阅推送期间账号代际已变更，停止后续推送");
-            break;
-        }
-        let mut created = false;
-        let rid = match resolve_existing_feed_id(session, &it.url).await {
-            Ok(Some(v)) => v,
-            Ok(None) => match session.client.quick_add(&it.url).await {
-                Ok(r) => {
-                    created = true;
-                    match r
-                        .stream_id
-                        .as_deref()
-                        .and_then(greader::parse_feed_numeric_id)
-                    {
-                        Some(v) => v,
-                        None => match resolve_existing_feed_id(session, &it.url).await {
-                            Ok(Some(v)) => v,
-                            _ => {
-                                report.errors.push(format!(
-                                    "推送订阅 {} 失败: quick_add 未返回 stream id 且列表未见同 URL 订阅（保留队项下轮重试）",
-                                    it.url
-                                ));
-                                continue;
-                            }
-                        },
-                    }
-                }
-                Err(e) => match resolve_existing_feed_id(session, &it.url).await {
-                    Ok(Some(v)) => v,
-                    _ => {
-                        report.push_client_error(&e, format!("推送订阅 {} 失败: {e}", it.url));
-                        continue;
-                    }
-                },
-            },
-            Err(e) => {
-                report.push_client_error(
-                    &e,
-                    format!(
-                        "解析订阅 {} 是否已存在失败（保留队项下轮重试）: {e}",
-                        it.url
-                    ),
-                );
-                continue;
-            }
-        };
-        if created {
-            report.pushed_feeds += 1;
-        }
-        // 锁内：绑定本地 feed（URL 匹配）
-        let url = it.url.clone();
-        let queue_id = it.queue_id;
-        let bound = subscription_database_work(db, report, move |conn, report| {
-            let Some(_writer) = subscription_writer(conn, generation, report) else {
-                return BindingStep::Stale;
-            };
-            // OPT-006：绑定是回写边界——响应在途期间换号时不得写绑定。
-            if SyncSession::ensure_generation(conn, generation).is_err() {
-                log::warn!("sync: quick_add 响应返回时账号代际已变更，丢弃绑定");
-                return BindingStep::Stale;
-            }
-            let mut nid = None;
-            // 绑定查找走规范化 URL（与 pull_feeds、OPML 去重同口径）：队列携带的
-            // 字符串与本地入库的 URL 常有尾斜杠/www. 差异，精确匹配会漏判成
-            // 「本地已删除」→ 永不绑定。DB 错误不再 `.ok()` 吞掉：沿用 folder_label
-            // 的处置（warn + report.errors + continue，队项不进 done，下轮重试）。
-            // Note: 绑定查找必须走规范化 URL 且 DB 错误不得吞 — 见 .agents/notes/implemented/architecture/2026-11-13-身份时间与协议边角.md
-            match db::feed_id_by_url_normalized(conn, &url) {
-                Ok(Some(local_id)) => {
-                    // P3[1]：绑定写失败此前静默——绑定缺失会让该源在下次 pull
-                    // 被当作未绑定源重复处理。改为 warn（可自愈，不中断）。
-                    if let Err(err) = db::set_feed_remote_id(conn, local_id, rid) {
-                        log::warn!(
-                        "sync: quick_add 后绑定远端 id 失败（feed={local_id} remote={rid}）: {err}"
-                    );
-                    }
-                    nid = Some(rid);
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    log::warn!(
-                        "sync: 解析队列项 {} 的本地 feed 绑定失败（下轮重试）: {e}",
-                        queue_id
-                    );
-                    report
-                        .errors
-                        .push(format!("解析订阅 {} 的本地绑定失败（下轮重试）: {e}", url));
-                    return BindingStep::Retry;
-                }
-            }
-            BindingStep::Bound(nid)
-        })
-        .await;
-        let bound_remote_id = match bound {
-            Ok(BindingStep::Bound(id)) => id,
-            Ok(BindingStep::Retry) => continue,
-            Ok(BindingStep::Stale) => break,
-            Err(error) => {
-                report
-                    .errors
-                    .push(format!("订阅绑定数据库工作失败: {error}"));
-                return;
-            }
-        };
-        // A-3：锁外补挂目标分类。挂载失败**保留队项**（不进 done → 不剪除）：
-        // pull 对既有源不回灌远端分类（2026-11-01 审计 R2-P3），剪除后「远端订阅
-        // 留在默认分类」的差距没有任何收敛通道。保留后下一轮先以列表证据解析
-        // 既有 id（不重复 quick_add），只重试挂载——与订阅 outbox 的 Retry
-        // 保留队项语义一致。
-        // Note: 挂载失败保留队项的重试语义 — 见 .agents/notes/implemented/architecture/2026-10-14-订阅写回outbox执行器.md
-        match (bound_remote_id, it.folder_label.as_deref()) {
-            (Some(nid), Some(label)) => {
-                match session
-                    .client
-                    .edit_subscription(nid, None, Some(label), None)
-                    .await
-                {
-                    Ok(()) => done.push(it.queue_id),
-                    Err(e) => {
-                        let summary = format!(
-                            "订阅 {} 挂载分类「{label}」失败（保留队项下轮重试）: {e}",
-                            it.url
-                        );
-                        report.push_client_error(&e, summary.clone());
-                        mount_failed.push((it.queue_id, summary));
-                    }
-                }
-            }
-            // 无本地绑定（本地已删除）或无目标分类：无挂载可做，照常出队
-            _ => done.push(it.queue_id),
-        }
-    }
-    let scoped = queue_scope.is_some();
-    let changed = !mount_failed.is_empty();
-    let recorded = crate::state::database_work(db.clone(), move |conn| {
-        let _writer = db::writer_guard(conn)?;
-        // OPT-006：剪除确认是回写边界——代际失配时 done 里的旧队项绝不能触碰
-        //（账号已切换，旧队项已随 purge 清空；新账号队项与旧编号无对应关系）。
-        if SyncSession::ensure_generation(conn, generation).is_err() {
-            log::warn!("sync: 订阅推送确认时账号代际已变更，跳过剪除与僵尸清理");
-            return Ok(false);
-        }
-        // P3-3：失败标记与剪除同一代际守卫边界（旧代际的失败不落到新队列）。
-        if !mount_failed.is_empty() {
-            if let Err(err) = db::mark_push_failed(conn, &mount_failed) {
-                log::warn!(
-                    "sync: 挂载失败保留队项的失败标记落库失败（{} 项）: {err}",
-                    mount_failed.len()
-                );
-            }
-        }
-        // P3[1]：剪除已推送队项失败此前静默——残留队项会被下一轮重复推送（重复订阅
-        // 动作），且无日志可查。改为 warn（失败不中断：下轮会再尝试剪除）。
-        if let Err(err) = db::prune_sync(conn, &done) {
-            log::warn!("sync: 剪除已推送队列项失败（{} 项）: {err}", done.len());
-        }
-        // 定向同步不得借道清理其它队列行；僵尸清理只属于全量 feeds 阶段。
-        if !scoped {
-            // remove_feed 语义（SUB-4/SYN-1）：本地删除不推远端。历史版本可能在
-            // delete_feed 时建过 remove_feed 队项（从未被消费）——此处统一清僵尸项，
-            // 与 delete_feed 命令「不再建 remove_feed」的新语义一致。
-            if let Err(err) = db::purge_remove_feed_zombies(conn) {
-                log::warn!("sync: 清理 remove_feed 僵尸队项失败: {err}");
-            }
-        }
-        Ok(true)
-    })
-    .await;
-    match recorded {
-        Ok(true) => {}
-        Ok(false) => return,
-        Err(error) => {
-            report
-                .errors
-                .push(format!("订阅确认数据库工作失败: {error}"));
-            return;
-        }
-    }
-    // P3-3：失败标记改变了队列统计（waiting 中的 failed 计数升）——即时推送
-    // pill（notify 内部自持短锁，此处已在 DB 锁外）。
-    if changed {
-        notify_queue_changed(db).await;
-    }
 }
 
 /// 单条订阅 outbox 的执行结果。
@@ -554,11 +279,11 @@ type SentSubscribeTarget = (i64, Option<String>, Option<String>, Option<String>)
 /// Miniflux 500 feed_already_exists），「已订阅与否」的唯一可靠证据是订阅列表。
 /// 列表读取失败向上传播——调用方在「无法确认缺席」时**不得**盲发 quick_add。
 async fn resolve_existing_feed_id(session: &SyncSession, feed_url: &str) -> AppResult<Option<i64>> {
-    let norm = db::normalize_url(feed_url);
+    let norm = normalize_url(feed_url);
     let subs = session.client.subscriptions().await?;
     Ok(subs
         .iter()
-        .filter(|s| db::normalize_url(&s.url) == norm)
+        .filter(|s| normalize_url(&s.url) == norm)
         .find_map(|s| greader::parse_feed_numeric_id(&s.id)))
 }
 
@@ -621,23 +346,22 @@ pub(super) async fn push_subscription_outbox(
         let rebind_result = match outbox_scope {
             Some(scope) => {
                 let ids: Vec<i64> = scope.iter().copied().collect();
-                db::rebind_outbox_generation_for_ids(conn, &key, generation, &ids)
+                outbox::rebind_generation_for_ids(conn, &key, generation, &ids)
             }
-            None => db::rebind_outbox_generation(conn, &key, generation),
+            None => outbox::rebind_generation(conn, &key, generation),
         };
         if let Err(e) = rebind_result {
-            // 重绑失败不阻断：本轮仍只发代际相等的行（下轮再重绑）
             report.errors.push(format!("订阅队项代际重绑失败: {e}"));
         }
-        let plan = match db::pending_outbox(conn) {
+        let plan = match outbox::pending_all(conn) {
             Ok(items) => {
                 let total = items.len();
-                let mine: Vec<db::SubscriptionOutboxItem> = items
+                let mine: Vec<outbox::OutboxItem> = items
                     .into_iter()
                     .filter(|i| i.account_key == key && i.account_generation == generation)
                     .filter(|i| {
                         outbox_scope.map_or(true, |scope| {
-                            scope.contains(&i.id) && i.action == db::ACTION_SUBSCRIBE
+                            scope.contains(&i.id) && i.action == outbox::ACTION_SUBSCRIBE
                         })
                     })
                     .collect();
@@ -673,16 +397,16 @@ pub(super) async fn push_subscription_outbox(
     // ② Fever 能力门：无写订阅端点 → local_only 终态（保留展示、不重试、
     //    不返回 Ok 冒充远端完成）。B3 起能力矩阵（subscription_capabilities）
     //    与 UI 呈现（设置页能力卡/摘要行、FeedsTab 确认弹窗）已按此边界接线。
-    // Note: 能力矩阵与持久回执的 IPC/呈现落点 — 见 .agents/notes/implemented/architecture/2026-10-15-订阅写回能力矩阵与持久回执.md
+    // Note: 能力矩阵与持久回执的 IPC/呈现落点
     if !session.client.supports_subscription_write() {
         let pairs: Vec<(i64, i64)> = plan.iter().map(|i| (i.id, session.generation)).collect();
         let marked = crate::state::database_work(db.clone(), move |conn| {
-            let _writer = db::writer_guard(conn)?;
+            let _writer = writer_guard(conn)?;
             if SyncSession::ensure_generation(conn, generation).is_err() {
                 log::warn!("sync: local-only 标记前账号代际已变更，跳过");
                 return Err(SyncSession::stale_error());
             }
-            db::mark_outbox_local_only(conn, &pairs)
+            Ok(outbox::mark_local_only(conn, &pairs)?)
         })
         .await;
         match marked {
@@ -716,16 +440,16 @@ pub(super) async fn push_subscription_outbox(
             break;
         }
         let outcome = match item.action.as_str() {
-            db::ACTION_SUBSCRIBE => exec_subscribe_item(db, session, &key, item, report).await,
-            db::ACTION_EDIT => exec_edit_item(session, item).await,
-            db::ACTION_UNSUBSCRIBE => exec_unsubscribe_item(db, session, item).await,
+            outbox::ACTION_SUBSCRIBE => exec_subscribe_item(db, session, &key, item, report).await,
+            outbox::ACTION_EDIT => exec_edit_item(session, item).await,
+            outbox::ACTION_UNSUBSCRIBE => exec_unsubscribe_item(db, session, item).await,
             other => OutboxOutcome::Retry(format!(
                 "订阅写回包含未知动作「{other}」，保留队项（不猜测语义）"
             )),
         };
         match outcome {
             OutboxOutcome::Confirmed => {
-                if item.action == db::ACTION_EDIT {
+                if item.action == outbox::ACTION_EDIT {
                     if let Some(target) = item.desired_folder.clone() {
                         sent_moves.push((item.id, item.feed_url.clone(), target));
                     }
@@ -764,31 +488,23 @@ pub(super) async fn push_subscription_outbox(
     }
     let changed = !done_plain.is_empty() || !done_subscribe.is_empty() || !failed.is_empty();
     let recorded = subscription_database_work(db, report, move |conn, report| {
-    // The same-account successor rebase deliberately survives generation change.
-    let _writer = match db::writer_guard(conn) {
+    let _writer = match writer_guard(conn) {
         Ok(guard) => guard,
         Err(error) => { report.errors.push(format!("订阅回执写入准入失败: {error}")); return; }
     };
     if SyncSession::ensure_generation(conn, generation).is_err() {
-        // OPT-006 纪律：代际已变的**确认/失败标记**一律不落库（队项保留，下轮按
-        // 新会话重发）。但「在途移动已成功、同账号后继意图已排队」这一事实属于
-        // **账号作用域**：换代（同账号改密码/重连）后若不重定，下一轮会按过期
-        // 链起点发 r=，远端长期残留已发送的中间 label（B2-1）。故下面仍按
-        // 发送时捕获的 account key 重定——跨账号由 key 守卫隔离。
         log::warn!(
             "sync: 订阅 outbox 确认时账号代际已变更，丢弃确认与失败标记（队项保留待下轮）；\
              同账号后继意图的移除基准仍按已接受目标重定"
         );
     } else {
         if !failed.is_empty() {
-            if let Err(e) = db::mark_outbox_failed(conn, &failed) {
+            if let Err(e) = outbox::mark_failed(conn, &failed) {
                 log::warn!("sync: 订阅失败标记落库失败: {e}");
             }
         }
-        // subscribe：确认必须与**实际发送**的目标逐字段相等（B1-R2 / B2-3）——
-        // 挂载 HTTP 在途期间原地更新（同 id/代际）时确认落空，最新目标留待下一轮。
         for (id, title, folder, prev) in &done_subscribe {
-            match db::confirm_subscribe_if_desired_unchanged(
+            match outbox::confirm_subscribe_if_desired_unchanged(
                 conn,
                 *id,
                 generation,
@@ -804,9 +520,8 @@ pub(super) async fn push_subscription_outbox(
             }
         }
         if !done_plain.is_empty() {
-            // edit/unsubscribe 按 id 精确确认（换新 id 的替换路径天然落空）。
             for id in &done_plain {
-                match db::prune_outbox(conn, &[*id], generation) {
+                match outbox::prune(conn, &[*id], generation) {
                     Ok(1) => {}
                     Ok(_) => log::warn!(
                         "sync: 订阅队项 {id} 精确确认落空（已被合并替换或删除），旧成功不确认新意图"
@@ -818,14 +533,11 @@ pub(super) async fn push_subscription_outbox(
             }
         }
     }
-    // ④b 在途移动成功后的后继重定（**不受代际守卫阻断**，见上）：
-    // 只有执行器在确认时刻知道「远端已接受该目标」；被处理的 id 已不在队
-    // （确认成功删除，或被新意图合并替换）→ 后者按已接受目标重定替代行。
     for (id, feed_url, target) in &sent_moves {
-        match db::outbox_pending_by_id(conn, *id) {
-            Ok(true) => {} // 行仍在（本轮未确认，例如代际已变）：它自己就是待发意图
-            Ok(false) => match db::rebase_successor_edit_prev(conn, &key, feed_url, target) {
-                Ok(0) => {} // 无替代行（或被重写为别的账号/动作）：无需处理
+        match outbox::pending_by_id(conn, *id) {
+            Ok(true) => {}
+            Ok(false) => match outbox::rebase_successor_edit_prev(conn, &key, feed_url, target) {
+                Ok(0) => {}
                 Ok(n) => log::warn!(
                     "sync: 订阅队项 {id} 发送成功但已被在途意图替换：{n} 个替代行移除基准重定为「{target}」（旧成功不确认新目标）"
                 ),
@@ -834,8 +546,6 @@ pub(super) async fn push_subscription_outbox(
             Err(e) => log::warn!("sync: 查询订阅队项 {id} 是否仍待推失败，跳过重定: {e}"),
         }
     }
-    // B3：确认出队/失败累计也是状态变化——推送前端回执。事件在 DB 锁外发
-    // （notify 内部自持短锁）；仅本轮确实触达了确认/失败落库时才发（不变不发）。
     }).await;
     if let Err(error) = recorded {
         report
@@ -854,7 +564,7 @@ async fn exec_subscribe_item(
     db: &Arc<Mutex<Connection>>,
     session: &SyncSession,
     key: &str,
-    item: &db::SubscriptionOutboxItem,
+    item: &outbox::OutboxItem,
     report: &mut SyncReport,
 ) -> OutboxOutcome {
     // 阶段一：远端 id（pending 阶段先按列表证据解析「是否已订阅」，确认不存在
@@ -926,7 +636,7 @@ async fn exec_subscribe_item(
     let binding_item = item.clone();
     let binding_key = key.to_owned();
     let bound = crate::state::database_work(db.clone(), move |conn| {
-        let _writer = db::writer_guard(conn)?;
+        let _writer = writer_guard(conn)?;
         Ok((|| {
             let item = &binding_item;
             let key = binding_key.as_str();
@@ -934,13 +644,11 @@ async fn exec_subscribe_item(
                 log::warn!("sync: quick_add 响应返回时账号代际已变更，丢弃订阅推进");
                 return Err(OutboxOutcome::Skipped);
             }
-            if item.stage == db::STAGE_PENDING {
-                match db::advance_subscribe_stage(conn, item.id, generation, rid) {
+            if item.stage == outbox::STAGE_PENDING {
+                match outbox::advance_subscribe_stage(conn, item.id, generation, rid) {
                     Ok(true) => {}
                     Ok(false) => {
-                        // 行已被合并/退订/删除替换：把远端已建 id 补给替代行，避免孤儿；
-                        // 旧 HTTP 成功不得确认（或绑定）替代行之外的新意图。
-                        match db::adopt_remote_id_for_pending(
+                        match outbox::adopt_remote_id_for_pending(
                             conn,
                             key,
                             generation,
@@ -967,26 +675,26 @@ async fn exec_subscribe_item(
                     }
                 }
             }
-            // 绑定义务：本地订阅仍存在则写入 remote_id；已删除则把远端 id 结转退订。
-            match db::feed_id_by_url_normalized(conn, &item.feed_url) {
-                Ok(Some(local_id)) => {
-                    if let Err(e) = db::set_feed_remote_id(conn, local_id, rid) {
-                        return Err(OutboxOutcome::Retry(format!(
-                            "绑定本地订阅 {} 失败（队项保留，重启重试不重复 quick_add）: {e}",
-                            item.feed_url
-                        )));
+            match feeds::find_by_url_norm(conn, &item.feed_url) {
+                Ok(Some(local_feed)) if local_feed.active => {
+                    if local_feed.remote_id != Some(rid) {
+                        if let Err(e) = feeds::bind_remote(
+                            conn,
+                            local_feed.id,
+                            Some(rid),
+                            local_feed.lifecycle_version,
+                        ) {
+                            return Err(OutboxOutcome::Retry(format!(
+                                "绑定本地订阅 {} 失败（队项保留，重启重试不重复 quick_add）: {e}",
+                                item.feed_url
+                            )));
+                        }
                     }
                 }
-                Ok(None) => {
-                    // 结转退订 = enqueue_unsubscribe 内部的 DELETE pending + DELETE
-                    // add_feed 队项 + INSERT 退订三写。崩溃窗口会留下「旧创建意图
-                    // 已删、退订意图未落」的半程状态（远端订阅永久无人退订）。全库
-                    // 其余调用方均在事务内执行（commands/folders.rs 退订命令等），
-                    // 此处对齐同一口径；开事务/入队/提交任一步失败按既有软失败处理
-                    // （warn + Skipped，事务对象 drop 自动回滚）。
+                Ok(_) => {
                     let carried = (|| -> AppResult<bool> {
-                        let tx = crate::db::write_transaction(conn)?;
-                        let queued = db::enqueue_unsubscribe(
+                        let tx = write_transaction(conn)?;
+                        let queued = outbox::enqueue_unsubscribe(
                             &tx,
                             generation,
                             key,
@@ -1080,7 +788,7 @@ async fn exec_subscribe_item(
 }
 
 /// edit 项：改名 `t` + 移动 `a`/`r`（旧 label 移除）。
-async fn exec_edit_item(session: &SyncSession, item: &db::SubscriptionOutboxItem) -> OutboxOutcome {
+async fn exec_edit_item(session: &SyncSession, item: &outbox::OutboxItem) -> OutboxOutcome {
     let Some(rid) = item.remote_id else {
         return OutboxOutcome::Retry(format!(
             "编辑订阅 {} 缺远端绑定，保留队项待绑定回填",
@@ -1129,7 +837,7 @@ async fn exec_edit_item(session: &SyncSession, item: &db::SubscriptionOutboxItem
 async fn exec_unsubscribe_item(
     db: &Arc<Mutex<Connection>>,
     session: &SyncSession,
-    item: &db::SubscriptionOutboxItem,
+    item: &outbox::OutboxItem,
 ) -> OutboxOutcome {
     let Some(known) = item.remote_id else {
         return exec_unsubscribe_recovery(db, session, item).await;
@@ -1154,9 +862,8 @@ async fn exec_unsubscribe_item(
 async fn exec_unsubscribe_recovery(
     db: &Arc<Mutex<Connection>>,
     session: &SyncSession,
-    item: &db::SubscriptionOutboxItem,
+    item: &outbox::OutboxItem,
 ) -> OutboxOutcome {
-    // ①②解析+发现段（B1）：共用一次列表读取。
     let subs = match session.client.subscriptions().await {
         Ok(v) => v,
         Err(e) => {
@@ -1169,23 +876,21 @@ async fn exec_unsubscribe_recovery(
             );
         }
     };
-    let norm = db::normalize_url(&item.feed_url);
+    let norm = normalize_url(&item.feed_url);
     let mut targets: Vec<i64> = Vec::new();
-    for s in subs.iter().filter(|s| db::normalize_url(&s.url) == norm) {
+    for s in subs.iter().filter(|s| normalize_url(&s.url) == norm) {
         if let Some(id) = greader::parse_feed_numeric_id(&s.id) {
             if !targets.contains(&id) {
                 targets.push(id);
             }
         }
     }
-    // 首次解析到的已验证 id 先落库（重启/换代/换号后的重试直接采用；写入按
-    // account_key+generation 严格限定作用域）。列表成功但无同 URL id 时不持久化。
     if item.resolved_remote_id.is_none() {
         if let Some(&first) = targets.first() {
             let generation = session.generation;
             let resolved_item = item.clone();
             let stored = crate::state::database_work(db.clone(), move |conn| {
-                let _writer = db::writer_guard(conn)?;
+                let _writer = writer_guard(conn)?;
                 Ok((|| {
                     let item = &resolved_item;
                     if SyncSession::ensure_generation(conn, generation).is_err() {
@@ -1195,12 +900,10 @@ async fn exec_unsubscribe_recovery(
                         );
                         return Err(OutboxOutcome::Skipped);
                     }
-                    match db::advance_unsubscribe_resolution(conn, item.id, generation, first) {
+                    match outbox::advance_unsubscribe_resolution(conn, item.id, generation, first) {
                         Ok(true) => Ok(true),
                         Ok(false) => {
-                            // 行已被替换/删除（新意图接管）：把已验证 id 结转替代行，
-                            // 避免远端孤儿；旧解析结果绝不推进不属于它的行。
-                            match db::adopt_remote_id_for_pending(
+                            match outbox::adopt_remote_id_for_pending(
                                 conn,
                                 &item.account_key,
                                 generation,
@@ -1358,10 +1061,9 @@ pub(super) async fn record_outbox_session_block(
     let summary = outbox_block_summary(err, session_endpoint, session_username);
     log::warn!("sync: 订阅写回被阻塞（会话构建失败）: {summary}");
     let marked = crate::state::database_work(db.clone(), move |conn| {
-        let _writer = db::writer_guard(conn)?;
+        let _writer = writer_guard(conn)?;
         match super::current_account(conn) {
-            Ok(Some(ctx)) => db::mark_outbox_session_blocked(conn, &ctx.key, &summary),
-            // 未配置：无账号身份可归属（B3 口径：未连接统计为空），不标记
+            Ok(Some(ctx)) => Ok(outbox::mark_session_blocked(conn, &ctx.key, &summary)?),
             Ok(None) => Ok(0),
             Err(e) => {
                 log::warn!("sync: 订阅 outbox 落账读取账号身份失败: {e}");
@@ -1415,9 +1117,10 @@ async fn mark_subscription_import_incomplete(
     let generation = session.generation;
     let account_key = account_key.to_owned();
     let marked = crate::state::database_work(db.clone(), move |conn| {
-        let _writer = db::writer_guard(conn)?;
+        let _writer = writer_guard(conn)?;
         SyncSession::ensure_generation(conn, generation)?;
-        Ok(db::mark_binding_incomplete(conn, &account_key))
+        Ok(sync_state::mark_binding_incomplete(conn, &account_key)
+            .map_err(crate::error::AppError::from))
     })
     .await?;
     if let Err(error) = marked {
@@ -1428,45 +1131,36 @@ async fn mark_subscription_import_incomplete(
     Ok(())
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn insert_remote_feed_bound(
     conn: &mut Connection,
+    account_key: &str,
     url: &str,
     site_url: Option<&str>,
     title: &str,
     folder_id: i64,
     remote_id: i64,
-) -> AppResult<Option<(i64, String, i64)>> {
-    let tx = crate::db::write_transaction(conn)?;
-    // insert_feed_origin_modes can reactivate a retained row. Establish creation from
-    // the actual pre-insert row, not from lifecycle_version==0 alone.
+) -> AppResult<Option<(i64, i64)>> {
+    let tx = write_transaction(conn)?;
+    let norm = normalize_url(url);
     let existed: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM feeds WHERE feed_url=?1)",
-        [url],
+        "SELECT EXISTS(SELECT 1 FROM feeds WHERE feed_url_norm=?1)",
+        [&norm],
         |row| row.get(0),
     )?;
-    let feed_id = db::insert_feed_origin_modes(
+    let result = feeds::upsert_remote_subscription(
         &tx,
+        account_key,
+        remote_id,
         url,
-        site_url,
         title,
-        None,
+        site_url,
         folder_id,
-        "inherit",
-        db::FeedAiMode::Inherit,
-        db::FeedAiMode::Inherit,
-        "remote",
-    )?;
-    db::set_feed_remote_id(&tx, feed_id, remote_id)?;
-    let (source_id, lifecycle): (String, i64) = tx.query_row(
-        "SELECT sync_id,lifecycle_version FROM feeds WHERE id=?1 AND active=1",
-        [feed_id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     tx.commit()?;
-    // The first remote binding now advances the same source lifecycle. Creation
-    // is proved by the transaction's absent pre-insert row, not a magic version.
-    Ok((!existed).then_some((feed_id, source_id, lifecycle)))
+    Ok(result
+        .and_then(|res| (!existed && res.created).then_some((res.feed_id, res.lifecycle_version))))
 }
 
 #[cfg(test)]
@@ -1475,11 +1169,11 @@ mod discovery_receipt_tests {
 
     #[test]
     fn only_successful_first_creation_produces_a_source_receipt() {
-        let mut conn = Connection::open_in_memory().unwrap();
-        db::MIGRATIONS.to_latest(&mut conn).unwrap();
-        let folder = db::create_folder(&conn, "receipt", "article").unwrap();
-        let (id, token, version) = insert_remote_feed_bound(
+        let mut conn = crate::storage::open_in_memory().unwrap();
+        let folder = folders::create(&conn, "receipt", ContentLayout::Article).unwrap();
+        let (id, version) = insert_remote_feed_bound(
             &mut conn,
+            "acc",
             "https://receipt.invalid/new",
             None,
             "new",
@@ -1489,10 +1183,10 @@ mod discovery_receipt_tests {
         .unwrap()
         .unwrap();
         assert_eq!(version, 1, "first remote binding advances source identity");
-        assert!(!token.is_empty());
-        db::delete_feed(&conn, id).unwrap();
+        feeds::retire_remote_unsubscribed(&conn, id).unwrap();
         assert!(insert_remote_feed_bound(
             &mut conn,
+            "acc",
             "https://receipt.invalid/new",
             None,
             "revived",
@@ -1502,12 +1196,13 @@ mod discovery_receipt_tests {
         .unwrap()
         .is_none());
         conn.execute_batch(
-            "CREATE TRIGGER receipt_binding_failure BEFORE UPDATE OF remote_id ON feeds
+            "CREATE TRIGGER receipt_binding_failure BEFORE INSERT ON feeds
             WHEN NEW.remote_id=11 BEGIN SELECT RAISE(ABORT,'receipt binding failed'); END;",
         )
         .unwrap();
         assert!(insert_remote_feed_bound(
             &mut conn,
+            "acc",
             "https://receipt.invalid/failed",
             None,
             "failed",
@@ -1515,7 +1210,13 @@ mod discovery_receipt_tests {
             11
         )
         .is_err());
-        let created: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM feeds WHERE feed_url='https://receipt.invalid/failed')", [], |row| row.get(0)).unwrap();
+        let created: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM feeds WHERE feed_url='https://receipt.invalid/failed')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
         assert!(
             !created,
             "a failed binding transaction cannot expose a new-source receipt or row"
@@ -1524,8 +1225,7 @@ mod discovery_receipt_tests {
 
     #[tokio::test]
     async fn pull_worker_stale_restores_report_before_terminating() {
-        let mut conn = Connection::open_in_memory().unwrap();
-        db::MIGRATIONS.to_latest(&mut conn).unwrap();
+        let conn = crate::storage::open_in_memory().unwrap();
         let database = Arc::new(Mutex::new(conn));
         let mut report = SyncReport {
             pulled_feeds: 7,
@@ -1548,11 +1248,8 @@ fn prune_historical_unbound_remote_orphans(
     remote_urls: &[String],
     report: &mut SyncReport,
 ) -> bool {
-    let remote: std::collections::HashSet<String> = remote_urls
-        .iter()
-        .map(|url| db::normalize_url(url))
-        .collect();
-    let candidates = match db::unbound_remote_feeds(conn) {
+    let remote: HashSet<String> = remote_urls.iter().map(|url| normalize_url(url)).collect();
+    let candidates = match feeds::unbound_remote_feeds(conn) {
         Ok(v) => v,
         Err(e) => {
             report.errors.push(format!(
@@ -1561,14 +1258,14 @@ fn prune_historical_unbound_remote_orphans(
             return false;
         }
     };
-    for (feed_id, feed_url) in candidates {
-        if remote.contains(&db::normalize_url(&feed_url)) {
+    for feed in candidates {
+        if remote.contains(&feed.feed_url_norm) {
             continue;
         }
-        if let Err(e) = db::delete_feed(conn, feed_id) {
+        if let Err(e) = feeds::retire_remote_unsubscribed(conn, feed.id) {
             report
                 .errors
-                .push(format!("历史未绑定远端源 {} 清理失败: {e}", feed_url));
+                .push(format!("历史未绑定远端源 {} 清理失败: {e}", feed.feed_url));
             return false;
         }
     }
@@ -1630,30 +1327,19 @@ pub(super) async fn pull_feeds(
     let imported =
         subscription_database_work(db, report, move |conn, report| -> AppResult<Option<bool>> {
         let account_key = folder_key;
-        let writer = db::writer_guard(conn)?;
-        // OPT-006：建分类是回写边界——响应在途期间账号被切换则整段丢弃。
+        let writer = writer_guard(conn)?;
         SyncSession::ensure_generation(conn, generation)?;
-        // 分类规范化收口在 greader::category_name（OPT-004）：
-        // Miniflux folder tag 带 label；FreshRSS folder tag 只有 {id,type:folder}
-        // （从 user/.../label/ 后缀取名）；state tag（含 org.freshrss/main）一律不成目录。
-        // Note: 分类识别规则必须与固定上游源码一致 — 见 .agents/notes/implemented/architecture/2026-10-08-Reader适配的鉴权与分类契约.md
         let remote_labels: Vec<String> = remote_tags
             .iter()
             .filter_map(|t| greader::category_name(&t.id, t.label.as_deref(), t.r#type.as_deref()))
             .collect();
-        // A-4 / B2-4：分类墓碑——改名/删除过的 label 不复活；远端已不再列出即清
-        // 墓碑（只清**当前账号**的，见 db::folders 墓碑段）。
-        // 失败关闭：墓碑读取/回收或账号身份读取**任一失败 = 状态未知**——不得按
-        // 空集合继续（空集合会把已改名/删除的分类按远端旧 label 复活，并静默丢弃
-        // 当前账号的墓碑），记同步错误并跳过本轮分类与订阅导入（订阅导入依赖
-        // label → folder 映射，映射不可信时不写任何依赖它的本地状态）。
         let active = match active_folder_tombstones(conn, &account_key, &remote_labels) {
             Ok(v) => v,
             Err(e) => {
                 report.errors.push(format!(
                     "分类墓碑读取/回收失败，本轮跳过分类与订阅导入（fail-closed，保留原值待重试）: {e}"
                 ));
-                if let Err(mark_err) = db::mark_binding_incomplete(conn, &account_key) {
+                if let Err(mark_err) = sync_state::mark_binding_incomplete(conn, &account_key) {
                     report.errors.push(format!(
                         "分类墓碑失败后写入绑定不完整 marker 失败: {mark_err}"
                     ));
@@ -1663,12 +1349,12 @@ pub(super) async fn pull_feeds(
         };
         drop(writer);
         for label in &remote_labels {
-            let _writer = db::writer_guard(conn)?;
+            let _writer = writer_guard(conn)?;
             SyncSession::ensure_generation(conn, generation)?;
             if active.iter().any(|t| t == label) {
-                continue; // 本地已改名/删除：不按远端旧 label 复活目录
+                continue;
             }
-            let existing = match db::find_folder_by_name(conn, label) {
+            let existing = match folders::find_by_name(conn, label) {
                 Ok(v) => v,
                 Err(e) => {
                     import_incomplete = true;
@@ -1679,10 +1365,13 @@ pub(super) async fn pull_feeds(
                 }
             };
             if existing.is_none() {
-                // TASK-056 修复轮 1（审查 FINDING 3）：此前是 `let _ = create_folder(...)`。
-                // 静默失败会让后续 find_folder_by_name 落空 → 该分类下的订阅被改挂「未分类」，
-                // **用户的目录结构无声丢失**——与本任务修复的外键缺陷同族。
-                if let Err(e) = db::create_remote_folder(conn, label, "article") {
+                if let Err(e) = folders::create_with_origin(
+                    conn,
+                    label,
+                    ContentLayout::Article,
+                    EntityOrigin::Remote,
+                    None,
+                ) {
                     import_incomplete = true;
                     report
                         .errors
@@ -1699,40 +1388,36 @@ pub(super) async fn pull_feeds(
     }
 
     // 锁内：订阅按 URL 碰撞合并
+    let sub_account_key = account_key.clone();
     let imported = subscription_database_work(
         db,
         report,
         move |conn, report| -> AppResult<Option<(bool, bool, Vec<greader::Subscription>)>> {
-            let writer = db::writer_guard(conn)?;
-            // OPT-006：绑定/建源也是回写边界——代际失配整段丢弃（不建源、不绑定）。
+            let writer = writer_guard(conn)?;
             SyncSession::ensure_generation(conn, generation)?;
-            // A-1 + OPT-008A R1/R2：本地已删除（墓碑）的订阅不复活；远端列表已不含的
-            // 墓碑可清除。匹配/收敛必须跨算法版本兼容（旧算法键在 legacy 命名空间，
-            // 见 db::feeds 墓碑段），不能在 subscriptions 里重算或混用算法。
-            // R2：墓碑读取/清理任何错误 = 状态未知——本轮停止订阅导入并记入 report，
-            // setting 原值保留（修复后下一轮自然重试）；绝不能把「未知」当「空表」
-            // 放行导入（会复活用户已删除的订阅）。
             let remote_urls: Vec<String> = remote_subs.iter().map(|rf| rf.url.clone()).collect();
             let tombstones_known = match (|| -> AppResult<()> {
-                let mut tombstone_urls = remote_urls.clone();
-                let remote_ids: std::collections::HashSet<i64> = remote_subs
+                let mut present_norms: HashSet<String> =
+                    remote_urls.iter().map(|u| normalize_url(u)).collect();
+                let remote_ids: HashSet<i64> = remote_subs
                     .iter()
                     .filter_map(|rf| greader::parse_feed_numeric_id(&rf.id))
                     .collect();
-                // A stable remote ID still present under a changed URL has not confirmed deletion.
-                // Keep the old local URL tombstone until that identity is actually absent.
-                let mut stmt = conn.prepare(
-                    "SELECT remote_id,feed_url FROM feeds WHERE active=0 AND remote_id IS NOT NULL",
-                )?;
-                let rows =
-                    stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
-                for row in rows {
-                    let (remote_id, url) = row?;
+                for (remote_id, url_norm) in feeds::inactive_remote_bindings(conn)? {
                     if remote_ids.contains(&remote_id) {
-                        tombstone_urls.push(url);
+                        present_norms.insert(url_norm);
                     }
                 }
-                db::prune_feed_tombstones(conn, &tombstone_urls)
+                tombstones::prune_absent_feeds(
+                    conn,
+                    &sub_account_key,
+                    &present_norms,
+                    &remote_ids,
+                )?;
+                if !sub_account_key.is_empty() {
+                    tombstones::prune_absent_feeds(conn, "", &present_norms, &remote_ids)?;
+                }
+                Ok(())
             })() {
                 Ok(()) => true,
                 Err(e) => {
@@ -1748,16 +1433,28 @@ pub(super) async fn pull_feeds(
             }
             drop(writer);
             for rf in &remote_subs {
-                let _writer = db::writer_guard(conn)?;
+                let _writer = writer_guard(conn)?;
                 SyncSession::ensure_generation(conn, generation)?;
                 if import_incomplete || !tombstones_known {
                     subscriptions_exhausted = false;
-                    break; // 状态未知/已有失败：停止后续订阅写入
+                    break;
                 }
-                match db::feed_url_tombstoned(conn, &rf.url) {
-                    // known tombstone 是用户本机主动删除的预期 continue，不计 incomplete。
-                    Ok(true) => continue,
-                    Ok(false) => {}
+                let url_norm = normalize_url(&rf.url);
+                let remote_feed_id_opt = greader::parse_feed_numeric_id(&rf.id);
+                let is_tombstoned = match tombstones::contains_feed(
+                    conn,
+                    &sub_account_key,
+                    &url_norm,
+                    remote_feed_id_opt,
+                )
+                .and_then(|found| {
+                    if found || sub_account_key.is_empty() {
+                        Ok(found)
+                    } else {
+                        tombstones::contains_feed(conn, "", &url_norm, remote_feed_id_opt)
+                    }
+                }) {
+                    Ok(v) => v,
                     Err(e) => {
                         import_incomplete = true;
                         subscriptions_exhausted = false;
@@ -1766,8 +1463,11 @@ pub(super) async fn pull_feeds(
                         ));
                         break;
                     }
+                };
+                if is_tombstoned {
+                    continue;
                 }
-                let Some(remote_feed_id) = greader::parse_feed_numeric_id(&rf.id) else {
+                let Some(remote_feed_id) = remote_feed_id_opt else {
                     import_incomplete = true;
                     report.errors.push(format!(
                         "远端订阅 {} 缺少可绑定的数字 feed id（保留原值待重试）",
@@ -1775,16 +1475,72 @@ pub(super) async fn pull_feeds(
                     ));
                     continue;
                 };
-                // 稳定远端 ID 优先；弱 URL 仅兜底未绑定源。元数据与绑定同事务，
-                // 唯一 URL 冲突不能改绑或删旧建新。
-                let local_feed = match db::match_remote_feed(
+                let remote_folder_label = rf.categories.iter().find_map(|c| {
+                    greader::category_name(&c.id, c.label.as_deref(), c.r#type.as_deref())
+                });
+                let folder_id: i64 = match remote_folder_label.as_deref() {
+                    Some(label) => match folders::find_by_name(conn, label) {
+                        Ok(Some(folder)) => folder.id,
+                        Ok(None) => match folders::ensure_uncategorized(conn, EntityOrigin::Remote)
+                        {
+                            Ok(fid) => fid,
+                            Err(e) => {
+                                import_incomplete = true;
+                                report
+                                    .errors
+                                    .push(format!("订阅 {} 建目录失败: {e}", rf.url));
+                                continue;
+                            }
+                        },
+                        Err(e) => {
+                            import_incomplete = true;
+                            report
+                                .errors
+                                .push(format!("订阅 {} 本地目录读取失败: {e}", rf.url));
+                            continue;
+                        }
+                    },
+                    None => match folders::ensure_uncategorized(conn, EntityOrigin::Remote) {
+                        Ok(fid) => fid,
+                        Err(e) => {
+                            import_incomplete = true;
+                            report
+                                .errors
+                                .push(format!("订阅 {} 建目录失败: {e}", rf.url));
+                            continue;
+                        }
+                    },
+                };
+                let existed: bool = conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM feeds WHERE remote_id=?1 OR feed_url_norm=?2)",
+                        rusqlite::params![remote_feed_id, url_norm],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(false);
+                match feeds::upsert_remote_subscription(
                     conn,
+                    &sub_account_key,
                     remote_feed_id,
                     &rf.url,
                     &rf.title,
                     rf.html_url.as_deref(),
+                    folder_id,
                 ) {
-                    Ok(v) => v,
+                    Ok(Some(res)) => {
+                        if res.created {
+                            report.pulled_feeds += 1;
+                            if !existed {
+                                report
+                                    .discovered_sources
+                                    .entry(res.feed_id)
+                                    .or_insert(res.lifecycle_version);
+                            }
+                        } else {
+                            report.feeds_data_changed |= res.changed;
+                        }
+                    }
+                    Ok(None) => {}
                     Err(e) => {
                         import_incomplete = true;
                         report.errors.push(format!(
@@ -1793,92 +1549,9 @@ pub(super) async fn pull_feeds(
                         ));
                         continue;
                     }
-                };
-                // 分类归属：subscription 的第一个分类 category。
-                // FreshRSS 的 category 形如 {id:"user/-/label/名", label:"名"}——**没有 type**，
-                // 靠 id 的 label 前缀识别；Miniflux 仍是 type:folder。规则同 tag/list 收口在
-                // greader::category_name。
-                let remote_folder_label = rf.categories.iter().find_map(|c| {
-                    greader::category_name(&c.id, c.label.as_deref(), c.r#type.as_deref())
-                });
-                match local_feed {
-                    Some((_lid, changed)) => {
-                        report.feeds_data_changed |= changed;
-                    }
-                    None => {
-                        // 本地没有 → 建本地 feed（挂到远端分类对应的本地 folder）
-                        //
-                        // 目录兜底（TASK-056）：远端无分类（或 label 在本地找不到）时必须挂到一个
-                        // **真实存在**的 folder。此前是 `get_first_folder_id().unwrap_or(1)`，
-                        // 而新装应用 folders 表为空 → 硬编码的 1 指向不存在目录 →
-                        // `feeds.folder_id REFERENCES folders(id)` 外键违约（连接开启了
-                        // `PRAGMA foreign_keys=ON`）→ 插入失败。改用既有
-                        // `ensure_uncategorized_folder`（不存在则创建「未分类」），保证外键成立。
-                        let folder_id: i64 = match remote_folder_label.as_deref() {
-                            Some(label) => match db::find_folder_by_name(conn, label) {
-                                Ok(Some(fid)) => fid,
-                                Ok(None) => match db::ensure_remote_uncategorized_folder(conn) {
-                                    Ok(fid) => fid,
-                                    Err(e) => {
-                                        import_incomplete = true;
-                                        report
-                                            .errors
-                                            .push(format!("订阅 {} 建目录失败: {e}", rf.url));
-                                        continue;
-                                    }
-                                },
-                                Err(e) => {
-                                    import_incomplete = true;
-                                    report
-                                        .errors
-                                        .push(format!("订阅 {} 本地目录读取失败: {e}", rf.url));
-                                    continue;
-                                }
-                            },
-                            None => match db::ensure_remote_uncategorized_folder(conn) {
-                                Ok(fid) => fid,
-                                Err(e) => {
-                                    import_incomplete = true;
-                                    report
-                                        .errors
-                                        .push(format!("订阅 {} 建目录失败: {e}", rf.url));
-                                    continue;
-                                }
-                            },
-                        };
-                        let inserted = insert_remote_feed_bound(
-                            conn,
-                            &rf.url,
-                            rf.html_url.as_deref(),
-                            &rf.title,
-                            folder_id,
-                            remote_feed_id,
-                        );
-                        // TASK-056：失败必须可见。此前是无 else 的 `if let Ok(fid)`，
-                        // 错误被静默吞掉、report.errors 保持为空，前端仍提示「已拉取订阅源」
-                        // 「后端同步完成」——用户看到成功、实际零订阅。
-                        match inserted {
-                            Ok(created) => {
-                                report.pulled_feeds += 1;
-                                if let Some((id, source_id, lifecycle)) = created {
-                                    report
-                                        .discovered_sources
-                                        .entry(id)
-                                        .or_insert((source_id, lifecycle));
-                                }
-                            }
-                            Err(e) => {
-                                import_incomplete = true;
-                                report.errors.push(format!(
-                                    "拉取订阅 {} 建本地并绑定失败（事务已回滚）: {e}",
-                                    rf.url
-                                ));
-                            }
-                        }
-                    }
                 }
             }
-            let _writer = db::writer_guard(conn)?;
+            let _writer = writer_guard(conn)?;
             SyncSession::ensure_generation(conn, generation)?;
             if !prune_historical_unbound_remote_orphans(conn, &remote_urls, report) {
                 import_incomplete = true;
@@ -1927,147 +1600,116 @@ pub(super) async fn pull_feeds(
     let delete_key = account_key.clone();
     let deleted =
         subscription_database_work(db, report, move |conn, report| -> AppResult<Option<bool>> {
-        let account_key = delete_key;
-        let writer = db::writer_guard(conn)?;
-        // OPT-006：远端退订对账的本地删除是回写边界——代际失配时整段跳过
-        //（换号后新账号的订阅列表与本轮旧响应无对应关系，绝不能删）。
-        SyncSession::ensure_generation(conn, generation)?;
-        let remote_id_set: std::collections::HashSet<i64> = remote_subs
-            .iter()
-            .filter_map(|rf| greader::parse_feed_numeric_id(&rf.id))
-            .collect();
-        // 查询失败不阻塞本轮（订阅层是尽力而为）：记错误并跳过删除段
-        let candidates: Vec<(i64, String, i64)> = match conn
-            .prepare(
-                "SELECT id, feed_url, remote_id FROM feeds WHERE active = 1 AND origin = 'remote' AND remote_id IS NOT NULL",
-            )
-            .and_then(|mut stmt| {
-                let rows =
-                    stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))?;
-                rows.collect::<Result<Vec<_>, _>>()
-            }) {
-            Ok(v) => v,
-            Err(e) => {
-                import_incomplete = true;
-                report
-                    .errors
-                    .push(format!("远端退订对账：读取候选源失败，本轮跳过删除: {e}"));
-                Vec::new()
-            }
-        };
-        // 队列里仍有未推送变更的源——这些源本轮不删。
-        //
-        // 两条来源都要覆盖（TASK-075 独立审查 FINDING：只查 feed_url 会漏判）：
-        //  ① feed_url 非空的队项（本地新增/订阅类变更，直接按 URL 记账）；
-        //  ② **article 级队项**（read/unread/star/unstar 由 commands/articles.rs 的
-        //     record_read_state / record_star_state / mark_all_read 入队，这些行的
-        //     feed_url 恒为 NULL，只能经 articles.feed_id 反查所属源）。
-        // 只查 ① 时，离线期间「标星/已读但未推送」的源会被远端退订连源带文章一起删掉，
-        // 未推送状态也被静默丢弃——正是本保护要防的静默数据丢失。
-        //
-        // B1-R3 复审（P3-4 fail-closed / P2-3 账号限定）：
-        // - 保护集合读取**任一** prepare/query/row 错误 = 状态未知 → 记同步错误并
-        //   跳过本轮删除对账；绝不能把「未知」当「空集合」继续删除（会误删本地订阅）；
-        // - 订阅写回 outbox 只计**当前同步账号**的 pending 意图：异账号的暂停行
-        //   不得保护本账号快照（否则换号后本账号的远端删除对账永久失效）。
-        // Note: 保护集合的账号限定与 fail-closed — 见 .agents/notes/implemented/architecture/2026-10-14-订阅写回outbox执行器.md
-        let account_key = match super::current_account(conn) {
-            Ok(Some(ctx)) => ctx.key,
-            Ok(None) => {
-                report
-                    .errors
-                    .push("远端退订对账：当前无同步账号身份，本轮跳过删除（fail-closed）".into());
-                if let Err(mark_err) = db::mark_binding_incomplete(conn, &account_key) {
-                    report
-                        .errors
-                        .push(format!("写入绑定不完整 marker 失败: {mark_err}"));
-                }
-                return Ok(None);
-            }
-            Err(e) => {
-                report.errors.push(format!(
-                    "远端退订对账：读取同步账号身份失败，本轮跳过删除（fail-closed）: {e}"
-                ));
-                if let Err(mark_err) = db::mark_binding_incomplete(conn, &account_key) {
-                    report
-                        .errors
-                        .push(format!("写入绑定不完整 marker 失败: {mark_err}"));
-                }
-                return Ok(None);
-            }
-        };
-        // 批量时点的保护集合快照（writer 锁内读取）。writer 锁随即释放，到
-        // 逐源删除之间本地可能新增未推送意图——删除段对每个候选源另有 TOCTOU
-        // 复检兜底（见循环内注释），两处查询不是重复。
-        let pending_feed_ids = match pending_protected_feed_ids(conn, &account_key) {
-            Ok(v) => v,
-            Err(e) => {
-                report.errors.push(format!(
-                    "远端退订对账：读取本地未推送保护集合失败，本轮跳过删除（fail-closed）: {e}"
-                ));
-                let marker = db::mark_binding_incomplete(conn, &account_key);
-                if let Err(mark_err) = marker {
-                    report
-                        .errors
-                        .push(format!("写入绑定不完整 marker 失败: {mark_err}"));
-                }
-                return Ok(None);
-            }
-        };
-        drop(writer);
-        for (feed_id, feed_url, remote_id) in candidates {
-            let _writer = db::writer_guard(conn)?;
+            let account_key = delete_key;
+            let writer = writer_guard(conn)?;
             SyncSession::ensure_generation(conn, generation)?;
-            if remote_id_set.contains(&remote_id) {
-                continue; // 远端仍订阅：保留
-            }
-            // TOCTOU 复检，不是上面快照的重复查询：从批量读取到逐源删除之间，
-            // 本地可能新增未推送意图（含文章级队项）——只有此刻重查才能看见；
-            // 两处合并会重开「本地有未推送变更仍被误删」的窗口。
-            let now_protected = match pending_protected_feed_ids(conn, &account_key) {
-                Ok(ids) => ids.contains(&feed_id),
-                Err(error) => {
-                    import_incomplete = true;
-                    report.errors.push(format!(
-                        "远端已退订、读取本地源 {feed_url} 的未推送保护失败，本轮保留该源: {error}"
-                    ));
-                    continue;
-                }
-            };
-            if pending_feed_ids.contains(&feed_id) || now_protected {
-                continue; // ④ 本地变更未推送（含 article 级）：不删，等回传后再收敛
-            }
-            match db::delete_feed(conn, feed_id) {
-                Ok(()) => {
-                    report.removed_feeds += 1;
-                    log::info!(
-                        "pull_feeds: removed locally-deleted remote subscription {feed_url}"
-                    );
-                }
+            let remote_id_set: HashSet<i64> = remote_subs
+                .iter()
+                .filter_map(|rf| greader::parse_feed_numeric_id(&rf.id))
+                .collect();
+            let candidates: Vec<(i64, String, i64)> = match feeds::list_active_remote_origin(conn) {
+                Ok(list) => list
+                    .into_iter()
+                    .filter_map(|f| f.remote_id.map(|rid| (f.id, f.feed_url, rid)))
+                    .collect(),
                 Err(e) => {
                     import_incomplete = true;
                     report
                         .errors
-                        .push(format!("远端已退订、删除本地源 {feed_url} 失败: {e}"));
+                        .push(format!("远端退订对账：读取候选源失败，本轮跳过删除: {e}"));
+                    Vec::new()
+                }
+            };
+            let account_key = match super::current_account(conn) {
+                Ok(Some(ctx)) => ctx.key,
+                Ok(None) => {
+                    report.errors.push(
+                        "远端退订对账：当前无同步账号身份，本轮跳过删除（fail-closed）".into(),
+                    );
+                    if let Err(mark_err) = sync_state::mark_binding_incomplete(conn, &account_key) {
+                        report
+                            .errors
+                            .push(format!("写入绑定不完整 marker 失败: {mark_err}"));
+                    }
+                    return Ok(None);
+                }
+                Err(e) => {
+                    report.errors.push(format!(
+                        "远端退订对账：读取同步账号身份失败，本轮跳过删除（fail-closed）: {e}"
+                    ));
+                    if let Err(mark_err) = sync_state::mark_binding_incomplete(conn, &account_key) {
+                        report
+                            .errors
+                            .push(format!("写入绑定不完整 marker 失败: {mark_err}"));
+                    }
+                    return Ok(None);
+                }
+            };
+            let pending_feed_ids = match pending_protected_feed_ids(conn, &account_key) {
+                Ok(v) => v,
+                Err(e) => {
+                    report.errors.push(format!(
+                    "远端退订对账：读取本地未推送保护集合失败，本轮跳过删除（fail-closed）: {e}"
+                ));
+                    if let Err(mark_err) = sync_state::mark_binding_incomplete(conn, &account_key) {
+                        report
+                            .errors
+                            .push(format!("写入绑定不完整 marker 失败: {mark_err}"));
+                    }
+                    return Ok(None);
+                }
+            };
+            drop(writer);
+            for (feed_id, feed_url, remote_id) in candidates {
+                let _writer = writer_guard(conn)?;
+                SyncSession::ensure_generation(conn, generation)?;
+                if remote_id_set.contains(&remote_id) {
+                    continue;
+                }
+                let now_protected = match pending_protected_feed_ids(conn, &account_key) {
+                    Ok(ids) => ids.contains(&feed_id),
+                    Err(error) => {
+                        import_incomplete = true;
+                        report.errors.push(format!(
+                        "远端已退订、读取本地源 {feed_url} 的未推送保护失败，本轮保留该源: {error}"
+                    ));
+                        continue;
+                    }
+                };
+                if pending_feed_ids.contains(&feed_id) || now_protected {
+                    continue;
+                }
+                match feeds::retire_remote_unsubscribed(conn, feed_id) {
+                    Ok(()) => {
+                        report.removed_feeds += 1;
+                        log::info!(
+                            "pull_feeds: removed locally-deleted remote subscription {feed_url}"
+                        );
+                    }
+                    Err(e) => {
+                        import_incomplete = true;
+                        report
+                            .errors
+                            .push(format!("远端已退订、删除本地源 {feed_url} 失败: {e}"));
+                    }
                 }
             }
-        }
-        Ok(Some(import_incomplete))
-    })
-    .await??;
+            Ok(Some(import_incomplete))
+        })
+        .await??;
     match deleted {
         Some(incomplete) => import_incomplete = incomplete,
         None => return Ok(()),
     }
 
     subscription_database_work(db, report, move |conn, report| -> AppResult<()> {
-        let _writer = db::writer_guard(conn)?;
+        let _writer = writer_guard(conn)?;
         SyncSession::ensure_generation(conn, generation)?;
         let should_mark = import_incomplete || !subscriptions_exhausted;
         let marker = if should_mark {
-            db::mark_binding_incomplete(conn, &account_key)
+            sync_state::mark_binding_incomplete(conn, &account_key)
         } else {
-            db::clear_binding_incomplete(conn, &account_key)
+            sync_state::clear_binding_incomplete(conn, &account_key)
         };
         if let Err(e) = marker {
             report.errors.push(format!(
@@ -2085,67 +1727,38 @@ pub(super) async fn pull_feeds(
     Ok(())
 }
 
-/// 分类墓碑的「回收 + 读取」单点（fail-closed，B2-4）：先按当前账号回收远端
-/// 已不再列出的墓碑（写），再返回当前账号生效的 label 集合（本账号 + 无归属的
-/// 空 key 墓碑）。任一读写失败原样上抛——调用方必须记同步错误并跳过本轮分类/
-/// 订阅导入，不得把「状态未知」当「无墓碑」继续（会复活已改名/删除的分类）。
-///
-/// 异账号墓碑既不生效也不回收：换号后 B 的同名分类可以正常导入，回 A 时旧墓碑
-/// 仍防复活（跨账号隔离，见 db::folders 墓碑段）。
-// Note: 墓碑的账号隔离与读取失败关闭 — 见 .agents/notes/implemented/architecture/2026-10-14-分类墓碑账号隔离.md
 fn active_folder_tombstones(
     conn: &Connection,
     account_key: &str,
     remote_labels: &[String],
 ) -> AppResult<Vec<String>> {
-    db::prune_folder_tombstones(conn, account_key, remote_labels)?;
-    db::folder_tombstones_for(conn, account_key)
+    let present: HashSet<String> = remote_labels.iter().cloned().collect();
+    tombstones::prune_absent(conn, account_key, "folder", &present)?;
+    let mut out: Vec<String> = tombstones::list(conn, account_key)?
+        .into_iter()
+        .filter(|t| t.entity_kind == "folder")
+        .map(|t| t.entity_key)
+        .collect();
+    if !account_key.is_empty() {
+        for t in tombstones::list(conn, "")? {
+            if t.entity_kind == "folder" && !out.contains(&t.entity_key) {
+                out.push(t.entity_key);
+            }
+        }
+    }
+    Ok(out)
 }
 
-/// 删除对账的保护集合（fail-closed）：本地尚未回传变更的源 id 集合。
-///
-/// 覆盖三类尚未回传的变更：
-/// - `sync_queue` 的 article 级队项（经 articles.feed_id 反查所属源）；
-/// - `sync_queue` 的地址型队项；
-/// - **当前账号**（`account_key`）的订阅 outbox pending 意图——异账号暂停的行
-///   不属于本账号快照（B1-R3 复审 P2-3）。
-///
-/// 任一 prepare/query/row 错误**原样上抛**：调用方必须记同步错误并跳过本轮删除，
-/// 不得把「状态未知」当「无保护」继续删（B1-R3 复审 P3-4）。
-fn pending_protected_feed_ids(
-    conn: &Connection,
-    account_key: &str,
-) -> AppResult<std::collections::HashSet<i64>> {
-    let mut pending_feed_ids: std::collections::HashSet<i64> = conn
-        .prepare(
-            "SELECT DISTINCT a.feed_id FROM sync_queue q
-             JOIN articles a ON a.id = q.article_id
-             WHERE q.article_id IS NOT NULL",
-        )?
-        .query_map([], |r| r.get::<_, i64>(0))?
-        .collect::<Result<std::collections::HashSet<_>, _>>()?;
-    let mut pending_urls: std::collections::HashSet<String> = conn
-        .prepare("SELECT DISTINCT feed_url FROM sync_queue WHERE feed_url IS NOT NULL")?
-        .query_map([], |r| r.get::<_, String>(0))?
-        .map(|row| row.map(|u| db::normalize_url(&u)))
-        .collect::<Result<std::collections::HashSet<_>, _>>()?;
-    for row in conn
-        .prepare(
-            "SELECT DISTINCT feed_url FROM subscription_outbox
-              WHERE status = 'pending' AND account_key = ?1",
-        )?
-        .query_map(rusqlite::params![account_key], |r| r.get::<_, String>(0))?
-    {
-        pending_urls.insert(db::normalize_url(&row?));
-    }
-    // 地址型队项还要能匹配到具体的源，统一折算成 feed_id，供下面单条件判断
+fn pending_protected_feed_ids(conn: &Connection, account_key: &str) -> AppResult<HashSet<i64>> {
+    let mut pending_feed_ids = sync_state::pending_article_feed_ids(conn)?;
+    let pending_urls = outbox::pending_feed_url_norms(conn, account_key)?;
     if !pending_urls.is_empty() {
         for row in conn
-            .prepare("SELECT id, feed_url FROM feeds")?
+            .prepare("SELECT id, feed_url_norm FROM feeds")?
             .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
         {
-            let (id, url) = row?;
-            if pending_urls.contains(&db::normalize_url(&url)) {
+            let (id, norm) = row?;
+            if pending_urls.contains(&norm) {
                 pending_feed_ids.insert(id);
             }
         }

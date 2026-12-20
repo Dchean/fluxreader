@@ -3,7 +3,7 @@
 //! 后端：Miniflux（新版原生支持 Google Reader 兼容层 + Fever API）。
 //! 本模块实现 Google Reader 协议；Fever 客户端由 `fever.rs` 实现，
 //! 上层按当前同步账户选择对应协议。
-//! 认证（OPT-004 起，契约见 `.agents/notes/implemented/architecture/2026-10-08-Reader适配的鉴权与分类契约.md`）：
+//! 认证（OPT-004 起，契约见 `.agents/decisions.md`）：
 //! 两步 ClientLogin 换取 auth token；**所有** API 请求一致携带
 //! `Authorization: GoogleLogin auth=<auth>`（GET 与 POST 都带——FreshRSS 靠它设用户上下文），
 //! 表单参数 `T` 则用写操作专用 action token（`GET /reader/api/0/token` 换取并缓存；
@@ -107,7 +107,7 @@ pub struct CategoryRef {
 
 /// 标签列表（tag/list 响应）
 /// Note: 缺 `tags` 是协议错误，显式空数组才代表权威空集 — 见
-/// `.agents/notes/implemented/architecture/2026-11-13-同步写回与状态一致性.md`
+/// `.agents/decisions.md`
 #[derive(Debug, Deserialize)]
 pub struct TagListResponse {
     pub tags: Vec<TagRef>,
@@ -124,7 +124,7 @@ pub struct TagRef {
 
 /// 订阅列表（subscription/list 响应）。
 /// Note: 缺 `subscriptions` 是协议错误，显式空数组才代表权威空集 — 见
-/// `.agents/notes/implemented/architecture/2026-11-13-同步写回与状态一致性.md`
+/// `.agents/decisions.md`
 #[derive(Debug, Deserialize)]
 pub struct SubscriptionListResponse {
     pub subscriptions: Vec<Subscription>,
@@ -158,7 +158,7 @@ pub struct ItemContentsResponse {
 #[derive(Debug)]
 pub struct VerificationItems {
     pub items: Vec<ItemContent>,
-    /// Note: 零生产读者，仅测试/诊断载体（P2-6 删除唯一读者后成为只写字段）— 见 docs/audits.md 批 B 行，归口批 G 处置。
+    /// Note: 零生产读者，仅测试/诊断载体（P2-6 删除唯一读者后成为只写字段）— 见 .agents/decisions.md 批 B 行，归口批 G 处置。
     pub complete: bool,
 }
 
@@ -249,7 +249,11 @@ pub struct ItemContent {
     #[serde(default)]
     pub updated: i64,
     #[serde(default)]
+    pub canonical: Vec<LinkRef>,
+    #[serde(default)]
     pub alternate: Vec<LinkRef>,
+    #[serde(default, rename = "originId")]
+    pub origin_id: Option<String>,
     #[serde(default)]
     pub summary: Option<ContentBlock>,
     #[serde(default)]
@@ -551,7 +555,7 @@ impl GReaderClient {
     /// 401/403/5xx、空响应体、网络失败一律如实报错——不回退、不改猜 URL、不吞认证错误。
     /// 依据：已固定的两服务端上游源码都有 /token；404 之外的失败说明认证/服务异常，
     /// 回退会把真实故障伪装成另一种请求形态，掩盖问题。
-    // Note: T 与 auth 的职责分离、404-only 回退 — 见 .agents/notes/implemented/architecture/2026-10-08-Reader适配的鉴权与分类契约.md
+    // Note: T 与 auth 的职责分离、404-only 回退
     async fn action_token(&self) -> AppResult<&str> {
         self.action_token
             .get_or_try_init(|| async { self.fetch_action_token().await })
@@ -816,7 +820,7 @@ impl GReaderClient {
     /// 拉条目正文（按十进制 id，可重复）。返回 items 含状态/正文/enclosure。
     pub async fn item_contents(&self, ids: &[i64]) -> AppResult<Vec<ItemContent>> {
         let items = self.fetch_item_contents(ids).await?;
-        // Note: 正文按请求 ID 覆盖验证，重复/无关项不能掩盖缺条 — 见 .agents/notes/implemented/architecture/2026-11-13-同步写回与状态一致性.md
+        // Note: 正文按请求 ID 覆盖验证，重复/无关项不能掩盖缺条
         let requested: std::collections::HashSet<i64> = ids.iter().copied().collect();
         let returned: std::collections::HashSet<i64> = items
             .iter()
@@ -840,7 +844,7 @@ impl GReaderClient {
 
     /// 状态写回后的专用读回：保留响应是否覆盖全部请求 id 的完整性标记。
     // Note: ACK 不是应用成功；空/短响应只能进 inconclusive — 见
-    // .agents/notes/implemented/architecture/2026-11-13-同步写回与状态一致性.md
+    // .agents/decisions.md
     ///
     /// 与 [`Self::item_contents`] 的差别只在「短响应」的解释：拉取正文时缺条
     /// 是窗口截断，必须失败并保留游标；写后验证仍返回条目，但缺条只能记为
@@ -974,7 +978,7 @@ impl GReaderClient {
     /// `remove_label` 是编辑前的旧分类裸名：真实「移动分类」= `a` 加目标 +
     /// `r` 移除旧 label（只发 `a` 是**追加**分类，跨服务端会残留旧分类）；
     /// 非目标 label 不受影响（不发送即不触碰）。
-    // Note: `a`/`r` 的完整 stream id 形态 — 见 .agents/notes/implemented/architecture/2026-10-08-Reader适配的鉴权与分类契约.md
+    // Note: `a`/`r` 的完整 stream id 形态
     pub async fn edit_subscription(
         &self,
         feed_numeric_id: i64,
@@ -1012,7 +1016,7 @@ impl GReaderClient {
 /// 与条目 id 解析（[`parse_item_id`]，经 `sync/entries.rs::item_numeric_id`）是
 /// **两个协议形态**、不共用也不互为副本：这里只认 `feed/<十进制>` 前缀，条目
 /// 解析另有「长格式 tag 尾十六进制 / 无前缀纯十进制」规则（OPT-017F 逐一核对，
-/// 不收敛——见 .agents/notes/implemented/simplification/2026-11-13-零消费清理.md）。
+/// 不收敛—）。
 pub fn parse_feed_numeric_id(stream_id: &str) -> Option<i64> {
     stream_id.strip_prefix("feed/")?.parse().ok()
 }
@@ -1026,7 +1030,7 @@ pub fn parse_feed_numeric_id(stream_id: &str) -> Option<i64> {
 ///   **绝不按十六进制猜**——16 位纯数字（如 `"1791440000000000"`）若按十六进制
 ///   解释会静默落成另一个数字，remote_id 与状态全线错位。
 /// - 其余形态（无前缀且含非数字字符）返回 None：不猜、不靠 `len == 16` 试探。
-// Note: item id 按协议形状（前缀 hex / 无前缀十进制）解析，不按长度猜 — 见 .agents/notes/implemented/architecture/2026-10-08-Fever身份与历史回溯.md
+// Note: item id 按协议形状（前缀 hex / 无前缀十进制）解析，不按长度猜
 pub fn parse_item_id(id: &str) -> Option<i64> {
     const ITEM_TAG_PREFIX: &str = "tag:google.com,2005:reader/item/";
     if let Some(hex) = id.strip_prefix(ITEM_TAG_PREFIX) {
@@ -1098,7 +1102,7 @@ fn label_stream_id(name: &str) -> String {
 /// 缺 label 从 id 后缀解析）；其余（state tag、用户 tag）→ None。
 /// **普通 state tag 绝不能建目录**——`user/-/state/com.google/...` 与
 /// `user/-/state/org.freshrss/main` 都会在这里被挡掉。
-// Note: 分类识别规则与 FreshRSS/Miniflux 固定上游源码逐条对应 — 见 .agents/notes/implemented/architecture/2026-10-08-Reader适配的鉴权与分类契约.md
+// Note: 分类识别规则与 FreshRSS/Miniflux 固定上游源码逐条对应
 pub fn category_name(id: &str, label: Option<&str>, type_: Option<&str>) -> Option<String> {
     let from_id = category_label_from_id(id);
     let is_category = type_ == Some("folder") || (type_.is_none() && from_id.is_some());

@@ -1,155 +1,105 @@
 //! commands 的 settings 领域子模块（TASK-044 从 commands.rs 按既有章节拆分，纯搬运）。
 
-use crate::db;
+use crate::contract::{
+    limits::MAX_IMAGE_FETCH_BYTES,
+    meta::{
+        APP_VERSION, BROWSER_USER_AGENT as IMAGE_UA, GITHUB_API_BASE, RELEASES_LATEST_PATH,
+        TRUSTED_RELEASES_URL,
+    },
+    BootstrapSettingsSchemaDto, DefaultPromptsDto, RetentionHealthPayload, RETENTION_HEALTH_EVENT,
+};
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
-use tauri::State;
+use crate::storage::{
+    backup::STARTUP_BACKUP_WARNING_KEY,
+    now_ms,
+    repo::{articles, contents, settings},
+    writer::write_transaction,
+};
+use tauri::{Emitter, State};
+
+const STARTUP_DATA_NOTICE_KEY: &str = "startup_data_notice";
 
 /* ============================================================
-Settings
+Bootstrap & Settings
 ============================================================ */
 
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppBootstrapDto {
+    pub app_version: String,
+    pub settings: serde_json::Value,
+    pub settings_schema: BootstrapSettingsSchemaDto,
+    pub default_prompts: DefaultPromptsDto,
+    pub startup_notices: Vec<String>,
+    pub retention_health: RetentionHealthPayload,
+}
+
+/// 原子加载应用首屏元数据与设置，并一次性消费 `startup_data_notice` 与 `backup_startup_warning`。
+pub fn load_app_bootstrap(conn: &rusqlite::Connection) -> AppResult<AppBootstrapDto> {
+    let tx = write_transaction(conn)?;
+    let mut startup_notices = Vec::new();
+    for key in [STARTUP_DATA_NOTICE_KEY, STARTUP_BACKUP_WARNING_KEY] {
+        if let Some(raw) = settings::get(&tx, key)? {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                startup_notices.push(trimmed.to_owned());
+            }
+            settings::remove(&tx, key)?;
+        }
+    }
+    let current_settings = settings::app_settings(&tx)?;
+    let retention_health = contents::retention_health(&tx)?;
+    tx.commit()?;
+    Ok(AppBootstrapDto {
+        app_version: APP_VERSION.to_string(),
+        settings: current_settings,
+        settings_schema: BootstrapSettingsSchemaDto::default(),
+        default_prompts: DefaultPromptsDto::default(),
+        startup_notices,
+        retention_health,
+    })
+}
+
 #[tauri::command]
-pub async fn get_setting(state: State<'_, AppState>, key: String) -> AppResult<Option<String>> {
-    crate::state::database_work(state.db.clone(), move |conn| read_setting(conn, &key)).await
+pub async fn app_bootstrap(state: State<'_, AppState>) -> AppResult<AppBootstrapDto> {
+    crate::state::database_work(state.db.clone(), |conn| load_app_bootstrap(conn)).await
 }
 
-/// 通用设置读取的真实实现（命令与单测/e2e 共用；单测无法构造 State）。
-/// B4 读侧收口：DPAPI 加密凭据键（ai_config / local_sync_password /
-/// miniflux_token / greader_password）不得经通用 IPC 读出——通用 get_setting
-/// 对落盘密文透明解密（db::get_setting），等于把静态加密的明文交回 webview；
-/// 前端被攻破或任何恶意 IPC 调用即拿走凭据。合法消费方走专用命令
-/// （get_ai_config / save_ai_config、本地资料库与 RSS 同步连接的后端内核）。
-// Note: 通用 IPC 敏感键收口 — 见 .agents/notes/implemented/architecture/2026-11-13-AI与设置边界.md
-pub fn read_setting(conn: &rusqlite::Connection, key: &str) -> AppResult<Option<String>> {
-    if crate::credentials::is_sensitive_key(key)
-        || key.starts_with("local_sync_peer_")
-        || key.starts_with("local_sync_own_")
-    {
-        return Err(sensitive_setting_rejected(key));
-    }
-    db::get_setting(conn, key)
+#[tauri::command]
+pub async fn get_app_settings(state: State<'_, AppState>) -> AppResult<serde_json::Value> {
+    crate::state::database_work(state.db.clone(), |conn| Ok(settings::app_settings(conn)?)).await
 }
 
-/// 敏感键通用读写被拒的统一错误（与账号生命周期拦截同码，语义同属
-/// 「通用设置命令不得触碰该键」；差别只在文案指向的专用流程）。
-fn sensitive_setting_rejected(key: &str) -> AppError {
-    AppError::new(
-        "protectedSetting",
-        format!(
-            "设置键「{key}」为加密凭据，禁止经通用设置命令读取/写入，请使用对应的专用设置页/命令"
-        ),
-    )
-}
-
-/// OPT-006：活动账号与同步进度键——通用 `set_setting` 不得改写。
-/// 这些都只能经专用命令修改（sync_save / sync_disconnect 在**同一事务**里
-/// 推进代际并做并发校验；连接建议必须经显式保存才能激活）：
-/// - 活动凭据四键：协议 / 地址 / 用户名 / 密码；
-/// - 代际与两类游标、Fever 历史状态、端点解析缓存：绕过写入会让在途会话的
-///   代际复核失真或让新账号继承旧进度；
-/// - 账号级订阅发现节流键：与游标同属同步内部状态，通用 IPC 不得改写；
-/// - 账号级绑定完整性 marker：跨 feeds/states 命令阻断条目窗口；
-/// - 待确认连接建议：由导入与专用保存/放弃命令管理。
-// Note: 通用 IPC 不得绕过账号生命周期（写入侧收口） — 见 .agents/notes/implemented/architecture/2026-10-08-账号会话与配置应用边界.md
-const PROTECTED_SETTING_KEYS: &[&str] = &[
-    "sync_protocol",
-    "greader_endpoint",
-    "greader_username",
-    "greader_password",
-    "sync_generation",
-    "sync_last_sync",
-    "sync_last_entry_id",
-    "sync_last_disconnected_account_key",
-    "fever_history_state",
-    "endpoint_resolved",
-    "pending_connection_config",
-    "pending_connection_serial",
-];
-
-/// 通用设置写入的真实实现（命令与单测共用；单测无法构造 State）。
-pub fn apply_setting(conn: &rusqlite::Connection, key: &str, value: &str) -> AppResult<()> {
-    if key == "app_settings" {
-        return Err(AppError::new(
-            "protectedSetting",
-            "普通设置必须通过字段补丁保存，不能整包覆盖其他设备的设置",
-        ));
-    }
-    // OPT-006：活动连接/代际/进度键必须走专用保存流程（含代际推进与并发校验），
-    // 通用写入是一条会绕过账号生命周期守卫的旁路——在此拒绝。
-    if key.starts_with("local_sync_")
-        || key.starts_with("github_")
-        || key.starts_with("config_sync_")
-        || PROTECTED_SETTING_KEYS.contains(&key)
-        || key.starts_with(db::ZERO_BINDING_DISCOVERY_KEY_PREFIX)
-        || key.starts_with(db::BINDING_INCOMPLETE_KEY_PREFIX)
-    {
-        return Err(AppError::new(
-            "protectedSetting",
-            format!("设置键「{key}」受账号生命周期保护，请使用「同步」设置页的保存/断开流程"),
-        ));
-    }
-    // B4 写侧收口：DPAPI 加密凭据键不得经通用 IPC 写入——合法保存只走专用
-    // 命令（save_ai_config、local_sync_connect、RSS 同步连接事务）。
-    if crate::credentials::is_sensitive_key(key) {
-        return Err(sensitive_setting_rejected(key));
-    }
-    db::set_setting(conn, key, value)?;
-    Ok(())
-}
-
-/// IPC patch keys are broader than the WebDAV allowlist: machine preferences
-/// remain local and RSS content mode remains a non-secret portable preference.
+/// IPC patch keys preserve device-local preferences and portable RSS settings.
 pub fn apply_app_settings_patch(
     conn: &rusqlite::Connection,
     patch: &serde_json::Value,
-) -> AppResult<String> {
-    let patch = patch
+) -> AppResult<serde_json::Value> {
+    let patch_obj = patch
         .as_object()
         .ok_or_else(|| AppError::new("validate", "设置补丁必须是对象"))?;
-    for (key, value) in patch {
-        db::validate_app_setting(key, value)?;
+    let updated = settings::patch(conn, patch).map_err(|err| {
+        if err.code == crate::contract::ErrorCode::Json {
+            AppError::new("invalidSettings", "本机设置内容损坏，补丁未保存")
+        } else {
+            AppError::from(err)
+        }
+    })?;
+    if patch_obj.contains_key("syncMode") {
+        let mode = updated["syncMode"].as_str().unwrap_or("follow_remote");
+        crate::scheduler::set_tray_refresh_mode(mode);
     }
-    let tx = crate::db::write_transaction(conn)?;
-    let raw = db::get_setting(&tx, "app_settings")?.unwrap_or_else(|| "{}".into());
-    let mut settings: serde_json::Value = serde_json::from_str(&raw)
-        .map_err(|_| AppError::new("invalidSettings", "本机设置内容损坏，补丁未保存"))?;
-    let object = settings
-        .as_object_mut()
-        .ok_or_else(|| AppError::new("invalidSettings", "本机设置不是对象，补丁未保存"))?;
-    crate::local_sync::logical::logical_settings(&tx, object)?;
-    let explicit = crate::local_sync::logical::capture_settings(&tx, patch)?;
-    object.extend(
-        patch
-            .iter()
-            .map(|(key, value)| (key.clone(), value.clone())),
-    );
-    let result = serde_json::to_string(&settings)?;
-    db::set_setting(&tx, "app_settings", &result)?;
-    crate::local_sync::logical::finish_explicit(&tx, explicit)?;
-    tx.commit()?;
-    if patch.contains_key("syncMode") {
-        crate::scheduler::set_tray_refresh_mode(settings["syncMode"].as_str().unwrap_or("direct"));
-    }
-    Ok(result)
+    Ok(updated)
 }
+
 #[tauri::command]
 pub async fn patch_app_settings(
     state: State<'_, AppState>,
     patch: serde_json::Value,
-) -> AppResult<String> {
-    let result = crate::state::database_work(state.db.clone(), move |conn| {
-        apply_app_settings_patch(conn, &patch)
-    })
-    .await?;
-    state.local_sync.notify_local_commit();
-    Ok(result)
-}
-
-#[tauri::command]
-pub async fn set_setting(state: State<'_, AppState>, key: String, value: String) -> AppResult<()> {
+) -> AppResult<serde_json::Value> {
     crate::state::database_work(state.db.clone(), move |conn| {
-        apply_setting(conn, &key, &value)
+        apply_app_settings_patch(conn, &patch)
     })
     .await
 }
@@ -157,18 +107,6 @@ pub async fn set_setting(state: State<'_, AppState>, key: String, value: String)
 /* ============================================================
 更新检查（OPT-014 / F16）
 ============================================================ */
-
-/// GitHub API 根（生产固定）。webview 只经命令拿结果，不持有出网能力——
-/// 生产 CSP 的 connect-src 保持不放宽，也不提供「前端传任意 URL」的代理。
-/// Note: 固定目的地与链接受信化见
-/// .agents/notes/implemented/architecture/2026-10-08-凭据失败关闭与受控更新检查.md
-const GITHUB_API_BASE: &str = "https://api.github.com";
-
-/// 官方仓库最新发布的固定路径。测试只在模块单测内换 base 主机，路径恒为它。
-const RELEASES_LATEST_PATH: &str = "/repos/Dchean/fluxreader/releases/latest";
-
-/// 受信发布页根：html_url 缺失时回落到它；非受信值一律拒绝（见下）。
-const TRUSTED_RELEASES_URL: &str = "https://github.com/Dchean/fluxreader/releases";
 
 /// 更新检查结果（IPC 返回）：version 已去可选 v/V 前缀，url 已受信化。
 #[derive(Debug, Clone, serde::Serialize)]
@@ -286,107 +224,98 @@ pub async fn check_for_updates() -> AppResult<UpdateCheckOutcome> {
     check_for_updates_at_base(GITHUB_API_BASE, std::time::Duration::from_secs(10)).await
 }
 
-/* ============================================================
-设置写入保护（OPT-006 / F05）
-
-通用 set_setting 是一条绕过账号生命周期的旁路：任何前端/其它模块都能直接
-改写活动凭据、代际与游标。账号身份变化必须走 sync_save / sync_disconnect
-的专用事务（含清理、代际推进与并发复核），配置导入只写待确认建议。
-本段单测锁定「受保护键一律拒绝、普通键照常写入」。
-============================================================ */
 #[cfg(test)]
-mod protected_setting_tests {
+mod bootstrap_and_settings_tests {
     use super::*;
 
     fn conn() -> rusqlite::Connection {
-        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::db::MIGRATIONS.to_latest(&mut conn).unwrap();
-        conn
+        crate::storage::open_in_memory().unwrap()
     }
 
-    /// 判别力：保护清单被移除任一项时对应用例必红（写入成功 = 旁路存在）。
     #[test]
-    fn protected_keys_are_rejected_with_dedicated_flow_hint() {
+    fn patch_rejects_sensitive_unknown_and_legacy_setting_keys() {
         let conn = conn();
-        for key in [
-            "sync_protocol",
-            "greader_endpoint",
-            "greader_username",
-            "greader_password",
-            "sync_generation",
-            "sync_last_sync",
-            "sync_last_entry_id",
-            "fever_history_state",
-            "endpoint_resolved",
-            "pending_connection_config",
-            "sync_zero_binding_discovery_at:greader|https://a.example|alice",
-            "sync_binding_incomplete:greader|https://a.example|alice",
+        for bad_patch in [
+            serde_json::json!({"greader_password": "tampered"}),
+            serde_json::json!({"ai_config": "tampered"}),
+            serde_json::json!({"miniflux_token": "tampered"}),
+            serde_json::json!({"sync_generation": 99}),
+            serde_json::json!({"smartDedup": true}),
+            serde_json::json!({"syncMode": "hybrid"}),
+            serde_json::json!({"syncMode": "direct"}),
         ] {
-            let err = apply_setting(&conn, key, "tampered").expect_err("受保护键必须拒绝");
-            assert_eq!(err.code, "protectedSetting", "{key} 应返回明确错误码");
-            assert!(
-                err.message.contains("保存") || err.message.contains("断开"),
-                "{key} 错误应指向专用流程：{err}"
-            );
-            let stored = db::get_setting(&conn, key).unwrap();
-            assert!(stored.is_none(), "{key} 被拒绝后不得留下任何写入");
+            let err = apply_app_settings_patch(&conn, &bad_patch)
+                .expect_err("敏感/未知/旧枚举补丁必须被拒绝");
+            assert_eq!(err.code, "validate", "{bad_patch} -> {err}");
         }
+        let updated = apply_app_settings_patch(
+            &conn,
+            &serde_json::json!({"themeMode": "dark", "syncMode": "local_direct"}),
+        )
+        .unwrap();
+        assert_eq!(updated["themeMode"], "dark");
+        assert_eq!(updated["syncMode"], "local_direct");
     }
 
-    /// 对照：其他普通键仍可保存；应用设置只允许原子字段补丁。
     #[test]
-    fn ordinary_keys_still_write() {
+    fn app_bootstrap_atomically_consumes_startup_notices_and_exposes_v2_metadata() {
         let conn = conn();
+        settings::set(&conn, STARTUP_DATA_NOTICE_KEY, "已启用新版数据空间").unwrap();
+        settings::set(&conn, STARTUP_BACKUP_WARNING_KEY, "备份告警").unwrap();
+        settings::set(&conn, "greader_password", "top-secret-password").unwrap();
+
+        let first = load_app_bootstrap(&conn).unwrap();
+        assert_eq!(first.app_version, APP_VERSION);
+        assert_eq!(first.settings["syncMode"], "follow_remote");
+        assert_eq!(first.settings_schema.settings.len(), 29);
+        assert!(!first.default_prompts.summary_prompt.is_empty());
+        assert!(!first.default_prompts.translate_prompt.is_empty());
         assert_eq!(
-            apply_setting(&conn, "app_settings", r#"{"themeMode":"light"}"#)
-                .unwrap_err()
-                .code,
-            "protectedSetting"
+            first.startup_notices,
+            vec!["已启用新版数据空间".to_string(), "备份告警".to_string()]
         );
-        apply_app_settings_patch(&conn, &serde_json::json!({"themeMode":"dark"})).unwrap();
-        apply_setting(&conn, "media_position", "12").unwrap();
-        let saved = db::get_setting(&conn, "app_settings").unwrap().unwrap();
-        assert!(saved.contains("dark"));
+        assert!(first.retention_health.healthy);
+        let serialized = serde_json::to_string(&first).unwrap();
+        assert!(!serialized.contains("top-secret-password"));
+
+        // 二次引导：一次性提示已原子清除
+        let second = load_app_bootstrap(&conn).unwrap();
+        assert!(second.startup_notices.is_empty());
     }
 
-    /// B4：DPAPI 加密凭据键双向收口——通用读实现拒绝（即使存量行存在，也
-    /// 不得解密返回明文、不得回显敏感值）、通用写实现拒绝且不改写存量行；
-    /// 专用命令内核（db::get/set_setting，get_ai_config/save_ai_config 的
-    /// 真实实现）不受影响。
     #[test]
-    fn sensitive_keys_rejected_on_generic_read_and_write() {
+    fn retention_failure_threshold_reaches_unhealthy_on_exact_third_failure() {
         let conn = conn();
-        for key in crate::credentials::SENSITIVE_KEYS {
-            // 读侧：存量明文行（模拟历史库）存在时，通用读取必须拒绝
-            conn.execute(
-                "INSERT INTO settings (key, value) VALUES (?1, '存量秘密标记')",
-                rusqlite::params![key],
-            )
-            .unwrap();
-            let err = read_setting(&conn, key).expect_err("敏感键通用读取必须拒绝");
-            assert_eq!(err.code, "protectedSetting", "{key} 应返回明确错误码");
-            assert!(
-                !err.message.contains("存量秘密标记"),
-                "{key} 错误不得回显存量敏感值: {err}"
-            );
-            // 写侧：拒绝且存量值原样保留（破坏性写入不得发生）
-            let err = apply_setting(&conn, key, "tampered").expect_err("敏感键通用写入必须拒绝");
-            assert_eq!(err.code, "protectedSetting", "{key} 应返回明确错误码");
-            let stored: String = conn
-                .query_row(
-                    "SELECT value FROM settings WHERE key = ?1",
-                    rusqlite::params![key],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            assert_eq!(stored, "存量秘密标记", "{key} 写拒绝后存量值必须原样保留");
-        }
-        // 对照：专用命令内核照常读写（save_ai_config 路径不因读侧收口受影响）
-        db::set_setting(&conn, "ai_config", r#"{"apiKey":"k"}"#).unwrap();
+        assert!(load_app_bootstrap(&conn).unwrap().retention_health.healthy);
+
         assert_eq!(
-            db::get_setting(&conn, "ai_config").unwrap().unwrap(),
-            r#"{"apiKey":"k"}"#
+            contents::record_retention_failure(&conn, "err-1").unwrap(),
+            1
         );
+        let h1 = load_app_bootstrap(&conn).unwrap().retention_health;
+        assert!(h1.healthy && h1.consecutive_failures == 1);
+
+        assert_eq!(
+            contents::record_retention_failure(&conn, "err-2").unwrap(),
+            2
+        );
+        let h2 = load_app_bootstrap(&conn).unwrap().retention_health;
+        assert!(h2.healthy && h2.consecutive_failures == 2);
+
+        assert_eq!(
+            contents::record_retention_failure(&conn, "err-3").unwrap(),
+            3
+        );
+        let h3 = load_app_bootstrap(&conn).unwrap().retention_health;
+        assert!(!h3.healthy);
+        assert_eq!(h3.consecutive_failures, 3);
+        assert_eq!(h3.last_failure.as_deref(), Some("err-3"));
+
+        contents::clear_retention_failure(&conn).unwrap();
+        let recovered = load_app_bootstrap(&conn).unwrap().retention_health;
+        assert!(recovered.healthy);
+        assert_eq!(recovered.consecutive_failures, 0);
+        assert!(recovered.last_failure.is_none());
     }
 }
 
@@ -456,8 +385,15 @@ async fn extract_fulltext_inner(state: &AppState, article_id: i64) -> AppResult<
     网络期间不持 DB 锁；落地时经带前提校验的提交，迟到提取不得写到已删除/
     已分叉/已替换或仅订正了 URL 的内容上；AI 仍使用自己的 AiCommitToken。 */
     let (content_token, original) = crate::state::database_work(state.db.clone(), move |conn| {
-        db::article_content_commit_token(conn, article_id)?
-            .ok_or_else(|| AppError::not_found("条目不存在或已被清理"))
+        let token = articles::content_commit_token(conn, article_id)?
+            .ok_or_else(|| AppError::not_found("条目不存在或已被清理"))?;
+        let original = match token.content_id {
+            Some(cid) => contents::get_with_base(conn, cid, token.url.as_deref())?
+                .and_then(|c| c.content_html)
+                .unwrap_or_default(),
+            None => String::new(),
+        };
+        Ok((token, original))
     })
     .await?;
     let Some(url) = content_token.url.clone().filter(|u| !u.trim().is_empty()) else {
@@ -508,45 +444,43 @@ async fn extract_fulltext_inner(state: &AppState, article_id: i64) -> AppResult<
             .map_err(|e| AppError::internal(format!("blocking task: {e}")))??;
 
     // 头图兜底（正文没封面时）
-    let base2 = final_url;
+    let base2 = final_url.clone();
     let image = tokio::task::spawn_blocking(move || crate::extraction::lead_image(&html2, &base2))
         .await
         .map_err(|e| AppError::internal(format!("blocking task: {e}")))?
         .unwrap_or_default();
 
-    // 落库覆盖正文（全文 > RSS 摘要）+ 置提取标志（按钮/设置状态共用）。
-    // 智能全文防退化：提取结果剥标签后若比原 RSS 正文还短，说明原内容已是
-    // 全文或提取失败——保留原内容、不置提取标志（避免把好正文换成更短的）。
-    //
-    // TASK-076：两条「没有采用提取结果」的路径都返回 degraded=true 并带上原因，
-    // 不再让调用方自己去猜（此前提取结果为空时同样落到下面的补丁分支，
-    // 与「防退化」混在一起、无法区分）。
     crate::state::database_work(state.db.clone(), move |conn| {
-        // 判定抽到 extraction::degradation_reason（纯函数、可单测），此处只负责
-        // 按判定结果落库或如实返回降级信息。
         if let Some(reason) = crate::extraction::degradation_reason(&original, &extracted) {
             return Ok(ExtractOutcome::degraded(original, reason));
         }
-        // 带前提的提交（OPT-008B 第二阶段）：期间条目被删除/内容被替换/分叉 →
-        // 拒绝落库并如实报告（不把迟到提取写到已变化的内容上）。
-        // R3：成功返回提交后的实际内容身份/修订（前端落记录，下一次 reload 不
-        // 再把这份刚提取的正文按“修订变化”清空重取）。
+        let body_text = crate::sanitize::html_to_text(&extracted);
+        let input = contents::ContentInput {
+            extraction_source: "readability",
+            content_html: Some(&extracted),
+            body_text: &body_text,
+            images: &[],
+            fulltext_extracted: true,
+            base_url: Some(&final_url),
+        };
         let committed =
-            db::replace_article_content_checked(conn, article_id, &content_token, &extracted)?;
+            articles::replace_readability_checked(conn, article_id, &content_token, &input)?;
         let Some((content_id, content_revision)) = committed else {
             return Ok(ExtractOutcome::degraded(
                 original,
                 "内容在提取期间已更新，已丢弃本次迟到结果",
             ));
         };
+        let saved_html = contents::get_with_base(conn, content_id, Some(&final_url))?
+            .and_then(|c| c.content_html)
+            .unwrap_or_else(|| crate::sanitize::sanitize(&extracted, Some(&final_url)));
         if !image.is_empty() {
-            // 正文已经提交：封面是可重试的补充元数据，不能把已成功的提取倒挂成失败。
-            if let Err(err) = db::update_article_image_if_empty(conn, article_id, &image) {
+            if let Err(err) = articles::update_image_if_empty(conn, article_id, &image, "page") {
                 log::warn!("全文提取已成功，补充封面失败：{err}");
             }
         }
         Ok(ExtractOutcome::extracted(
-            extracted,
+            saved_html,
             content_id,
             content_revision,
         ))
@@ -556,13 +490,6 @@ async fn extract_fulltext_inner(state: &AppState, article_id: i64) -> AppResult<
 /* ============================================================
 图片代理（防盗链兼容）——参考 Papr 方案
 ============================================================ */
-
-/// 浏览器 UA（部分图床除 Referer 外还检查 UA）。
-const IMAGE_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) \
-    AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
-
-/// 图片抓取的响应体字节上限。
-const MAX_IMAGE_FETCH_BYTES: usize = 25 * 1024 * 1024;
 
 /// Referer 候选链：防盗链双向——黑名单式（sinaimg.cn 拒外来 Referer、只认裸请求）
 /// 与白名单式（少数派 cdnfile.sspai.com 拒裸请求、要求 sspai.com Referer）无法用
@@ -647,7 +574,7 @@ async fn fetch_image_inner(
                     // decode_body_bytes。超限 = responseTooLarge（与 favicon/
                     // 全文提取同口径）；前端对 fetchImage 失败统一 catch 降级
                     // （可重试占位）；预算、取消与网络失败不能清持久封面。
-                    // Note: 图片代理旁路闭合 — 见 .agents/notes/implemented/architecture/2026-11-13-正文封面与媒体预算.md
+                    // Note: 图片代理旁路闭合
                     let bytes =
                         crate::ingestion::read_body_capped(resp, MAX_IMAGE_FETCH_BYTES).await?;
                     return Ok(bytes);
@@ -1127,34 +1054,48 @@ mod update_check_tests {
 状态由 `retention_health` 从库读，重启后仍然可见。
 ============================================================ */
 
-/// 最近一次「连续失败达到阈值」的正文清理错误（无则 None）。
-#[tauri::command]
-pub async fn retention_health(
-    state: State<'_, AppState>,
-) -> AppResult<Option<db::body_retention::RetentionFailure>> {
-    crate::state::database_work(state.db.clone(), |conn| db::body_retention::failure(conn)).await
-}
-
 /// 立即重试正文清理：有界多片（最多 8 片，每片自带时间预算），全部无错才清除
-/// 失败标记，返回本轮释放的正文数。前台占用/库忙如实返回 busy，不假装成功。
+/// 失败标记并广播健康事件，返回本轮释放的正文数。前台占用/库忙如实返回 busy。
 #[tauri::command]
-pub async fn retention_retry(state: State<'_, AppState>) -> AppResult<usize> {
+pub async fn retention_retry(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<usize> {
     let released = crate::state::try_database_work(state.db.clone(), |conn| {
-        let now = chrono::Utc::now().timestamp();
-        let mut cursor = db::body_retention::RetentionCursor::default();
+        let app_settings = settings::app_settings(conn)?;
+        let retention_days = app_settings
+            .get("readBodyRetentionDays")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32;
+        let now = now_ms();
+        let mut cursor = contents::RetentionCursor::default();
         let mut released = 0usize;
         for _ in 0..8 {
-            let report = db::body_retention::retire_read_bodies_slice(conn, now, &mut cursor)?;
+            let report = contents::retire_read_bodies_slice_with_cursor(
+                conn,
+                now,
+                retention_days,
+                &mut cursor,
+            )?;
             released += report.released;
             if report.inspected == 0 {
                 break;
             }
         }
-        db::body_retention::clear_failure(conn)?;
+        contents::clear_retention_failure(conn)?;
         Ok(released)
     })
     .await?;
-    released.ok_or_else(|| AppError::new("busy", "应用正在忙，请稍后重试"))
+    let released = released.ok_or_else(|| AppError::new("busy", "应用正在忙，请稍后重试"))?;
+    let _ = app.emit(
+        RETENTION_HEALTH_EVENT,
+        RetentionHealthPayload {
+            healthy: true,
+            consecutive_failures: 0,
+            last_failure: None,
+        },
+    );
+    Ok(released)
 }
 
 /* ============================================================
@@ -1170,7 +1111,6 @@ OPT-008B 第二阶段：全文提取的异步边界（真实 loopback HTTP）
 mod extract_fulltext_commit_tests {
     use super::*;
     use crate::state::AppState;
-    use rusqlite::Connection;
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::mpsc as std_mpsc;
@@ -1216,16 +1156,16 @@ mod extract_fulltext_commit_tests {
         port
     }
 
-    /// 内存库（articles/contents 最小 schema，正文真值在 contents） + AppState。
     fn setup(port: u16) -> AppState {
-        let mut conn = Connection::open_in_memory().unwrap();
-        crate::db::MIGRATIONS.to_latest(&mut conn).unwrap();
+        let conn = crate::storage::open_in_memory().unwrap();
+        let now = now_ms();
         conn.execute_batch(&format!(
-            "INSERT INTO feeds(id,feed_url,title) VALUES(1,'https://example.invalid/rss','source');
-             INSERT INTO contents (id, identity, content_html, body_text)
-                 VALUES (1, 'h|extract-test', '<p>RSS 摘要</p>', 'RSS 摘要');
-             INSERT INTO articles (id,feed_id,guid,title,url,content_id,rss_content_id)
-                 VALUES (1,1,'guid','article','http://127.0.0.1:{port}/article',1,1);"
+            "INSERT INTO feeds(id,feed_url,feed_url_norm,title,fetched_title,created_at_ms,updated_at_ms)
+                 VALUES(1,'https://example.invalid/rss','https://example.invalid/rss','source','source',{now},{now});
+             INSERT INTO contents (id, identity, extraction_source, content_html, body_text, text_len, created_at_ms, updated_at_ms)
+                 VALUES (1, 'h|extract-test', 'rss', '<p>RSS 摘要</p>', 'RSS 摘要', 6, {now}, {now});
+             INSERT INTO articles (id,feed_id,source_guid,title,title_norm,url,url_norm,content_id,rss_content_id,published_at_ms,published_at_source,fetched_at_ms,first_seen_at_ms)
+                 VALUES (1,1,'guid','article','article','http://127.0.0.1:{port}/article','http://127.0.0.1:{port}/article',1,1,{now},'feed',{now},{now});"
         ))
         .unwrap();
         AppState::new(
@@ -1312,9 +1252,14 @@ mod extract_fulltext_commit_tests {
         let (outcome, ()) = tokio::join!(extract_fulltext_inner(&state, 1), change_url);
         assert!(outcome.unwrap().degraded);
         let conn = state.db.lock().await;
-        let (token, html) = db::article_content_commit_token(&conn, 1).unwrap().unwrap();
+        let token = articles::content_commit_token(&conn, 1).unwrap().unwrap();
+        let html = contents::get(&conn, token.content_id.unwrap())
+            .unwrap()
+            .unwrap()
+            .content_html
+            .unwrap_or_default();
         assert_eq!(token.content_id, Some(1));
-        assert_eq!(token.content_revision, 1);
+        assert_eq!(token.content_revision, Some(1));
         assert_eq!(html, "<p>RSS 摘要</p>");
     }
 
@@ -1381,9 +1326,17 @@ mod extract_fulltext_commit_tests {
         let outcome = outcome.expect("正文已成功提交，封面补写失败不应改变回执");
         assert!(!outcome.degraded);
         let conn = state.db.lock().await;
-        let (token, html) = db::article_content_commit_token(&conn, 1).unwrap().unwrap();
+        let token = articles::content_commit_token(&conn, 1).unwrap().unwrap();
+        let html = contents::get(&conn, token.content_id.unwrap())
+            .unwrap()
+            .unwrap()
+            .content_html
+            .unwrap_or_default();
         assert_eq!(outcome.content_id, token.content_id);
-        assert_eq!(outcome.content_revision, token.content_revision);
+        assert_eq!(
+            outcome.content_revision,
+            token.content_revision.unwrap_or(0)
+        );
         assert_eq!(outcome.html, html);
     }
 

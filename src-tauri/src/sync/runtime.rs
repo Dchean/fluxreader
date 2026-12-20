@@ -44,6 +44,7 @@ pub enum SyncLane {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RuntimeEvent {
     pub id: u64,
     pub sequence: u64,
@@ -153,7 +154,7 @@ impl SyncRuntime {
     }
 
     // Note: 生命周期共用，慢正文不持状态许可 — 见
-    // .agents/notes/implemented/architecture/2026-11-05-同步运行生命周期与诊断.md
+    // .agents/decisions.md
     pub fn run_in<T, F>(
         self: &Arc<Self>,
         lane: SyncLane,
@@ -369,7 +370,10 @@ pub fn for_db(db: &Arc<AsyncMutex<Connection>>) -> Arc<SyncRuntime> {
 
 pub fn init_events(app: tauri::AppHandle) {
     let _ = EVENT_SINK.set(Arc::new(move |event| {
-        if app.emit("sync-activity", &event).is_err() {
+        if app
+            .emit(crate::contract::SYNC_ACTIVITY_EVENT, &event)
+            .is_err()
+        {
             diagnostics::record(event.id, &event.source, "event_failed", None);
         }
     }));
@@ -409,12 +413,15 @@ pub(super) fn accept_generation(generation: i64) -> AppResult<()> {
 pub(super) async fn check_generation(db: &Arc<AsyncMutex<Connection>>) -> AppResult<()> {
     // accept_generation reads the async task-local round identity, so only the
     // SQL snapshot moves to the worker; acceptance remains on this task.
-    let generation =
-        crate::state::database_work(db.clone(), |conn| crate::db::sync_generation(conn)).await?;
+    let generation = crate::state::database_work(db.clone(), |conn| {
+        Ok(crate::storage::repo::sync_state::sync_generation(conn)?)
+    })
+    .await?;
     accept_generation(generation)
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SyncRunError {
     pub stage: &'static str,
     pub code: String,
@@ -436,6 +443,7 @@ impl SyncRunError {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SyncRunResult {
     pub activity_id: u64,
     pub feeds: Option<SyncReport>,
@@ -477,7 +485,7 @@ impl RuntimeResult for SyncRunResult {
     }
 }
 
-// Note: 一次 IPC 拥有完整 feeds→states 生命周期，旧 phase 入口仍受同一闸门保护 — 见 .agents/notes/implemented/architecture/2026-11-05-同步运行生命周期与诊断.md
+// Note: 一次 IPC 拥有完整 feeds→states 生命周期，旧 phase 入口仍受同一闸门保护
 pub async fn run_manual(
     db: &Arc<AsyncMutex<Connection>>,
     http: &reqwest::Client,
@@ -585,16 +593,13 @@ mod tests {
     #[tokio::test]
     async fn a_round_rejects_generation_change_between_phases_and_next_round_recovers() {
         let runtime = SyncRuntime::new(|_| {});
-        let db = Arc::new(AsyncMutex::new(Connection::open_in_memory().unwrap()));
-        db.lock()
-            .await
-            .execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);")
-            .unwrap();
+        let db = Arc::new(AsyncMutex::new(crate::storage::open_in_memory().unwrap()));
         let round_db = db.clone();
         let error = runtime
             .run("manual", async move {
                 check_generation(&round_db).await?;
-                crate::db::bump_sync_generation(&*round_db.lock().await).unwrap();
+                crate::storage::repo::sync_state::bump_sync_generation(&*round_db.lock().await)
+                    .unwrap();
                 check_generation(&round_db).await?;
                 Ok(())
             })

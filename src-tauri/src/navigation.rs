@@ -22,7 +22,7 @@ fn allows_navigation(target: &Url, app_origin: &Url, dev_origin: Option<&Url>) -
             .is_some_and(|allowed| local_dev_origin(allowed) && same_origin(target, allowed))
 }
 
-// Note: Windows 的 NavigationStarting 只约束主 frame；iframe 保留媒体域策略 — 见 .agents/notes/implemented/architecture/2026-11-05-主页面导航与外链边界.md
+// Note: Windows 的 NavigationStarting 只约束主 frame；iframe 保留媒体域策略
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     tauri::plugin::Builder::new("navigation-policy")
         .on_navigation(|webview, target| {

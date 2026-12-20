@@ -5,7 +5,14 @@
 //! 最多 60s 后跟上）。抓取走 ingestion::refresh_feed_staged 三段式
 //! 管线：HTTP 在锁外执行，写库时短暂持锁——并发真正并行。
 
+use crate::contract::{EntityOrigin, FetchPolicy, SyncMode, RETENTION_VISIBLE_FAILURE_COUNT};
 use crate::state::AppState;
+use crate::storage::{
+    now_ms,
+    repo::{articles, contents, feeds, outbox, settings, sync_state},
+    url_norm::normalize_url,
+};
+use crate::sync::providers::{effective_fetch_policy, EffectiveFetchPolicy};
 use rusqlite::Connection;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex as StdMutex, Weak};
@@ -129,7 +136,7 @@ impl Drop for FlightCompletionGuard {
 
 /// 手动/托盘全刷的 single-flight：同一数据库同时只有一个领跑者，后到调用
 /// 订阅同一 watch 并复用结果，不再各自创建 Semaphore(fetchConcurrency)。
-// Note: 全刷 single-flight、共享批次闸门与 hybrid 源集合 — 见 .agents/notes/implemented/architecture/2026-11-04-刷新编排与源名分域.md
+// Note: 全刷 single-flight、共享批次闸门与 follow_remote 源集合
 static FULL_REFRESH_FLIGHTS: LazyLock<StdMutex<HashMap<usize, Arc<FullRefreshFlight>>>> =
     LazyLock::new(|| StdMutex::new(HashMap::new()));
 
@@ -176,10 +183,10 @@ static TRAY_TEXT_WRITER: LazyLock<StdMutex<Option<TrayTextWriter>>> =
     LazyLock::new(|| StdMutex::new(None));
 
 pub fn refresh_all_menu_label(sync_mode: &str) -> &'static str {
-    if sync_mode == "hybrid" {
-        "刷新本地订阅源"
-    } else {
+    if sync_mode == "local_direct" {
         "刷新全部订阅源"
+    } else {
+        "刷新本地订阅源"
     }
 }
 
@@ -216,6 +223,7 @@ pub fn set_tray_refresh_mode(sync_mode: &str) {
 }
 
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn take_last_tray_refresh_mode_for_test() -> Option<String> {
     LAST_TRAY_REFRESH_MODE
         .lock()
@@ -224,6 +232,7 @@ pub(crate) fn take_last_tray_refresh_mode_for_test() -> Option<String> {
 }
 
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn set_tray_text_writer_for_test(writer: Option<TrayTextWriter>) {
     *TRAY_TEXT_WRITER.lock().unwrap_or_else(|e| e.into_inner()) = writer;
 }
@@ -255,10 +264,15 @@ fn prune_recent_refreshes(refreshes: &mut HashMap<usize, RecentRefreshes>, now: 
     });
 }
 
+struct RefreshCandidate {
+    id: i64,
+    normalized_url: String,
+}
+
 fn filter_recently_refreshed(
     db: &Arc<tokio::sync::Mutex<Connection>>,
-    selected: Vec<crate::db::FeedRefreshCandidate>,
-) -> Vec<crate::db::FeedRefreshCandidate> {
+    selected: Vec<RefreshCandidate>,
+) -> Vec<RefreshCandidate> {
     if selected.is_empty() {
         return selected;
     }
@@ -308,7 +322,7 @@ async fn read_refresh_config(
     db: &Arc<tokio::sync::Mutex<rusqlite::Connection>>,
 ) -> (bool, i64, bool, usize) {
     crate::state::database_work(db.clone(), |conn| {
-        let raw = crate::db::get_setting(conn, "app_settings").ok().flatten();
+        let raw = settings::get(conn, "app_settings").ok().flatten();
         let mut enabled = true;
         let mut interval = 30i64;
         let mut dedup = false;
@@ -352,21 +366,84 @@ fn read_refresh_interval(v: &serde_json::Value) -> Option<i64> {
 }
 
 /// 同步模式（app_settings.syncMode，UI 词条「本机抓取 / 跟随服务端」）：
-/// - `hybrid` 跟随服务端：后台、手动与托盘刷新都跳过 origin='remote' 源
+/// - `follow_remote` 跟随服务端（2.0 默认/未配置）：后台、手动与托盘刷新跳过已绑定远端的继承源
 ///   （内容走服务端同步；手动入口文案为「刷新本地订阅源」）
-/// - `direct` 本机抓取（默认/未配置）：全部源直连抓取（旧行为）
+/// - `local_direct` 本机抓取：全部继承源直连抓取
 ///
 /// 锁内读（调用方持 conn）。
-fn read_sync_mode_conn(conn: &rusqlite::Connection) -> String {
-    /* TASK-068：收口为类型化助手（默认值语义不变） */
-    crate::db::app_settings_str(conn, "syncMode", "direct")
+fn read_app_settings_json(conn: &rusqlite::Connection) -> Option<serde_json::Value> {
+    settings::get(conn, "app_settings")
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+}
+
+fn parse_sync_mode(raw: &str) -> SyncMode {
+    if raw == "local_direct" {
+        SyncMode::LocalDirect
+    } else {
+        SyncMode::FollowRemote
+    }
+}
+
+fn parse_origin(raw: &str) -> EntityOrigin {
+    if raw == "remote" {
+        EntityOrigin::Remote
+    } else {
+        EntityOrigin::Local
+    }
+}
+
+fn parse_fetch_policy(raw: &str) -> FetchPolicy {
+    match raw {
+        "remote" => FetchPolicy::Remote,
+        "direct" => FetchPolicy::Direct,
+        _ => FetchPolicy::Inherit,
+    }
+}
+
+fn read_sync_mode_conn(conn: &rusqlite::Connection) -> SyncMode {
+    let raw = settings::app_settings_str(conn, "syncMode", "follow_remote")
+        .unwrap_or_else(|_| "follow_remote".to_string());
+    parse_sync_mode(&raw)
+}
+
+pub fn effective_sync_mode(conn: &rusqlite::Connection) -> SyncMode {
+    read_sync_mode_conn(conn)
+}
+
+fn read_retention_days(conn: &rusqlite::Connection) -> crate::error::AppResult<u32> {
+    let Some(raw) = settings::get(conn, "app_settings")? else {
+        return Ok(0);
+    };
+    let parsed: serde_json::Value = serde_json::from_str(&raw)?;
+    let object = parsed.as_object().ok_or_else(|| {
+        crate::error::AppError::new("invalidSettings", "正文保留设置不是对象，本轮未清理")
+    })?;
+    let Some(days) = object.get("readBodyRetentionDays") else {
+        return Ok(0);
+    };
+    crate::contract::validate_setting_v2("readBodyRetentionDays", days).map_err(|err| {
+        crate::error::AppError::new(
+            "invalidSettings",
+            format!("正文保留天数无效，本轮未清理: {err}"),
+        )
+    })?;
+    let value = days
+        .as_i64()
+        .or_else(|| days.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64))
+        .filter(|value| (0..=3650).contains(value))
+        .ok_or_else(|| {
+            crate::error::AppError::new("invalidSettings", "正文保留天数无效，本轮未清理")
+        })?;
+    Ok(value as u32)
 }
 
 /// 手动/托盘全刷入口（忽略到期时间与自动去重 footprint）。并发重复调用复用
 /// 同一 in-flight 结果；一次批次完成后的下一次显式全刷会重新抓取。
-/// 同步模式语义与后台一致：direct 抓全部来源；hybrid 排除 origin='remote'
+/// 同步模式语义与后台一致：local_direct 抓全部来源；follow_remote 排除 origin='remote'
 ///（保留 local 及其它非 remote 来源；服务端来源由同步提供，避免
-/// direct/remote 两份文章）。
+/// local_direct/remote 两份文章）。
 pub async fn refresh_all(
     db: &Arc<tokio::sync::Mutex<rusqlite::Connection>>,
     http: &reqwest::Client,
@@ -425,8 +502,8 @@ async fn run_full_refresh(
 /// 设置 fetchConcurrency，默认 4）。
 /// HTTP 在锁外执行（refresh_feed_staged），写库时短暂持锁。
 /// 返回批次报告；数据库查询失败向上返回，不能被伪装成空批成功。
-/// 同步模式作用点：hybrid（跟随服务端）→ 到期查询跳过 origin='remote' 的源
-/// （服务端源内容由后端同步提供）；direct → 全部源照常直连（旧行为）。
+/// 同步模式作用点：follow_remote（跟随服务端）→ 到期查询跳过 origin='remote' 的源
+/// （服务端源内容由后端同步提供）；local_direct → 全部源照常直连。
 async fn refresh_due_feeds(
     db: &Arc<tokio::sync::Mutex<rusqlite::Connection>>,
     http: &reqwest::Client,
@@ -459,7 +536,7 @@ pub async fn refresh_due_once(
 }
 
 /// 抓取实现：`Some(interval_min)` 只抓到期源（模式过滤在查询内做），
-/// `None` 为手动/托盘全量（direct 含全部来源，hybrid 排除 origin='remote'）；
+/// `None` 为手动/托盘全量（local_direct 含全部来源，follow_remote 排除 origin='remote'）；
 /// `dedup` 透传给入库管线
 /// （TASK-064 N3：两条路径都读设置，不再对手动全量写死 false）。
 /// `force=true` 仅用于用户显式全刷，绕过 footprint；due 批传 false。
@@ -475,26 +552,37 @@ async fn refresh_feeds_inner_with_concurrency(
     use tokio::sync::Semaphore;
     let runtime = crate::sync::runtime::for_db(db);
     runtime.ensure_running()?;
-    let selected: Vec<crate::db::FeedRefreshCandidate> =
-        crate::state::database_work(db.clone(), move |conn| {
-            match due_filter {
-                // 调度路径：模式判定在锁内一次完成（读 settings + 查询同临界区）
-                Some(interval_min) => {
-                    let include_remote = read_sync_mode_conn(conn) != "hybrid";
-                    crate::db::feeds_due_for_refresh_candidates(conn, interval_min, include_remote)
-                }
-                // 手动/托盘全量：hybrid（跟随服务端）排除 origin='remote'，保留
-                // local 及其它非 remote 来源——服务端源内容由后端同步提供，直连抓取
-                // 会产生 source='direct' 文章与已有 remote 文章重复（guid 不同 +
-                // 智能去重默认关），导致文章翻倍、状态错乱、未读数对不齐。
-                // direct 模式则全部直连（旧行为）。
-                None => {
-                    let include_remote = read_sync_mode_conn(conn) != "hybrid";
-                    crate::db::feeds_all_candidates(conn, include_remote)
-                }
-            }
-        })
-        .await?;
+    let selected: Vec<RefreshCandidate> = crate::state::database_work(db.clone(), move |conn| {
+        let sync_mode = read_sync_mode_conn(conn);
+        let connected = crate::sync::current_account(conn)?.is_some();
+        let list = match due_filter {
+            Some(interval_min) => feeds::due_for_refresh(
+                conn,
+                now_ms(),
+                interval_min.saturating_mul(60_000),
+                usize::MAX,
+            )?,
+            None => feeds::list_active(conn)?,
+        };
+        Ok(list
+            .into_iter()
+            .filter(|feed| {
+                feed.active
+                    && effective_fetch_policy(
+                        connected,
+                        sync_mode,
+                        parse_origin(&feed.origin),
+                        feed.remote_id,
+                        parse_fetch_policy(&feed.fetch_policy),
+                    ) == EffectiveFetchPolicy::Direct
+            })
+            .map(|feed| RefreshCandidate {
+                id: feed.id,
+                normalized_url: feed.feed_url_norm,
+            })
+            .collect())
+    })
+    .await?;
     // 手动/托盘是用户的显式刷新请求，必须绕过短期 footprint；调度 due 批才是
     // 自动去重入口。并发 manual 仍由 full-refresh flight 复用同一结果。
     let selected = if force {
@@ -524,7 +612,7 @@ async fn refresh_feeds_inner_with_concurrency(
                 permit = sem.acquire_owned() => permit,
             };
             runtime.ensure_running()?;
-            // Note: 退出信号同时关闭排队抓取与在途异步链，flight/CAS 保持原契约 — 见 .agents/notes/implemented/architecture/2026-11-05-同步运行生命周期与诊断.md
+            // Note: 退出信号同时关闭排队抓取与在途异步链，flight/CAS 保持原契约
             tokio::select! {
                 biased;
                 _ = runtime.wait_for_stop() => Err(crate::sync::runtime::cancelled()),
@@ -557,9 +645,7 @@ async fn absorb_refresh_worker(
             } => {
                 report.data_changed |= data_changed;
                 report.new_articles += new_articles;
-                report
-                    .refreshed_feed_urls
-                    .push(crate::db::normalize_url(&feed_url));
+                report.refreshed_feed_urls.push(normalize_url(&feed_url));
             }
             crate::ingestion::FeedRefreshOutcome::SkippedInFlight => {
                 log::debug!("scheduler: feed {feed_id} 已有刷新在途，批次不记账");
@@ -579,6 +665,49 @@ async fn absorb_refresh_worker(
     }
 }
 
+/// 单轮正文保留维护切片（唯一事实源为 SQLite，不依赖进程内失败计数）：
+/// 1. 切片前检查 `sync_generation`，代次变化（如便携恢复）重置扫描游标；
+/// 2. 切片已提交后，健康记录读/清错误本地吸收并记录日志（损坏计数键按自愈清零），
+///    绝不因健康标记清理失败而把已提交的成功切片打入失败分支。
+fn run_retention_slice_on_conn(
+    conn: &rusqlite::Connection,
+    now: i64,
+    mut cursor: contents::RetentionCursor,
+    known_generation: Option<i64>,
+) -> crate::error::AppResult<(
+    contents::RetentionReport,
+    contents::RetentionCursor,
+    i64,
+    bool,
+)> {
+    let current_gen = sync_state::sync_generation(conn)?;
+    if known_generation != Some(current_gen) {
+        cursor = contents::RetentionCursor::default();
+    }
+    let retention_days = read_retention_days(conn)?;
+    let report =
+        contents::retire_read_bodies_slice_with_cursor(conn, now, retention_days, &mut cursor)?;
+    let should_clear = match contents::retention_health(conn) {
+        Ok(health) => health.consecutive_failures > 0,
+        Err(error) => {
+            log::warn!("scheduler: 读取正文保留健康记录异常，尝试自愈清零: {error}");
+            true
+        }
+    };
+    let cleared_health = if should_clear {
+        match contents::clear_retention_failure(conn) {
+            Ok(()) => true,
+            Err(error) => {
+                log::warn!("scheduler: 清除正文保留失败标记失败: {error}");
+                false
+            }
+        }
+    } else {
+        false
+    };
+    Ok((report, cursor, current_gen, cleared_health))
+}
+
 /// 启动后台调度循环。启动后等 8s 再跑第一轮（避开启动期的 UI 抢锁）。
 pub fn spawn_scheduler(app: AppHandle) {
     let state_app = app.clone();
@@ -589,7 +718,9 @@ pub fn spawn_scheduler(app: AppHandle) {
         // Recover durable intent once at startup. Periodic polls must not keep
         // waking the mailbox and bypassing its exponential failure backoff.
         let pending = crate::state::database_work(db.clone(), |conn| {
-            crate::db::sync_queue_stats(conn).map(|stats| stats.waiting > 0)
+            let gen = sync_state::sync_generation(conn)? as u64;
+            let stats = sync_state::stats(conn, gen)?;
+            Ok(stats.pending + stats.retry_wait > 0)
         })
         .await;
         match pending {
@@ -632,21 +763,21 @@ pub fn spawn_scheduler(app: AppHandle) {
             _ = runtime.wait_for_stop() => return,
             _ = tokio::time::sleep(Duration::from_secs(8)) => {},
         }
-        let mut retention_cursor = crate::db::body_retention::RetentionCursor::default();
-        // 连续失败计数：单次跳过多由前台占用/库忙造成，只有连续失败才打扰用户。
-        let mut retention_failures: i64 = 0;
+        let mut retention_cursor = contents::RetentionCursor::default();
+        let mut retention_generation: Option<i64> = None;
         loop {
             if runtime.is_stopped() {
                 return;
             }
             let (enabled, _interval, _dedup, _concurrency) = read_refresh_config(&db).await;
-            let mut changed = false;
+            let mut refresh_changed = false;
+            let mut retention_released = false;
             let mut new_articles = 0;
             let mut failed_feeds = 0;
             if enabled {
                 match refresh_due_feeds(&db, &http).await {
                     Ok(report) if report.data_changed || report.failed_feeds > 0 => {
-                        changed = true;
+                        refresh_changed = true;
                         new_articles = report.new_articles;
                         failed_feeds = report.failed_feeds;
                         // 新文章系统通知（notifyOnNewArticles 开关，默认关；
@@ -659,91 +790,89 @@ pub fn spawn_scheduler(app: AppHandle) {
                     Err(error) => {
                         log::error!("scheduler: 到期源查询失败，本轮跳过: {error}");
                         crate::diagnostics::record(0, "refresh", "error", Some(&error));
-                        let _ = app.emit("sync-error", serde_json::json!({
-                            "source": "refresh", "message": format!("后台刷新失败：{}", error.message)
-                        }));
+                        let _ = app.emit(
+                            crate::contract::SYNC_ERROR_EVENT,
+                            crate::contract::SyncErrorPayload {
+                                source: Some("refresh".to_string()),
+                                stage: None,
+                                message: format!("后台刷新失败：{}", error.message),
+                            },
+                        );
                     }
                 }
             }
 
             // Local maintenance shares this minute loop but is independent of
             // autoRefresh. Foreground or SQLite writer contention skips a tick.
-            let mut next_cursor = retention_cursor.clone();
+            let cursor_in = retention_cursor.clone();
+            let known_generation = retention_generation;
             match crate::state::try_database_work(db.clone(), move |conn| {
-                let report = crate::db::body_retention::retire_read_bodies_slice(
-                    conn,
-                    chrono::Utc::now().timestamp(),
-                    &mut next_cursor,
-                )?;
-                Ok((report, next_cursor))
+                run_retention_slice_on_conn(conn, now_ms(), cursor_in, known_generation)
             })
             .await
             {
-                Ok(Some((report, next_cursor))) => {
+                Ok(Some((report, next_cursor, current_gen, cleared_health))) => {
                     retention_cursor = next_cursor;
-                    changed |= report.released > 0;
-                    if retention_failures > 0 {
-                        retention_failures = 0;
-                        let cleared = crate::state::try_database_work(db.clone(), |conn| {
-                            crate::db::body_retention::clear_failure(conn)
-                        })
-                        .await;
-                        match cleared {
-                            Ok(Some(())) => {
-                                let _ = app.emit("retention-recovered", serde_json::json!({}));
-                            }
-                            Ok(None) => {}
-                            Err(error) => {
-                                log::warn!("scheduler: 清除正文保留失败标记失败: {error}")
-                            }
-                        }
+                    retention_generation = Some(current_gen);
+                    retention_released = report.released > 0;
+                    if cleared_health {
+                        let _ = app.emit(
+                            crate::contract::RETENTION_HEALTH_EVENT,
+                            crate::contract::RetentionHealthPayload {
+                                healthy: true,
+                                consecutive_failures: 0,
+                                last_failure: None,
+                            },
+                        );
                     }
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    // 失败不再只写 debug 日志：连续失败达到阈值时登记到设置键并发
-                    // 事件，设置页显示「上次清理失败 + 重试」。否则「以为在按天数
-                    // 删、磁盘一直涨」没有任何可见信号（永久保留模式本来就不清理，
-                    // 更看不出停摆）。
-                    retention_failures += 1;
-                    log::warn!(
-                        "scheduler: 正文保留维护失败（连续第 {retention_failures} 次）: {error}"
-                    );
                     crate::diagnostics::record(0, "retention", "error", Some(&error));
-                    if retention_failures >= crate::db::body_retention::VISIBLE_AFTER_FAILURES {
-                        let message = error.message.clone();
-                        let failures = retention_failures;
-                        let now = chrono::Utc::now().timestamp();
-                        let written = crate::state::try_database_work(db.clone(), move |conn| {
-                            crate::db::body_retention::record_failure(conn, &message, failures, now)
-                        })
-                        .await;
-                        match written {
-                            Ok(Some(())) => {}
-                            Ok(None) => {
-                                log::warn!("scheduler: 前台占用，正文保留失败标记未落库")
-                            }
-                            Err(write) => {
-                                log::warn!("scheduler: 记录正文保留失败标记失败: {write}")
+                    let message = error.message.clone();
+                    let written = crate::state::try_database_work(db.clone(), move |conn| {
+                        Ok(contents::record_retention_failure(conn, &message)?)
+                    })
+                    .await;
+                    match written {
+                        Ok(Some(count)) => {
+                            log::warn!("scheduler: 正文保留维护失败（连续第 {count} 次）: {error}");
+                            if count >= RETENTION_VISIBLE_FAILURE_COUNT {
+                                let _ = app.emit(
+                                    crate::contract::RETENTION_HEALTH_EVENT,
+                                    crate::contract::RetentionHealthPayload {
+                                        healthy: false,
+                                        consecutive_failures: count,
+                                        last_failure: Some(error.message),
+                                    },
+                                );
                             }
                         }
-                        let _ = app.emit(
-                            "retention-error",
-                            serde_json::json!({
-                                "message": error.message,
-                                "failures": retention_failures,
-                            }),
-                        );
+                        Ok(None) => {
+                            log::warn!(
+                                "scheduler: 正文保留维护失败（前台占用，失败标记未落库）: {error}"
+                            );
+                        }
+                        Err(write) => {
+                            log::warn!(
+                                "scheduler: 正文保留维护失败，且记录失败标记出错 ({write}): {error}"
+                            );
+                        }
                     }
                 }
             }
-            if changed {
+            if refresh_changed {
                 let _ = app.emit(
-                    "feeds-updated",
-                    serde_json::json!({
-                        "new_articles": new_articles,
-                        "failed_feeds": failed_feeds
-                    }),
+                    crate::contract::LIBRARY_UPDATED_EVENT,
+                    crate::contract::LibraryUpdatedPayload::FeedRefresh {
+                        new_articles: new_articles as u32,
+                        failed_feeds: failed_feeds as u32,
+                    },
+                );
+            } else if retention_released {
+                let _ = app.emit(
+                    crate::contract::LIBRARY_UPDATED_EVENT,
+                    crate::contract::LibraryUpdatedPayload::Mutation,
                 );
             }
 
@@ -771,7 +900,7 @@ async fn state_sync_enabled(
     db: &Arc<tokio::sync::Mutex<Connection>>,
 ) -> crate::error::AppResult<bool> {
     crate::state::database_work(db.clone(), move |conn| {
-        let settings = crate::db::get_setting(conn, "app_settings")?
+        let settings = settings::get(conn, "app_settings")?
             .map(|raw| serde_json::from_str::<serde_json::Value>(&raw))
             .transpose()?;
         if settings
@@ -785,7 +914,7 @@ async fn state_sync_enabled(
         if crate::sync::current_account(conn)?.is_none() {
             return Ok(false);
         }
-        crate::db::has_remote_feed_binding(conn)
+        Ok(feeds::has_remote_feed_binding(conn)?)
     })
     .await
 }
@@ -830,8 +959,9 @@ async fn backend_sync_plan(
     focus: bool,
 ) -> crate::error::AppResult<Option<BackendSyncPlan>> {
     let now = chrono::Utc::now().timestamp();
+    let now_epoch_ms = now_ms();
     let snapshot = crate::state::database_work(db.clone(), move |conn| {
-        let settings = crate::db::get_setting(conn, "app_settings")?
+        let settings = settings::get(conn, "app_settings")?
             .map(|raw| serde_json::from_str::<serde_json::Value>(&raw))
             .transpose()?;
         let on = settings
@@ -842,9 +972,6 @@ async fn backend_sync_plan(
         if !on {
             return Ok(None);
         }
-        // refreshInterval 是数值型（带区间夹取），N-硬2 明确推迟到后续任务；
-        // 仅在 autoSync 开启时才需要解析，故放在早退之后（避免无谓的二次读取）。
-        // OPT-011：解析收口到 read_refresh_interval（5–720 整数，与刷新调度同一口径）。
         let interval = settings
             .as_ref()
             .and_then(read_refresh_interval)
@@ -856,17 +983,16 @@ async fn backend_sync_plan(
         if !connected {
             return Ok(None);
         }
-        let last = crate::db::last_sync_ts(conn)?;
-        let has_binding = crate::db::has_remote_feed_binding(conn)?;
+        let last = sync_state::last_sync_ts(conn)?.unwrap_or(0);
+        let has_binding = feeds::has_remote_feed_binding(conn)?;
         let discovery_due = match account_key.as_deref() {
-            Some(key) => crate::db::zero_binding_discovery_due(conn, key, now)?,
+            Some(key) => {
+                sync_state::zero_binding_discovery_due(conn, key, now_epoch_ms, 5 * 60 * 1000)?
+            }
             None => false,
         };
-        // A-P2-2：订阅 outbox 是否有待推行（本地查询，零网络成本）。有 pending
-        // 才值得构建会话执行写回；无 pending 不发任何请求，后台同步保持便宜。
-        // key 屏障与执行器一致；读取失败由活动终态呈现，不把未知当无待办。
         let outbox_pending = match account_key.as_deref() {
-            Some(key) => crate::db::outbox_has_pending(conn, key)?,
+            Some(key) => outbox::has_pending(conn, key)?,
             None => false,
         };
         Ok(Some((
@@ -924,7 +1050,7 @@ async fn run_background_sync(
             // try_push 内的 record_outbox_session_block 承担（A-P2-6）。排在 states/
             // discovery 之前：先收敛本地意图，再做拉取对账（与 feeds_phase 的 push →
             // pull 次序一致）。
-            // Note: 订阅 outbox 接入后台自动调度 — 见 .agents/notes/implemented/architecture/2026-10-14-订阅写回outbox执行器.md
+            // Note: 订阅 outbox 接入后台自动调度
             if plan.outbox_pending {
                 crate::sync::runtime::stage("feeds");
                 report.absorb(crate::sync::push_subscription_changes(&db, &http).await?);
@@ -966,13 +1092,11 @@ async fn run_background_sync(
             if report.has_data_change()
                 && app
                     .emit(
-                        "feeds-updated",
-                        serde_json::json!({
-                            "new_articles": 0,
-                            "failed_feeds": 0,
-                            "pulled_entries": report.pulled_entries,
-                            "merged_states": report.merged_states
-                        }),
+                        crate::contract::LIBRARY_UPDATED_EVENT,
+                        crate::contract::LibraryUpdatedPayload::RemoteSync {
+                            pulled_entries: report.pulled_entries as u32,
+                            merged_states: report.merged_states as u32,
+                        },
                     )
                     .is_err()
             {
@@ -1058,12 +1182,9 @@ async fn should_notify(
     app: &AppHandle,
 ) -> bool {
     let on = crate::state::database_work(db.clone(), |conn| {
-        /* TASK-069：notifyOnNewArticles 布尔读取收口为类型化助手（默认值语义不变） */
-        Ok(crate::db::app_settings_bool(
-            conn,
-            "notifyOnNewArticles",
-            false,
-        ))
+        Ok(read_app_settings_json(conn)
+            .and_then(|v| v.get("notifyOnNewArticles").and_then(|b| b.as_bool()))
+            .unwrap_or(false))
     })
     .await
     .unwrap_or(false);
@@ -1091,7 +1212,7 @@ fn notify_new_articles(app: &AppHandle, count: usize) {
 ============================================================ */
 
 // Note: 候选覆盖面（全来源）、请求预算与退出终止语义 — 见
-// .agents/notes/implemented/architecture/2026-11-13-正文封面与媒体预算.md
+// .agents/decisions.md
 
 /// 每轮最多补全的封面数（防一次性扫全库 + 轰炸源站）。
 const COVER_BACKFILL_BATCH: i64 = 20;
@@ -1336,8 +1457,8 @@ pub fn spawn_cover_backfill(app: AppHandle, shutdown: ShutdownToken) {
                 log::info!("scheduler: 封面补全 {} 篇", filled);
                 // 封面变化 → 通知前端重载（列表卡片即时补上封面）
                 let _ = app.emit(
-                    "feeds-updated",
-                    serde_json::json!({ "new_articles": 0, "failed_feeds": 0 }),
+                    crate::contract::LIBRARY_UPDATED_EVENT,
+                    crate::contract::LibraryUpdatedPayload::Mutation,
                 );
             }
             tokio::select! {
@@ -1358,7 +1479,7 @@ pub fn spawn_cover_backfill(app: AppHandle, shutdown: ShutdownToken) {
 /// 只看 ORDER BY published_at DESC 的第一页，最新一批全部拿不到图时更老的
 /// 候选在本进程内永远轮不到。这里按 (LIMIT, OFFSET) 往后翻页并跳过 tried，
 /// 用 COVER_BACKFILL_SCAN_PAGES 约束单轮扫描量。
-// Note: 窗口推进与负缓存时序的原决策 — 见 .agents/notes/implemented/architecture/2026-11-13-正文封面与媒体预算.md
+// Note: 窗口推进与负缓存时序的原决策
 /// 游标推进（R1-P2-2）：offset 从 [`CoverBackfillState::scan_offset`] 继续、
 /// 每轮按已扫描行数前移、读到空页回绕到 0——负缓存命中的行同样推进，避免
 /// 「窗口内全部已尝试」时逐轮重扫同一窗、更老候选冻结到重启。行因补全成功
@@ -1385,16 +1506,17 @@ pub async fn cover_backfill_round(
         let mut picked: Vec<(String, Vec<i64>)> = Vec::new();
         let mut picked_urls: std::collections::HashMap<String, usize> =
             std::collections::HashMap::new();
-        // 从上次游标继续；读到空页 = 到达候选集末尾 → 回绕。
-        let mut offset = state.scan_offset;
+        // 从上次 keyset 游标继续；读到空页 = 到达候选集末尾 → 回绕。
+        let mut cursor_id = state.scan_offset;
         for _ in 0..COVER_BACKFILL_SCAN_PAGES {
-            let page = match crate::db::articles_without_cover(conn, COVER_BACKFILL_BATCH, offset)
-            {
+            let after_id = cursor_id.max(0);
+            let page = match articles::list_without_cover(
+                conn,
+                COVER_BACKFILL_BATCH as usize,
+                after_id,
+            ) {
                 Ok(page) => page,
                 Err(e) => {
-                    // 读失败不得压成空集合后静默当作「没有候选」：记录后提前结束
-                    // 扫描（已选出的目标照常处理）；未尝试的条目不记负缓存，
-                    // 下一轮读恢复后仍会重试。游标停在本轮已扫描处，不跳段。
                     log::warn!(
                         "scheduler: 封面补全候选查询失败（本轮提前结束扫描，未处理条目不算已处理；下轮重试）：{e}"
                     );
@@ -1402,19 +1524,17 @@ pub async fn cover_backfill_round(
                 }
             };
             if page.is_empty() {
-                // 候选集末尾：回绕到 0，让后续轮次从头覆盖（行集合会随补全成功
-                // /新文章入库漂移，回绕保证「有限轮数内全覆盖」而非单趟快照）。
-                offset = 0;
+                cursor_id = 0;
                 break;
             }
-            offset += page.len() as i64;
+            if let Some((last_id, _)) = page.last() {
+                cursor_id = *last_id;
+            }
             for (aid, url) in page {
                 if state.attempts().contains(&url) && state.attempts().image(&url).is_none() {
-                    // 负缓存命中：跳过请求，但该行已计入 offset 推进（下方统一写回）。
                     continue;
                 }
                 match picked_urls.get(&url) {
-                    // 同 URL 的第二篇及其后：只登记条目，不占用批量额度（不额外发请求）
                     Some(index) => picked[*index].1.push(aid),
                     None => {
                         if picked.len() >= COVER_BACKFILL_BATCH as usize {
@@ -1429,8 +1549,7 @@ pub async fn cover_backfill_round(
                 break;
             }
         }
-        // 游标按已扫描行数写回（负缓存命中 / 重复 URL / 批次已满都算扫描过）。
-        state.scan_offset = offset;
+        state.scan_offset = cursor_id;
         Ok(picked)
     }).await;
     let targets = match targets {
@@ -1597,31 +1716,29 @@ async fn fill_cover(
     let url = url.to_owned();
     let image = image.to_owned();
     match crate::state::database_work(db.clone(), move |conn| {
-    let mut cache = state.blocking_lock();
-    if cache.attempts().contains(&url) && cache.attempts().image(&url).is_none() {
-        // 请求在途期间失败上报已清掉该图；不能把刚失败的结果重新填回。
-        return Ok(CoverAttempt::Cancelled);
-    }
-    let _writer = crate::db::writer_guard(conn)?;
-    let mut filled = 0;
-    for aid in aids {
-        match conn.execute(
-            "UPDATE articles SET image_url = ?1, image_source = 'page' WHERE id = ?2 AND url = ?3 AND (image_url IS NULL OR image_url = '')",
-            rusqlite::params![image, aid, url],
-        ) {
-            Ok(n) => filled += n,
-            Err(e) => {
-                // 写失败不得压成 0 后把 URL 当作已处理：不记负缓存，下轮重试。
-                log::error!("scheduler: 封面补全写库失败（不记已尝试，下轮重试）{url}: {e}");
-                return Ok(CoverAttempt::DbWriteFailed);
+        let mut cache = state.blocking_lock();
+        if cache.attempts().contains(&url) && cache.attempts().image(&url).is_none() {
+            // 请求在途期间失败上报已清掉该图；不能把刚失败的结果重新填回。
+            return Ok(CoverAttempt::Cancelled);
+        }
+        let mut filled = 0;
+        for aid in aids {
+            match articles::update_image_if_empty_for_url(conn, aid, &url, &image, "page") {
+                Ok(true) => filled += 1,
+                Ok(false) => {}
+                Err(e) => {
+                    log::error!("scheduler: 封面补全写库失败（不记已尝试，下轮重试）{url}: {e}");
+                    return Ok(CoverAttempt::DbWriteFailed);
+                }
             }
         }
-    }
-    cache
-        .attempts_mut()
-        .remember(url.to_string(), CachedCover::Image(image.to_string()));
-    Ok(CoverAttempt::Filled(filled))
-    }).await {
+        cache
+            .attempts_mut()
+            .remember(url.to_string(), CachedCover::Image(image.to_string()));
+        Ok(CoverAttempt::Filled(filled))
+    })
+    .await
+    {
         Ok(result) => result,
         Err(error) => {
             log::error!("scheduler: 封面补全数据库工作失败（下轮重试）: {error}");
@@ -1717,42 +1834,37 @@ mod backend_plan_tests {
     use super::*;
 
     fn configured_db() -> Arc<tokio::sync::Mutex<Connection>> {
-        let mut conn = Connection::open_in_memory().unwrap();
-        crate::db::MIGRATIONS.to_latest(&mut conn).unwrap();
+        let conn = crate::storage::open_in_memory().unwrap();
         for (key, value) in [
             ("greader_endpoint", "http://127.0.0.1:9"),
             ("greader_username", "runtime-test"),
             ("greader_password", "test-token"),
         ] {
-            crate::db::set_setting(&conn, key, value).unwrap();
+            settings::set(&conn, key, value).unwrap();
         }
         Arc::new(tokio::sync::Mutex::new(conn))
     }
 
-    /// P1-1 验收（审计 2026-11-14）：调用点断言——`refreshInterval=720` 时，
-    /// 60 秒处不判整拉 due、720 分钟处判 due。必须经由真实调用路径
-    /// `backend_sync_plan`（纯函数测试删 `.min(1)` 前后都绿，无判别力）。
-    /// 判别力：恢复 `.min(1)` 钳制会在 60 秒断言变红；把间隔硬编码回 30 分钟
-    /// 默认会在 119 分钟断言变红。
     #[tokio::test]
     async fn periodic_due_follows_configured_interval_through_backend_sync_plan() {
         let db = configured_db();
         let now = chrono::Utc::now().timestamp();
         {
             let conn = db.lock().await;
-            crate::db::set_setting(
+            settings::set(
                 &conn,
                 "app_settings",
                 r#"{"autoSync":true,"refreshInterval":720}"#,
             )
             .unwrap();
-            conn.execute_batch(
-                "INSERT INTO folders(id,name) VALUES(1,'F');
-                 INSERT INTO feeds(id,folder_id,feed_url,title,remote_id)
-                 VALUES(1,1,'https://example.com/rss','F',42);",
-            )
+            let ts_ms = now_ms();
+            conn.execute_batch(&format!(
+                "INSERT INTO folders(id,name,created_at_ms,updated_at_ms) VALUES(1,'F',{ts_ms},{ts_ms});
+                 INSERT INTO feeds(id,folder_id,feed_url,feed_url_norm,title,fetched_title,remote_id,created_at_ms,updated_at_ms)
+                 VALUES(1,1,'https://example.com/rss','https://example.com/rss','F','F',42,{ts_ms},{ts_ms});"
+            ))
             .unwrap();
-            crate::db::set_last_sync_ts(&conn, now - 60).unwrap();
+            sync_state::set_last_sync_ts(&conn, now - 60).unwrap();
         }
         let plan = backend_sync_plan(&db, false)
             .await
@@ -1765,7 +1877,7 @@ mod backend_plan_tests {
 
         {
             let conn = db.lock().await;
-            crate::db::set_last_sync_ts(&conn, now - 119 * 60).unwrap();
+            sync_state::set_last_sync_ts(&conn, now - 119 * 60).unwrap();
         }
         let plan = backend_sync_plan(&db, false)
             .await
@@ -1778,7 +1890,7 @@ mod backend_plan_tests {
 
         {
             let conn = db.lock().await;
-            crate::db::set_last_sync_ts(&conn, now - 720 * 60).unwrap();
+            sync_state::set_last_sync_ts(&conn, now - 720 * 60).unwrap();
         }
         let plan = backend_sync_plan(&db, false)
             .await
@@ -1790,16 +1902,13 @@ mod backend_plan_tests {
         );
     }
 
-    /// 原纯函数测试的零绑定断言移到真实调用路径锁定：零绑定 + `last_sync_ts=0`
-    /// 不得让 scheduler 每个 TICK 启动整拉；首次发现到期由独立节流给出计划，
-    /// 记账后节流窗口内完全静默（`last_sync_ts=0` 不得单独触发任何同步）。
     #[tokio::test]
     async fn zero_binding_gate_uses_discovery_throttle_not_last_sync_zero() {
         let db = configured_db();
-        let now = chrono::Utc::now().timestamp();
+        let now_epoch_ms = now_ms();
         {
             let conn = db.lock().await;
-            crate::db::set_setting(&conn, "app_settings", r#"{"autoSync":true}"#).unwrap();
+            settings::set(&conn, "app_settings", r#"{"autoSync":true}"#).unwrap();
         }
         let plan = backend_sync_plan(&db, false)
             .await
@@ -1814,7 +1923,7 @@ mod backend_plan_tests {
                 .unwrap()
                 .expect("测试库已配置账号")
                 .key;
-            crate::db::mark_zero_binding_discovery_attempt(&conn, &key, now).unwrap();
+            sync_state::mark_zero_binding_discovery_attempt(&conn, &key, now_epoch_ms).unwrap();
         }
         assert!(
             backend_sync_plan(&db, false).await.unwrap().is_none(),
@@ -1827,7 +1936,7 @@ mod backend_plan_tests {
         let db = configured_db();
         {
             let conn = db.lock().await;
-            crate::db::set_setting(&conn, "app_settings", r#"{"autoSync":false}"#).unwrap();
+            settings::set(&conn, "app_settings", r#"{"autoSync":false}"#).unwrap();
             conn.execute(
                 "UPDATE settings SET value='dpapi:@@corrupt@@' WHERE key='greader_password'",
                 [],
@@ -1837,7 +1946,7 @@ mod backend_plan_tests {
         assert!(backend_sync_plan(&db, false).await.unwrap().is_none());
         {
             let conn = db.lock().await;
-            crate::db::set_setting(&conn, "app_settings", r#"{"autoSync":true}"#).unwrap();
+            settings::set(&conn, "app_settings", r#"{"autoSync":true}"#).unwrap();
             conn.execute("DELETE FROM settings WHERE key='greader_endpoint'", [])
                 .unwrap();
         }
@@ -1848,15 +1957,15 @@ mod backend_plan_tests {
     async fn background_plan_read_failures_publish_error_instead_of_offline_or_empty_success() {
         for (sql, expected) in [
             (
-                "INSERT INTO settings(key,value) VALUES('app_settings','{broken')",
+                "INSERT INTO settings(key,value,updated_at_ms) VALUES('app_settings','{broken',1)",
                 "json",
             ),
             (
                 "UPDATE settings SET value='dpapi:@@corrupt@@' WHERE key='greader_password'",
-                "credentialCorrupt",
+                "credentialDecrypt",
             ),
             (
-                "INSERT INTO settings(key,value) VALUES('sync_last_sync',X'00')",
+                "INSERT INTO sync_cursors(key,value,updated_at_ms) VALUES('last_sync_ts','not-a-number',1)",
                 "db",
             ),
             ("ALTER TABLE feeds RENAME TO missing_feeds", "db"),
@@ -1943,14 +2052,13 @@ mod refresh_worker_tests {
         assert_eq!(report.failed_feeds, 0);
         assert_eq!(
             report.refreshed_feed_urls,
-            vec![crate::db::normalize_url(raw_url)]
+            vec![crate::storage::url_norm::normalize_url(raw_url)]
         );
     }
 
     #[tokio::test]
     async fn panicked_full_refresh_publishes_error_and_clears_flight() {
-        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-        crate::db::MIGRATIONS.to_latest(&mut conn).unwrap();
+        let conn = crate::storage::open_in_memory().unwrap();
         let db = Arc::new(tokio::sync::Mutex::new(conn));
         let client = crate::ingestion::build_client(1);
 
@@ -1978,8 +2086,8 @@ OPT-017D：封面补全负缓存（上限与逐出）单元测试
 #[cfg(test)]
 mod cover_attempt_cache_tests {
     use super::{
-        CachedCover, CoverAttemptCache, CoverBackfillState, COVER_BACKFILL_ATTEMPT_CACHE_MAX,
-        COVER_FAILURE_TTL,
+        contents, now_ms, run_retention_slice_on_conn, sync_state, CachedCover, CoverAttemptCache,
+        CoverBackfillState, COVER_BACKFILL_ATTEMPT_CACHE_MAX, COVER_FAILURE_TTL,
     };
 
     #[test]
@@ -2033,13 +2141,20 @@ mod cover_attempt_cache_tests {
             )
             .unwrap();
         });
-        let mut connection = rusqlite::Connection::open_in_memory().unwrap();
-        crate::db::MIGRATIONS.to_latest(&mut connection).unwrap();
-        connection.execute_batch("INSERT INTO folders(id,name) VALUES(1,'F'); INSERT INTO feeds(id,folder_id,feed_url,title) VALUES(1,1,'https://example.com/rss','F');").unwrap();
+        let connection = crate::storage::open_in_memory().unwrap();
+        let ts_ms = crate::storage::now_ms();
+        connection
+            .execute_batch(&format!(
+                "INSERT INTO folders(id,name,created_at_ms,updated_at_ms) VALUES(1,'F',{ts_ms},{ts_ms});
+                 INSERT INTO feeds(id,folder_id,feed_url,feed_url_norm,title,fetched_title,created_at_ms,updated_at_ms)
+                 VALUES(1,1,'https://example.com/rss','https://example.com/rss','F','F',{ts_ms},{ts_ms});"
+            ))
+            .unwrap();
         connection
             .execute(
-                "INSERT INTO articles(id,feed_id,guid,title,url) VALUES(1,1,'g','T',?1)",
-                [&url],
+                "INSERT INTO articles(id,feed_id,source_guid,title,title_norm,url,url_norm,published_at_ms,published_at_source,fetched_at_ms,first_seen_at_ms)
+                 VALUES(1,1,'g','T','t',?1,?1,?2,'feed',?2,?2)",
+                rusqlite::params![&url, ts_ms],
             )
             .unwrap();
         let db = std::sync::Arc::new(tokio::sync::Mutex::new(connection));
@@ -2094,5 +2209,74 @@ mod cover_attempt_cache_tests {
             default_cache.contains("x"),
             "默认构造必须真的缓存（上限不得为 0）"
         );
+    }
+
+    #[test]
+    fn retention_slice_clears_persisted_failures_after_restart() {
+        let conn = crate::storage::open_in_memory().unwrap();
+        for i in 1..=3 {
+            let count = contents::record_retention_failure(&conn, &format!("err-{i}")).unwrap();
+            assert_eq!(count, i);
+        }
+        assert!(!contents::retention_health(&conn).unwrap().healthy);
+
+        // 模拟重启后首次切片：known_generation = None，DB 中持久化 failures = 3
+        let (_report, _cursor, gen, cleared) = run_retention_slice_on_conn(
+            &conn,
+            now_ms(),
+            contents::RetentionCursor::default(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(gen, sync_state::sync_generation(&conn).unwrap());
+        assert!(
+            cleared,
+            "重启后成功切片必须清零 DB 遗留失败计数并通知恢复健康"
+        );
+        let health = contents::retention_health(&conn).unwrap();
+        assert!(health.healthy);
+        assert_eq!(health.consecutive_failures, 0);
+        assert!(health.last_failure.is_none());
+
+        // 再次成功不再重复广播 cleared
+        let (_report2, _cursor2, _gen2, cleared2) = run_retention_slice_on_conn(
+            &conn,
+            now_ms(),
+            contents::RetentionCursor::default(),
+            Some(gen),
+        )
+        .unwrap();
+        assert!(!cleared2);
+    }
+
+    #[test]
+    fn retention_slice_resets_cursor_on_generation_change_and_heals_corrupt_counter() {
+        let conn = crate::storage::open_in_memory().unwrap();
+        let current_gen = sync_state::sync_generation(&conn).unwrap();
+        // 损坏 retention_consecutive_failures 键：成功切片必须自愈清零而非返回 Err
+        crate::storage::repo::settings::set(&conn, "retention_consecutive_failures", "corrupt")
+            .unwrap();
+
+        let (_report, next_cursor, returned_gen, cleared) = run_retention_slice_on_conn(
+            &conn,
+            now_ms(),
+            contents::RetentionCursor::default(),
+            Some(current_gen - 1),
+        )
+        .unwrap();
+        assert_eq!(returned_gen, current_gen);
+        assert_eq!(
+            format!("{next_cursor:?}"),
+            format!("{:?}", contents::RetentionCursor::default()),
+            "sync_generation 变更必须先复位游标"
+        );
+        assert!(cleared, "损坏的失败计数键应在成功切片后自愈清零");
+        let health = contents::retention_health(&conn).unwrap();
+        assert!(health.healthy);
+        assert_eq!(health.consecutive_failures, 0);
+
+        // 模拟清空设置（类似 clear_library）后首次失败必须从 1 起计
+        let first_fail = contents::record_retention_failure(&conn, "new-err").unwrap();
+        assert_eq!(first_fail, 1);
     }
 }

@@ -1,4 +1,4 @@
-// Note: 政策格取值是客户端选择；改政策 = 改这里 + 改 docs/sync-compat-matrix.md + 改锁定测试 — 见 .agents/notes/implemented/architecture/2026-10-07-同步冲突政策单点.md
+// Note: 政策格取值是客户端选择；改政策 = 改这里 + 改 docs/sync-compat-matrix.md + 改锁定测试
 //! TASK-112 协议对账冲突政策单点（single source of policy）。
 //!
 //! 双协议（Google Reader / Fever）在「状态对账」上的方向差异此前散落在
@@ -45,12 +45,12 @@
 //! 本地四种动作原子写入同一源的全部等价成员、版本和队项；每个远端 ID 独立 ACK。
 //! 组内任一成员该字段仍 pending 时，陈旧远端快照不能回滚显示组。不同源互不传播。
 //! Note: 2026-11-09 新契约替代历史跨源 read-wins — 见
-//! docs/architecture.md
+//! .agents/decisions.md
 
 use rusqlite::Connection;
 
-use crate::db;
 use crate::error::AppResult;
+use crate::storage::repo::sync_state;
 
 /// 读状态对账方向（「协议 × 读状态」格的政策取值）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,7 +121,7 @@ pub(super) fn field_accepts_remote(
     pending: bool,
 ) -> AppResult<bool> {
     if pending
-        || db::article_group_has_pending(
+        || sync_state::article_has_pending_field(
             conn,
             article_id,
             match field {
@@ -132,7 +132,8 @@ pub(super) fn field_accepts_remote(
     {
         return Ok(false);
     }
-    let Some((read_version, star_version)) = db::article_field_versions(conn, article_id)? else {
+    let Some((read_version, star_version)) = sync_state::article_field_versions(conn, article_id)?
+    else {
         return Ok(false); // 行不存在（被删除）：无可合并
     };
     let current = match field {
@@ -176,11 +177,12 @@ pub(super) fn apply_read_by_policy(
     }
     match direction {
         ReadDirection::UnreadSetBidirectional => {
-            if remote_read {
-                db::sync_mark_read_if_unread_at_version(conn, article_id, snapshot_read_version)
-            } else {
-                db::sync_mark_unread_if_read_at_version(conn, article_id, snapshot_read_version)
-            }
+            Ok(usize::from(sync_state::sync_set_read_at_version(
+                conn,
+                article_id,
+                remote_read,
+                snapshot_read_version,
+            )?))
         }
     }
 }
@@ -212,19 +214,12 @@ pub(super) fn apply_star_by_policy(
     }
     match direction {
         StarDirection::AuthoritativeBidirectional => {
-            if remote_starred {
-                db::sync_mark_starred_if_unstarred_at_version(
-                    conn,
-                    article_id,
-                    snapshot_star_version,
-                )
-            } else {
-                db::sync_mark_unstarred_if_starred_at_version(
-                    conn,
-                    article_id,
-                    snapshot_star_version,
-                )
-            }
+            Ok(usize::from(sync_state::sync_set_starred_at_version(
+                conn,
+                article_id,
+                remote_starred,
+                snapshot_star_version,
+            )?))
         }
     }
 }
@@ -248,39 +243,54 @@ mod tests {
 
     /// 建一个带最新 schema 的内存库并造一篇已绑定远端 id 的文章。
     fn conn_with_article() -> (Connection, i64) {
-        let mut conn = Connection::open_in_memory().unwrap();
-        crate::db::MIGRATIONS.to_latest(&mut conn).unwrap();
-        let folder = db::create_folder(&conn, "测试分类", "article").unwrap();
-        let feed = db::insert_feed(
+        let conn = crate::storage::open_in_memory().unwrap();
+        let folder = crate::storage::repo::folders::create(
             &conn,
-            "https://f.example/cp.rss",
-            None,
-            "F",
-            None,
-            folder,
-            "inherit",
-            false,
-            false,
+            "测试分类",
+            crate::contract::ContentLayout::Article,
         )
         .unwrap();
-        let a = crate::db::NewArticle {
-            guid: "g-cp".into(),
-            url: Some("https://e.example/p/cp".into()),
-            title: "t".into(),
-            author: None,
-            summary: None,
-            content_html: None,
-            body_text: "b".into(),
-            image_url: None,
-            enclosure_url: None,
-            enclosure_mime: None,
-            duration_sec: None,
-            published_at: Some("2026-01-01T00:00:00+00:00".into()),
-            source: "direct".into(),
-        };
-        let aid = db::upsert_article_with_feed(&conn, feed, &a, false)
-            .unwrap()
-            .0;
+        let feed = crate::storage::repo::feeds::create(
+            &conn,
+            crate::storage::repo::feeds::NewFeed {
+                folder_id: Some(folder),
+                feed_url: "https://f.example/cp.rss",
+                site_url: None,
+                title: "F",
+                favicon_url: None,
+                origin: crate::contract::EntityOrigin::Local,
+            },
+        )
+        .unwrap();
+        let aid = crate::storage::repo::articles::insert(
+            &conn,
+            &crate::storage::repo::articles::NewArticle {
+                feed_id: feed,
+                source_guid: Some("g-cp"),
+                remote_id: None,
+                remote_origin_feed_id: None,
+                first_source: "direct",
+                url: Some("https://e.example/p/cp"),
+                title: "t",
+                author: None,
+                summary: None,
+                image_url: None,
+                image_source: "rss",
+                enclosure_url: None,
+                enclosure_mime: None,
+                duration_sec: None,
+                published_at_ms: 1_767_225_600_000,
+                published_at_source: crate::contract::PublishedAtSource::Feed,
+                fetched_at_ms: 1_767_225_600_000,
+                is_read: false,
+                is_starred: false,
+                content_id: None,
+                rss_content_id: None,
+                display_origin: crate::contract::DisplayOrigin::Direct,
+                images: &[],
+            },
+        )
+        .unwrap();
         (conn, aid)
     }
 
@@ -335,7 +345,7 @@ mod tests {
         let (conn, aid) = conn_with_article();
 
         // ① 本地读写入（版本 1）；远端快照（起点 0）：read 拒绝、star 接受
-        db::set_read(&conn, aid, true).unwrap();
+        crate::storage::repo::articles::set_read(&conn, aid, true, 0, false).unwrap();
         let n_read = apply_read_by_policy(&conn, FEVER_READ_DIRECTION, false, aid, 0, false)
             .expect("版本不符按跳过返回");
         assert_eq!(n_read, 0, "read 版本已变（0→1）：远端 read 快照必须跳过");
@@ -353,7 +363,7 @@ mod tests {
         assert_eq!(is_read, 1, "本地 read 保留");
 
         // ② 本地星标写入（版本 1）；远端快照（起点 0）：star 拒绝、read 接受
-        db::set_starred(&conn, aid, true).unwrap();
+        crate::storage::repo::articles::set_starred(&conn, aid, true, 0, false).unwrap();
         let n_star = apply_star_by_policy(&conn, FEVER_STAR_DIRECTION, false, aid, 0, false)
             .expect("版本不符按跳过返回");
         assert_eq!(
@@ -361,14 +371,16 @@ mod tests {
             "star 版本已变：远端 unstar 快照必须跳过（不被 read 压住的反向）"
         );
         // 先把本地读回未读，再让远端「已读」独立收敛（read 版本起点须用当前值）
-        db::set_read(&conn, aid, false).unwrap();
-        let (cur_read, _) = db::article_field_versions(&conn, aid).unwrap().unwrap();
+        crate::storage::repo::articles::set_read(&conn, aid, false, 0, false).unwrap();
+        let (cur_read, _) = sync_state::article_field_versions(&conn, aid)
+            .unwrap()
+            .unwrap();
         let n_read = apply_read_by_policy(&conn, FEVER_READ_DIRECTION, true, aid, cur_read, false)
             .expect("read 字段版本对齐后接受");
         assert_eq!(n_read, 1, "star 的本地写入不影响 read 字段（版本独立）");
 
         // ③ 值回改：本地再写回原值（版本继续前移），旧快照仍必须拒绝
-        db::set_starred(&conn, aid, false).unwrap();
+        crate::storage::repo::articles::set_starred(&conn, aid, false, 0, false).unwrap();
         let n_star = apply_star_by_policy(&conn, FEVER_STAR_DIRECTION, true, aid, 0, false)
             .expect("版本不符按跳过返回");
         assert_eq!(
@@ -383,7 +395,7 @@ mod tests {
     #[test]
     fn field_pending_guard_blocks_only_its_own_field() {
         let (conn, aid) = conn_with_article();
-        db::set_read(&conn, aid, true).unwrap();
+        crate::storage::repo::articles::set_read(&conn, aid, true, 0, false).unwrap();
 
         // 读字段有 pending（快照版本恰好等于当前版本也不放行——pending 即本地意图未确认）
         let n_read = apply_read_by_policy(&conn, FEVER_READ_DIRECTION, false, aid, 1, true)

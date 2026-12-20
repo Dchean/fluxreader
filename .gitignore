@@ -42,11 +42,12 @@ __pycache__/
 .env
 .env.*
 !.env.example
+!.env.sample
 .agents/tmp/
+.impeccable/
 
 # ---- 换轨前的本地备份目录 ----
 .pre-v6-backup/
 
 # ---- 个人本地覆盖配置（*.local.* 形式的机器特定覆盖，不入库）----
-*.local.md
-*.local.json
+*.local.*

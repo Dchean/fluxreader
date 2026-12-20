@@ -14,7 +14,7 @@ const MAX_MEDIA_SECS: f64 = 86_400.0 * 7.0;
 
 /// 浮点入参饱和：NaN/负值归 0，超大有限值与 +inf 钳到语义上界，
 /// 保证 `Duration::from_secs_f64` 不 panic。
-// Note: from_secs_f64 入参必须经 media_secs 饱和 — 见 .agents/notes/implemented/architecture/2026-11-13-身份时间与协议边角.md
+// Note: from_secs_f64 入参必须经 media_secs 饱和
 fn media_secs(v: f64) -> f64 {
     // f64::clamp(NaN, …) 返回 NaN（IEEE 754 语义），须先单独归零。
     if v.is_nan() {
@@ -140,14 +140,17 @@ pub fn spawn_media_thread(app: &tauri::AppHandle) -> MediaHandle {
             // SMTC 回调 → Tauri 事件 → 前端 store（togglePlayerPlay）
             if let Err(e) = controls.attach(move |event| {
                 let action = match event {
-                    MediaControlEvent::Play => "play",
-                    MediaControlEvent::Pause => "pause",
-                    MediaControlEvent::Toggle => "toggle",
-                    MediaControlEvent::Stop => "stop",
+                    MediaControlEvent::Play => crate::contract::PlayerMediaAction::Play,
+                    MediaControlEvent::Pause => crate::contract::PlayerMediaAction::Pause,
+                    MediaControlEvent::Toggle => crate::contract::PlayerMediaAction::Toggle,
+                    MediaControlEvent::Stop => crate::contract::PlayerMediaAction::Stop,
                     // 单集播放模型无上/下一集；seek/音量交给播放条本体
                     _ => return,
                 };
-                let _ = app_handle.emit("player-media", action);
+                let _ = app_handle.emit(
+                    crate::contract::PLAYER_MEDIA_EVENT,
+                    crate::contract::PlayerMediaPayload { action },
+                );
             }) {
                 log::warn!("media: SMTC attach failed: {e}");
                 return;

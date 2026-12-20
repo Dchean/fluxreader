@@ -5,25 +5,25 @@
 //! 子模块经 `pub use` 重导出，使 `crate::commands::<fn>` 路径保持不变，
 //! 故 lib.rs 的 invoke_handler 与 tests/ 的既有引用均无需改动。
 
-use crate::db;
 use crate::error::AppResult;
 use crate::state::AppState;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 
 /* ============================================================
 模块根共享项
-以下两项被子模块共用，故保留在模块根而非下沉到某个领域模块。
+以下项被子模块共用，故保留在模块根而非下沉到某个领域模块。
 ============================================================ */
 
-/// 读 app_settings JSON 里的 smartDedup 开关（默认关：保持既有抓取行为）。
-pub(crate) fn read_dedup_flag(conn: &rusqlite::Connection) -> bool {
-    /* TASK-068：收口为类型化助手（默认值语义不变） */
-    db::app_settings_bool(conn, "smartDedup", false)
+/// 毫秒时间戳 → 带毫秒精度的 RFC3339 UTC 字符串（供 R2a 前端兼容 DTO 与游标往返共用）。
+pub(crate) fn ms_to_rfc3339(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .unwrap_or(chrono::DateTime::UNIX_EPOCH)
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 /* ============================================================
 即时状态推送调度（防抖合批）
-set_read/set_starred/mark_all_read 入队后调 schedule_state_push：
+set_read/set_read_bulk/set_starred 入队后调 schedule_state_push：
 - 每库有界邮箱与单消费者，空闲等待仍可收到下一操作
 - 800ms 防抖：快速滚动批量标读只发一次 PUT
 - 失败保留队列，5秒至5分钟指数退避重试；服务端Retry-After另设请求冷却
@@ -113,15 +113,16 @@ pub fn schedule_state_push_for_db(
             };
             crate::sync::push_states_now(&database, &http).await;
             retry = crate::state::database_work(database.clone(), |conn| {
-                Ok(
-                    match (
-                        crate::sync::current_account(conn),
-                        db::sync_queue_stats(conn),
-                    ) {
-                        (Ok(Some(_)), Ok(stats)) => stats.waiting > 0,
-                        _ => false,
-                    },
-                )
+                Ok(match crate::sync::current_account(conn) {
+                    Ok(Some(_)) => {
+                        let gen =
+                            crate::storage::repo::sync_state::sync_generation(conn).unwrap_or(0);
+                        crate::storage::repo::sync_state::stats(conn, gen as u64)
+                            .map(|stats| stats.pending + stats.retry_wait > 0)
+                            .unwrap_or(false)
+                    }
+                    _ => false,
+                })
             })
             .await
             .unwrap_or(false);
@@ -133,7 +134,6 @@ pub fn schedule_state_push_for_db(
 }
 
 pub(crate) fn schedule_state_push(state: &AppState) {
-    state.local_sync.notify_local_commit();
     schedule_state_push_for_db(&state.db, &state.http);
 }
 

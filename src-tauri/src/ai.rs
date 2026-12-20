@@ -113,7 +113,7 @@ pub const SUMMARY_INPUT_MAX_BYTES: usize = 64 * 1024;
 /// 其中**——签名可公开，凭据绝不进入）。
 ///
 /// Note: 命中判定 / 同锁快照 / 提交与代次守卫 — 见
-/// .agents/notes/implemented/architecture/2026-10-08-AI完成信号与缓存提交.md
+/// .agents/decisions.md
 /// 「输入身份与提交条件」一节。
 #[derive(Debug, Clone, Copy)]
 pub struct AiCacheInputs<'a> {
@@ -189,8 +189,7 @@ pub struct ChatOutcome {
 
 /// 单轮流式对话：POST {base}/chat/completions（SSE），逐 token 推给 sink。
 ///
-/// 完成语义（OPT-013A，决定与备选见 .agents/notes/implemented/architecture/
-/// 2026-10-08-AI完成信号与缓存提交.md）：HTTP EOF 不是完成信号——只有模型显式
+/// 完成语义（OPT-013A，决定与备选见 .agents/decisions.md）：HTTP EOF 不是完成信号——只有模型显式
 /// finish_reason="stop" 且流正常收尾才 completed=true；收尾形态为随后到达的
 /// [DONE]（权威终态：立即返回、释放响应、不再读取网络）或干净 EOF。
 /// length→aiTruncated、content_filter→aiFiltered、tool_calls/未知/无 finish 的
@@ -299,7 +298,7 @@ fn strip_leading_bom(at_start: &mut bool, buf: &mut Vec<u8>) {
 /// 由调用方在字节层剥除（可跨 chunk）。
 ///
 /// 完成语义（OPT-013A，决定与备选见
-/// .agents/notes/implemented/architecture/2026-10-08-AI完成信号与缓存提交.md）：
+/// .agents/decisions.md）：
 /// 次序契约为 stop 先、DONE 后——DONE 是权威终态，收到即完成并立即返回，其后
 /// 网络数据（含同一 chunk 尾随字节）不再消费；DONE 先于 stop 按 aiIncomplete
 /// 处理。未收到 DONE 时，只有 stop + 干净 EOF 才算完成——HTTP EOF 本身不是

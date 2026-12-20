@@ -1,16 +1,19 @@
-//! feed-rs 解析层：响应字节 → ParsedFeed（feed 元数据 + 条目）。
+//! feed-rs 解析层：响应字节 → ParsedFeed（feed 元数据 + DirectEntry 条目）。
 
-use crate::db::NewArticle;
+use crate::contract::PublishedAtSource;
 use crate::error::AppResult;
-use chrono::{DateTime, Utc};
+use crate::sync::providers::DirectEntry;
+use chrono::Utc;
 
-/// fetch-rs 无稳定 id 时（feed-rs 默认会 hash link+title 合成 id，token 化链接
+/// feed-rs 无稳定 id 时（feed-rs 默认会 hash link+title 合成 id，token 化链接
 /// 每次抓取都变导致重复入库）的哨兵值。控制字符不可能出现在真实 guid 中。
 const NO_STABLE_ID: &str = "\u{1}fluxreader:no-stable-id\u{1}";
 
 /* ============================================================
-解析（feed-rs → NewArticle）
+解析（feed-rs → DirectEntry）
 ============================================================ */
+
+pub type ParsedArticle = DirectEntry;
 
 /// 单次抓取解析出的 feed 元数据 + 条目
 pub struct ParsedFeed {
@@ -21,32 +24,8 @@ pub struct ParsedFeed {
 }
 
 impl ParsedFeed {
-    pub fn push_article(&mut self, article: NewArticle) {
-        self.articles.push(article.into());
-    }
-}
-
-/// 单条直连条目及其日期来源元数据。未来日期被钳制后，值不再是源发布时间；
-/// 该标记必须随条目一起进入 DB，不能靠比较 `published_at` 与当前时间反推。
-pub struct ParsedArticle {
-    pub article: NewArticle,
-    pub published_at_clamped: bool,
-}
-
-impl std::ops::Deref for ParsedArticle {
-    type Target = NewArticle;
-
-    fn deref(&self) -> &Self::Target {
-        &self.article
-    }
-}
-
-impl From<NewArticle> for ParsedArticle {
-    fn from(article: NewArticle) -> Self {
-        Self {
-            article,
-            published_at_clamped: false,
-        }
+    pub fn push_article(&mut self, article: DirectEntry) {
+        self.articles.push(article);
     }
 }
 
@@ -87,23 +66,20 @@ pub(super) fn resolve_url(href: &str, base: &str) -> String {
     }
 }
 
-/// 未来时间钳制：脏 feed 常带未来日期，会把条目永久钉在列表顶部
-fn clamp_publish_date(date: DateTime<Utc>) -> DateTime<Utc> {
-    let now = Utc::now();
-    if date > now + chrono::Duration::hours(24) {
-        now
-    } else {
-        date
-    }
-}
-
 fn map_entry(e: &feed_rs::model::Entry, base: &str) -> ParsedArticle {
-    let url = e
+    let primary_link = e
         .links
         .iter()
         .find(|l| l.rel.as_deref() == Some("alternate"))
-        .or_else(|| e.links.first())
-        .map(|l| resolve_url(&l.href, base));
+        .or_else(|| e.links.first());
+    let url = primary_link.map(|l| resolve_url(&l.href, base));
+    let mut alternate_urls = Vec::new();
+    for link in &e.links {
+        let resolved = resolve_url(&link.href, base);
+        if url.as_deref() != Some(resolved.as_str()) && !alternate_urls.contains(&resolved) {
+            alternate_urls.push(resolved);
+        }
+    }
 
     let title = e
         .title
@@ -125,25 +101,29 @@ fn map_entry(e: &feed_rs::model::Entry, base: &str) -> ParsedArticle {
         Some(crate::sanitize::sanitize(&raw_html, Some(base)))
     };
     let body_text = crate::sanitize::html_to_text(&raw_html);
+    let images = content_html
+        .as_deref()
+        .map(crate::sanitize::ordered_images)
+        .unwrap_or_default();
 
-    // 源日期与「是否缺失」是两件事：缺失时 published_at 保持 None，由 DB 用
-    // first_seen_at 兜底并把来源标为 inferred_fetch；不能在这里写 Utc::now()，
-    // 否则每次刷新都会把抓取时间伪装成发布时间、并污染无 id 条目的身份。
+    let now = Utc::now();
+    let fetched_at_ms = now.timestamp_millis();
     let source_date = e.published.or(e.updated);
-    let is_future = source_date
-        .as_ref()
-        .is_some_and(|d| *d > Utc::now() + chrono::Duration::hours(24));
-    // 观察保留源的原始 UTC 日期。显示仍按旧规则 clamp，但 clamp/fetch 时刻
-    // 不能替代原始日期进入空候选；DB 非空内容键不消费该观察 token。
-    let observed_date = source_date.as_ref().map(|d| d.to_rfc3339());
-    let published_at = source_date.map(|d| clamp_publish_date(d).to_rfc3339());
+    let (published_at_ms, published_at_source) = match source_date {
+        Some(d) if d > now + chrono::Duration::hours(24) => {
+            (fetched_at_ms, PublishedAtSource::FeedClamped)
+        }
+        Some(d) => (d.timestamp_millis(), PublishedAtSource::Feed),
+        None => (fetched_at_ms, PublishedAtSource::InferredFetch),
+    };
 
-    // Note: 弱观察须同时保留URL和原始源日期，空字节不提供内容证明 — 见
-    // docs/architecture.md
-    let guid = if !e.id.trim().is_empty() && e.id != NO_STABLE_ID {
-        e.id.clone()
-    } else {
-        crate::db::weak_observation_guid(url.as_deref(), &title_text, observed_date.as_deref())
+    let source_guid = {
+        let trimmed = e.id.trim();
+        if !trimmed.is_empty() && trimmed != NO_STABLE_ID {
+            Some(trimmed.to_string())
+        } else {
+            None
+        }
     };
 
     let summary = e
@@ -229,23 +209,24 @@ fn map_entry(e: &feed_rs::model::Entry, base: &str) -> ParsedArticle {
         .map(|d| d.as_secs().min(i64::MAX as u64) as i64)
         .filter(|d| *d > 0);
 
-    ParsedArticle {
-        article: NewArticle {
-            guid,
-            url,
-            title: title_text,
-            author: e.authors.first().map(|p| p.name.clone()),
-            summary,
-            content_html,
-            body_text,
-            image_url,
-            enclosure_url: enclosure.as_ref().map(|(u, _, _)| u.clone()),
-            enclosure_mime: enclosure.as_ref().and_then(|(_, m, _)| m.clone()),
-            duration_sec,
-            published_at,
-            source: "direct".into(),
-        },
-        published_at_clamped: is_future,
+    DirectEntry {
+        source_guid,
+        url,
+        alternate_urls,
+        title: title_text,
+        author: e.authors.first().map(|p| p.name.clone()),
+        summary,
+        content_html,
+        body_text,
+        image_url,
+        image_source: "rss".into(),
+        images,
+        enclosure_url: enclosure.as_ref().map(|(u, _, _)| u.clone()),
+        enclosure_mime: enclosure.as_ref().and_then(|(_, m, _)| m.clone()),
+        duration_sec,
+        published_at_ms,
+        published_at_source,
+        fetched_at_ms,
     }
 }
 
@@ -301,17 +282,18 @@ mod tests {
     }
 
     #[test]
-    fn missing_date_is_none_and_observation_is_repeatable() {
+    fn missing_date_is_inferred_fetch_and_missing_guid_is_none() {
         let xml = feed(r#"<item><title>Same</title><description>same body</description></item>"#);
-        let first = parse_feed(xml.as_bytes(), "https://feed.example/rss").unwrap();
-        let second = parse_feed(xml.as_bytes(), "https://feed.example/rss").unwrap();
-        assert!(first.articles[0].published_at.is_none());
-        assert_eq!(first.articles[0].guid, second.articles[0].guid);
-        assert!(first.articles[0].guid.starts_with('\u{1}'));
+        let parsed = parse_feed(xml.as_bytes(), "https://feed.example/rss").unwrap();
+        assert_eq!(
+            parsed.articles[0].published_at_source,
+            PublishedAtSource::InferredFetch
+        );
+        assert_eq!(parsed.articles[0].source_guid, None);
     }
 
     #[test]
-    fn future_date_observation_keeps_original_date_instead_of_clamp_time() {
+    fn future_date_is_clamped_with_explicit_source_tag() {
         let xml = feed(
             r#"<item>
                  <title>Future</title>
@@ -319,26 +301,20 @@ mod tests {
                  <pubDate>Wed, 24 Aug 2033 11:00:00 GMT</pubDate>
                </item>"#,
         );
-        let first = parse_feed(xml.as_bytes(), "https://feed.example/rss").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        let second = parse_feed(xml.as_bytes(), "https://feed.example/rss").unwrap();
+        let parsed = parse_feed(xml.as_bytes(), "https://feed.example/rss").unwrap();
         assert_eq!(
-            first.articles[0].guid, second.articles[0].guid,
-            "钳制后的当前时间不得进入持久身份"
+            parsed.articles[0].published_at_source,
+            PublishedAtSource::FeedClamped
         );
-        let published = first.articles[0]
-            .published_at
-            .as_deref()
-            .expect("源日期存在（已钳制）");
-        assert!(published.starts_with("20"));
-        assert!(
-            first.articles[0].published_at_clamped,
-            "钳制后的值必须携带独立来源标记"
+        assert_eq!(
+            parsed.articles[0].published_at_ms,
+            parsed.articles[0].fetched_at_ms
         );
+        assert_eq!(parsed.articles[0].source_guid, None);
     }
 
     #[test]
-    fn real_id_precedes_url_and_url_identity_is_synthetic() {
+    fn real_guid_is_preserved_and_url_only_item_leaves_source_guid_none() {
         let xml = feed(
             r#"<item>
                  <title>With id</title>
@@ -351,62 +327,42 @@ mod tests {
                </item>"#,
         );
         let parsed = parse_feed(xml.as_bytes(), "https://feed.example/rss").unwrap();
-        assert_eq!(parsed.articles[0].guid, "real-id");
-        assert!(parsed.articles[1].guid.starts_with('\u{1}'));
-        assert_ne!(parsed.articles[0].guid, parsed.articles[1].guid);
+        assert_eq!(parsed.articles[0].source_guid.as_deref(), Some("real-id"));
+        assert_eq!(parsed.articles[1].source_guid, None);
+        assert_eq!(
+            parsed.articles[1].url.as_deref(),
+            Some("https://e.example/a")
+        );
     }
 
     #[test]
-    fn empty_observations_keep_raw_dates_with_and_without_urls() {
-        for link in ["", "<link>https://e.example/shared</link>"] {
-            let parse = |date: &str| {
-                let xml = feed(&format!("<item><title>empty</title>{link}{date}</item>"));
-                parse_feed(xml.as_bytes(), "https://feed.example/rss")
-                    .unwrap()
-                    .articles
-                    .remove(0)
-            };
-            let absent = parse("");
-            assert!(absent.published_at.is_none());
-            assert_eq!(absent.guid, parse("").guid);
-            let first = parse("<pubDate>Sat, 01 Jan 2000 00:00:00 GMT</pubDate>");
-            let same_utc = parse("<pubDate>Sat, 01 Jan 2000 08:00:00 +0800</pubDate>");
-            let second = parse("<pubDate>Sun, 02 Jan 2000 00:00:00 GMT</pubDate>");
-            assert_eq!(first.guid, same_utc.guid);
-            assert_ne!(first.guid, second.guid);
-            assert_ne!(first.guid, absent.guid);
-            assert!(
-                first.content_html.as_deref().unwrap_or("").is_empty()
-                    && first.body_text.is_empty()
-            );
-            let future = parse("<pubDate>Wed, 24 Aug 2033 11:00:00 GMT</pubDate>");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            let replay = parse("<pubDate>Wed, 24 Aug 2033 11:00:00 GMT</pubDate>");
-            assert!(future.published_at_clamped && replay.published_at_clamped);
-            assert_ne!(future.published_at, replay.published_at);
-            assert_eq!(future.guid, replay.guid);
-            assert_ne!(
-                future.guid,
-                parse("<pubDate>Thu, 25 Aug 2033 11:00:00 GMT</pubDate>").guid
-            );
-            assert_ne!(future.guid, absent.guid);
-        }
-    }
-
-    #[test]
-    fn atom_updated_fallback_is_observed_before_clamping() {
-        let parse = |updated: &str| {
-            let xml = format!(
-                r#"<feed xmlns="http://www.w3.org/2005/Atom"><title>F</title><id>feed</id><updated>2000-01-01T00:00:00Z</updated><entry><title>empty</title><link href="https://e.example/shared"/><updated>{updated}</updated></entry></feed>"#
-            );
+    fn feed_dates_normalize_timezones_and_atom_updated_fallback_clamps() {
+        let parse = |date: &str| {
+            let xml = feed(&format!(
+                "<item><title>empty</title><link>https://e.example/shared</link>{date}</item>"
+            ));
             parse_feed(xml.as_bytes(), "https://feed.example/rss")
                 .unwrap()
                 .articles
                 .remove(0)
         };
-        let first = parse("2033-08-24T11:00:00Z");
-        assert!(first.published_at_clamped);
-        assert_eq!(first.guid, parse("2033-08-24T19:00:00+08:00").guid);
-        assert_ne!(first.guid, parse("2033-08-25T11:00:00Z").guid);
+        let absent = parse("");
+        assert_eq!(absent.published_at_source, PublishedAtSource::InferredFetch);
+        let first = parse("<pubDate>Sat, 01 Jan 2000 00:00:00 GMT</pubDate>");
+        let same_utc = parse("<pubDate>Sat, 01 Jan 2000 08:00:00 +0800</pubDate>");
+        let second = parse("<pubDate>Sun, 02 Jan 2000 00:00:00 GMT</pubDate>");
+        assert_eq!(first.published_at_source, PublishedAtSource::Feed);
+        assert_eq!(first.published_at_ms, same_utc.published_at_ms);
+        assert_ne!(first.published_at_ms, second.published_at_ms);
+        assert!(
+            first.content_html.as_deref().unwrap_or("").is_empty() && first.body_text.is_empty()
+        );
+
+        let atom_xml = r#"<feed xmlns="http://www.w3.org/2005/Atom"><title>F</title><id>feed</id><updated>2000-01-01T00:00:00Z</updated><entry><title>empty</title><link href="https://e.example/shared"/><updated>2033-08-24T11:00:00Z</updated></entry></feed>"#;
+        let atom = parse_feed(atom_xml.as_bytes(), "https://feed.example/rss")
+            .unwrap()
+            .articles
+            .remove(0);
+        assert_eq!(atom.published_at_source, PublishedAtSource::FeedClamped);
     }
 }
