@@ -41,7 +41,7 @@ fn iframe_host_allowed(host: &str) -> bool {
         .any(|d| h == *d || h.ends_with(&format!(".{d}")))
 }
 
-// Note: 可渲染 HTML/译文的净化口径只有这一处（写入口与读边界共用同一 sanitize） — 见 .agents/notes/implemented/architecture/2026-10-08-可渲染正文安全边界.md
+// Note: 可渲染 HTML/译文的净化口径只有这一处（写入口与读边界共用同一 sanitize）
 /// 消毒 feed HTML：安全渲染 + 相对 URL 以 base 重写为绝对。
 /// 放行正文内嵌 `<video>/<audio>/<source>/<track>`，以及域名白名单内的
 /// `<iframe>`（YouTube/B 站等嵌入播放器）——白名单外的 iframe 降级为外链。
@@ -259,7 +259,7 @@ fn clone_children(src: NodeRef<'_, Node>, dst: &mut NodeMut<'_, Node>) {
 /// script、style 本就不在保留标签内），body_text 必须与「用户可见」同口径，
 /// 否则内联脚本/样式文本会混入搜索索引与 AI 摘要输入。
 // Note: B4 安全横向收口（body_text 剔除 script/style 子树） — 见
-// .agents/notes/implemented/architecture/2026-11-13-AI与设置边界.md
+// .agents/decisions.md
 pub fn html_to_text(html: &str) -> String {
     let doc = Html::parse_document(html);
     let selector: LazyLock<Selector> =

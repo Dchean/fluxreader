@@ -75,12 +75,6 @@ impl From<rusqlite::Error> for AppError {
     }
 }
 
-impl From<rusqlite_migration::Error> for AppError {
-    fn from(e: rusqlite_migration::Error) -> Self {
-        AppError::new("migration", e.to_string())
-    }
-}
-
 impl From<reqwest::Error> for AppError {
     fn from(e: reqwest::Error) -> Self {
         // 携带底层原因链（DNS/TLS/超时），同步中心排查抓取失败需要根因

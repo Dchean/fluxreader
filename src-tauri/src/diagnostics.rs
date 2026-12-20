@@ -117,7 +117,7 @@ pub fn install(directory: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-// Note: 发布诊断只写受控分类，拒绝把错误正文、URL、凭据写到磁盘 — 见 .agents/notes/implemented/architecture/2026-11-05-同步运行生命周期与诊断.md
+// Note: 发布诊断只写受控分类，拒绝把错误正文、URL、凭据写到磁盘
 pub fn record(activity_id: u64, source: &str, outcome: &str, error: Option<&AppError>) {
     if let Some(logger) = LOG.get() {
         if logger.record(activity_id, source, outcome, error).is_err() {

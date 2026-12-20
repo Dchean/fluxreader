@@ -1,7 +1,7 @@
 //! Non-secret connection suggestions; no Gist/configuration-sync transport.
 use crate::{
-    db,
     error::{AppError, AppResult},
+    storage::repo::settings,
 };
 use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq)]
@@ -28,7 +28,7 @@ impl ConnectionConfig {
 /// 导入只写这条建议，不改活动凭据/绑定；激活必须经 sync_save 专用保存流程
 /// （重新输入凭据 + 携带本建议的 version 做 CAS），提交成功后同一事务消费本键。
 /// 内容改变或清空后重导递增 `version`；同值重复导入沿用同一建议 token。
-// Note: 导入不直接应用连接配置、激活 CAS 与版本语义 — 见 .agents/notes/implemented/architecture/2026-10-08-账号会话与配置应用边界.md
+// Note: 导入不直接应用连接配置、激活 CAS 与版本语义
 pub(crate) const PENDING_CONNECTION_KEY: &str = "pending_connection_config";
 
 /// 待确认建议的独立发行序号（settings，非敏感）。
@@ -52,7 +52,7 @@ pub struct PendingSuggestion {
 pub fn read_pending_suggestion(
     conn: &rusqlite::Connection,
 ) -> AppResult<Option<PendingSuggestion>> {
-    let Some(raw) = db::get_setting(conn, PENDING_CONNECTION_KEY)? else {
+    let Some(raw) = settings::get(conn, PENDING_CONNECTION_KEY)? else {
         return Ok(None);
     };
     let trimmed = raw.trim();
@@ -71,7 +71,7 @@ pub fn read_pending_suggestion(
 /// 读待确认建议的发行序号（缺失 = 0 从未发行；现存但非法/负/溢出 = Err，
 /// 不按 0 处理——那会让 serial 回退、重新发行历史 token）。
 fn read_pending_serial(conn: &rusqlite::Connection) -> AppResult<u64> {
-    let Some(raw) = db::get_setting(conn, PENDING_SERIAL_KEY)? else {
+    let Some(raw) = settings::get(conn, PENDING_SERIAL_KEY)? else {
         return Ok(0);
     };
     raw.trim().parse::<u64>().map_err(|_| {
@@ -92,8 +92,16 @@ pub fn store_pending_connection(
     conn: &rusqlite::Connection,
     cc: &ConnectionConfig,
 ) -> AppResult<u64> {
+    let mut sanitized = cc.clone();
+    if let Some(raw_ep) = sanitized.greader_endpoint.as_deref() {
+        if !raw_ep.trim().is_empty() {
+            let clean = crate::sync::sanitize_suggestion_endpoint(raw_ep)
+                .ok_or_else(|| AppError::new("validate", "待确认连接建议的服务地址无效"))?;
+            sanitized.greader_endpoint = Some(clean);
+        }
+    }
     if let Some(existing) = read_pending_suggestion(conn)? {
-        if existing.connection == *cc {
+        if existing.connection == sanitized {
             return Ok(existing.version); // 同值 ignore：不刷新 token
         }
     }
@@ -102,12 +110,12 @@ pub fn store_pending_connection(
             "待确认建议发行序号溢出（{PENDING_SERIAL_KEY} 已达 u64::MAX）：拒绝继续"
         ))
     })?;
-    db::set_setting(conn, PENDING_SERIAL_KEY, &version.to_string())?;
+    settings::set(conn, PENDING_SERIAL_KEY, &version.to_string())?;
     let suggestion = PendingSuggestion {
         version,
-        connection: cc.clone(),
+        connection: sanitized,
     };
-    db::set_setting(
+    settings::set(
         conn,
         PENDING_CONNECTION_KEY,
         &serde_json::to_string(&suggestion)?,
@@ -118,5 +126,6 @@ pub fn store_pending_connection(
 /// 清除待确认连接建议（仅专用激活提交 CAS 命中 / 用户放弃时调用）。
 /// R2 ③：**只清内容，不触碰发行 serial**——历史 token 永不复用（防 ABA）。
 pub fn clear_pending_connection(conn: &rusqlite::Connection) -> AppResult<()> {
-    db::set_setting(conn, PENDING_CONNECTION_KEY, "")
+    settings::set(conn, PENDING_CONNECTION_KEY, "")?;
+    Ok(())
 }

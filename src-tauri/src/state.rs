@@ -48,10 +48,13 @@ pub struct AppState {
     pub images: Arc<crate::image_requests::ImageRequests>,
     /// SMTC 系统媒体控制投递端（专用线程持有 MediaControls）
     pub media: MediaHandle,
-    /// Independent state/body lanes; neither holds the DB lock during HTTP.
-    pub local_sync: Arc<crate::local_sync::runtime::LocalRuntime>,
+    /// Serializes portable export, preview and restore operations.
+    pub portable_lock: Arc<Mutex<()>>,
     pub sync_runtime: Arc<crate::sync::runtime::SyncRuntime>,
     pub cover_backfill: Arc<Mutex<crate::scheduler::CoverBackfillState>>,
+    pub close_ask_acks:
+        std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<()>>>,
+    pub close_ask_seq: std::sync::atomic::AtomicU64,
 }
 
 impl AppState {
@@ -63,9 +66,11 @@ impl AppState {
             http,
             images: Arc::new(Default::default()),
             media,
-            local_sync: Arc::new(Default::default()),
+            portable_lock: Arc::new(Mutex::new(())),
             sync_runtime,
             cover_backfill: Arc::new(Mutex::new(crate::scheduler::CoverBackfillState::new())),
+            close_ask_acks: std::sync::Mutex::new(std::collections::HashMap::new()),
+            close_ask_seq: std::sync::atomic::AtomicU64::new(0),
         }
     }
 }
@@ -90,7 +95,7 @@ mod database_work_tests {
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let (committed_tx, committed_rx) = tokio::sync::oneshot::channel();
         let write = tokio::spawn(database_work(db.clone(), move |conn| {
-            let tx = crate::db::write_transaction(conn)?;
+            let tx = crate::storage::writer::write_transaction(conn)?;
             tx.execute("INSERT INTO intent VALUES(1,'flag')", [])?;
             started_tx.send(()).unwrap();
             release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -137,7 +142,7 @@ mod database_work_tests {
         .unwrap();
         assert_eq!(values, ["flag", "outbox"]);
         database_work(db, |conn| {
-            let tx = crate::db::write_transaction(conn)?;
+            let tx = crate::storage::writer::write_transaction(conn)?;
             tx.execute("INSERT INTO intent VALUES(3,'later')", [])?;
             tx.commit()?;
             Ok(())
@@ -160,7 +165,7 @@ mod database_work_tests {
     async fn sql_failure_rolls_back_and_preserves_business_error_metadata() {
         let db = database();
         let error = database_work(db.clone(), |conn| {
-            let tx = crate::db::write_transaction(conn)?;
+            let tx = crate::storage::writer::write_transaction(conn)?;
             tx.execute("INSERT INTO intent VALUES(1,'must rollback')", [])?;
             tx.execute("INSERT INTO missing_table VALUES(1)", [])?;
             tx.commit()?;
