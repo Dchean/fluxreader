@@ -20,12 +20,12 @@ componentTest('OPT-017E 错误中心：入口在侧栏可见、面板可关闭�
 
   const { createElement, act } = await import('react');
   const { default: App } = await import('../../src/App.tsx');
-  const entry = await mount(createElement(App));
+  await mount(createElement(App));
 
-  const $ = (sel) => entry.container.querySelector(sel);
-  const $$ = (sel) => [...entry.container.querySelectorAll(sel)];
-  const dialogOverlay = () => $('.error-center-dialog')?.closest('.modal-overlay') ?? null;
-  const panelOpen = () => !!dialogOverlay()?.classList.contains('open');
+  const $ = (sel) => document.body.querySelector(sel);
+  const $$ = (sel) => [...document.body.querySelectorAll(sel)];
+  const dialogOverlay = () => $('.error-center-dialog')?.closest('[data-overlay-open="true"]') ?? null;
+  const panelOpen = () => !!dialogOverlay();
   const openPanelIfNeeded = async () => {
     if (panelOpen()) return;
     const trigger = $('.sidebar-error-center');

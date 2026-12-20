@@ -6,10 +6,10 @@
 //   （GalleryLayout.ts 是 Timeline 与回归网的同一份实现，不复制第二套）；
 // - store 层行为：图片布局下的「打开灯箱即标读 + 未读筛选原地保留」「关闭清空」
 //   「触底续拉追加/游标推进/已到底」状态迁移（真实动作序列 + 假后端 keyset 分页）；
-// - 接线（源级反回退）：Timeline 经 lanes 虚拟化渲染窗口、DOM 挂载映射；base.css
+// - 接线（源级反回退）：Timeline 经 lanes 虚拟化渲染窗口、DOM 挂载映射；Timeline.module.css
 //   不再用 CSS 多列（column-count）且画廊图片保持自然比例（width:100%、无裁切）。
 // 未测边界：真实 WebView 的滚动/布局/解码性能（jsdom 无布局引擎），见
-// docs/performance.md「画廊布局有界渲染」节与组件回归 gallery-virtual.test.mjs。
+// .agents/decisions.md「画廊布局有界渲染」节与组件回归 gallery-virtual.test.mjs。
 export const id = 'gallery-window';
 
 export async function run(ctx) {
@@ -109,8 +109,8 @@ export async function run(ctx) {
      ============================================================ */
   await resetStore({ activeContentLayout: 'social' });
   const imgRows = Array.from({ length: 8 }, (_, i) => mkRow({
-    id: 9100 + i, feed_id: 11, title: `画廊窗口 ${i}`, image_url: `https://img.example/${i}.png`,
-    published_at: iso(NOW - i * 60000),
+    id: 9100 + i, feedId: 11, title: `画廊窗口 ${i}`, imageUrl: `https://img.example/${i}.png`,
+    publishedAt: iso(NOW - i * 60000),
   }));
   S.backendRows = imgRows;
   await store.getState().bootstrapFromBackend();
@@ -142,8 +142,8 @@ export async function run(ctx) {
      ============================================================ */
   await resetStore();
   const manyRows = Array.from({ length: 503 }, (_, i) => mkRow({
-    id: 9200 + i, feed_id: 11, title: `画廊分页 ${i}`, image_url: `https://img.example/p${i}.png`,
-    published_at: iso(NOW - i * 60000),
+    id: 9200 + i, feedId: 11, title: `画廊分页 ${i}`, imageUrl: `https://img.example/p${i}.png`,
+    publishedAt: iso(NOW - i * 60000),
   }));
   S.backendRows = manyRows;
   await store.getState().bootstrapFromBackend(); // 建立 categories/feedIndex（updateFeedLayout 的前置）
@@ -183,7 +183,7 @@ export async function run(ctx) {
      ============================================================ */
   const fsW = await import('node:fs');
   const timelineW = fsW.readFileSync(new URL('../../src/components/Timeline.tsx', import.meta.url), 'utf8');
-  const cssW = fsW.readFileSync(new URL('../../src/styles/base.css', import.meta.url), 'utf8');
+  const cssW = fsW.readFileSync(new URL('../../src/components/Timeline.module.css', import.meta.url), 'utf8');
   const galleryBlock = timelineW.slice(
     timelineW.indexOf("{/* 画廊（瀑布流多列）：lanes 列模型 + 垂直虚拟化"),
     timelineW.indexOf('{/* 其余 4 种单列布局'),

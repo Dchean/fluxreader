@@ -31,7 +31,7 @@ export async function run(ctx) {
   /* ============================================================
      A：摘要真值表（无待办 / pending / failed / local_only / Fever 五输入）
      ============================================================ */
-  const st = (o) => ({ pending: 0, failed: 0, local_only: 0, last_error: null, ...o });
+  const st = (o) => ({ pending: 0, failed: 0, localOnly: 0, lastError: null, ...o });
 
   checkNew('(opt009b3-sum-1) 无待办 → 空串（不新增噪音行）',
     subscriptionWriteSummary(st({}), 'greader') === ''
@@ -42,21 +42,21 @@ export async function run(ctx) {
     subscriptionWriteSummary(st({ pending: 2 }), 'greader') === '订阅写回：订阅变更待推送 2 项');
 
   checkNew('(opt009b3-sum-3) failed（pending 子集）→ 失败子计数 + 最近错误；错误按码点截断 60 字符（不劈代理对）',
-    subscriptionWriteSummary(st({ pending: 2, failed: 1, last_error: '订阅编辑 https://x 推送失败: HTTP 500' }), 'greader')
+    subscriptionWriteSummary(st({ pending: 2, failed: 1, lastError: '订阅编辑 https://x 推送失败: HTTP 500' }), 'greader')
       === '订阅写回：订阅变更待推送 2 项，其中 1 项失败（订阅编辑 https://x 推送失败: HTTP 500）'
-    && subscriptionWriteSummary(st({ pending: 1, failed: 1, last_error: '错'.repeat(80) }), 'greader')
+    && subscriptionWriteSummary(st({ pending: 1, failed: 1, lastError: '错'.repeat(80) }), 'greader')
       === `订阅写回：订阅变更待推送 1 项，其中 1 项失败（${'错'.repeat(60)}…）`
     && subscriptionWriteSummary(st({ pending: 1, failed: 1 }), 'greader')
       === '订阅写回：订阅变更待推送 1 项，其中 1 项失败');
 
   checkNew('(opt009b3-sum-4) local_only → 必须如实「仅本地生效」且点名协议（Fever ≠ 已同步；不得写成成功也不得隐藏）',
-    subscriptionWriteSummary(st({ local_only: 3 }), 'fever')
+    subscriptionWriteSummary(st({ localOnly: 3 }), 'fever')
       === '订阅写回：3 项仅本地生效（Fever 不支持订阅写回）'
-    && subscriptionWriteSummary(st({ local_only: 1 }), null)
+    && subscriptionWriteSummary(st({ localOnly: 1 }), null)
       === '订阅写回：1 项仅本地生效（当前协议不支持订阅写回）');
 
   checkNew('(opt009b3-sum-5) 组合输入（pending + local_only）两段并存，不互相吞并',
-    subscriptionWriteSummary(st({ pending: 1, failed: 1, local_only: 2, last_error: '网络失败' }), 'fever')
+    subscriptionWriteSummary(st({ pending: 1, failed: 1, localOnly: 2, lastError: '网络失败' }), 'fever')
       === '订阅写回：订阅变更待推送 1 项，其中 1 项失败（网络失败）；2 项仅本地生效（Fever 不支持订阅写回）');
 
   /* ============================================================
@@ -68,12 +68,12 @@ export async function run(ctx) {
     protocol: p,
     overview: '概述',
     subscribe: cap(s.sub ?? s.all ?? 'Supported'),
-    edit_title: cap(s.edit ?? s.all ?? 'Supported'),
-    move_folder: cap(s.move ?? s.all ?? 'Supported'),
+    editTitle: cap(s.edit ?? s.all ?? 'Supported'),
+    moveFolder: cap(s.move ?? s.all ?? 'Supported'),
     unsubscribe: cap(s.unsub ?? s.all ?? 'Supported'),
-    rename_folder: cap(s.rename ?? s.all ?? 'Supported'),
-    delete_folder: cap(s.del ?? s.all ?? 'Supported'),
-    empty_folder_remote: cap(s.empty ?? 'Unsupported'),
+    renameFolder: cap(s.rename ?? s.all ?? 'Supported'),
+    deleteFolder: cap(s.del ?? s.all ?? 'Supported'),
+    emptyFolderRemote: cap(s.empty ?? 'Unsupported'),
     limitations: [],
   });
 
@@ -88,12 +88,12 @@ export async function run(ctx) {
      ============================================================ */
   const gCaps = capsOf('greader', { all: 'Supported' });
   gCaps.unsubscribe = cap('Supported', 'G-DEL');
-  gCaps.delete_folder = cap('Supported', 'G-FOL');
-  gCaps.empty_folder_remote = cap('Unsupported', 'G-EMPTY');
+  gCaps.deleteFolder = cap('Supported', 'G-FOL');
+  gCaps.emptyFolderRemote = cap('Unsupported', 'G-EMPTY');
   const fCaps = capsOf('fever', { all: 'LocalOnly' });
   fCaps.unsubscribe = cap('LocalOnly', 'F-DEL');
-  fCaps.delete_folder = cap('LocalOnly', 'F-FOL');
-  fCaps.empty_folder_remote = cap('Unsupported', 'F-EMPTY');
+  fCaps.deleteFolder = cap('LocalOnly', 'F-FOL');
+  fCaps.emptyFolderRemote = cap('Unsupported', 'F-EMPTY');
 
   checkNew('(opt009b3-del-1) 删除源：直接取 unsubscribe.detail（单一事实源）；分类：有成员取 delete_folder.detail、空分类取 empty_folder_remote.detail',
     deleteRemoteLine(gCaps, 'feed', 0) === 'G-DEL'
@@ -131,12 +131,12 @@ export async function run(ctx) {
     /* D-1：事件落地只写回执四字段，不触碰队列统计/连接态 */
     store.setState({ syncConnected: true, syncWaiting: 7, syncFailed: 0, syncQueueLastError: null });
     store.getState().applySubscriptionOutboxChanged({
-      pending: 2, failed: 1, local_only: 3, last_error: '订阅推送失败: HTTP 500',
+      pending: 2, failed: 1, localOnly: 3, lastError: '订阅推送失败: HTTP 500',
     });
     const s1 = store.getState();
     checkNew('(opt009b3-store-1) applySubscriptionOutboxChanged：回执四字段按事件载荷写入，且不触碰 syncConnected / syncWaiting / syncFailed / syncQueueLastError（越权防护）',
       s1.subOutboxStats?.pending === 2 && s1.subOutboxStats?.failed === 1
-      && s1.subOutboxStats?.local_only === 3 && s1.subOutboxStats?.last_error === '订阅推送失败: HTTP 500'
+      && s1.subOutboxStats?.localOnly === 3 && s1.subOutboxStats?.lastError === '订阅推送失败: HTTP 500'
       && s1.syncConnected === true && s1.syncWaiting === 7 && s1.syncFailed === 0 && s1.syncQueueLastError === null);
     /* 摘要随事件渲染 */
     checkNew('(opt009b3-store-2) 事件载荷 → 摘要行（Fever：等待 + 仅本地两段并存）',
@@ -144,7 +144,8 @@ export async function run(ctx) {
         === '订阅写回：订阅变更待推送 2 项，其中 1 项失败（订阅推送失败: HTTP 500）；3 项仅本地生效（Fever 不支持订阅写回）');
 
     /* D-2：挂载/手动刷新走真实 IPC 读回（成功路径） */
-    be.stats = { pending: 5, failed: 0, local_only: 0, last_error: null };
+    S.invokeCalls.length = 0;
+    be.stats = { pending: 5, failed: 0, localOnly: 0, lastError: null };
     await store.getState().refreshSubscriptionOutboxStats();
     checkNew('(opt009b3-store-3) refreshSubscriptionOutboxStats：真实 IPC 读回写入 store（挂载/手动刷新与事件同一状态源）',
       S.invokeCalls.filter((c) => c.cmd === 'subscription_outbox_stats').length === 1

@@ -1,42 +1,37 @@
-# 半成品现状与待办切片
+> **写入契约**：本页原地覆写当前阶段、开工快照指针、切片进度与停点，严格控制在 60 行以内；详细规格见 [活跃规格](specs/current-spec.md)。
 
-如实记录当前停在何处。**基线**：`dev` @ `3eae513`（本行落盘时的 HEAD，取该批提交前 `git rev-parse --short HEAD` 的值）；本批（切片 5：outbox 入队原子性 / 设置投影写边界 / `url_norm` 非 UTF-8 边界 / 正文清理失败可见 / `listWidth` 上限 420）已本机门禁通过。本页不复制长文，只给路径引用。
+# 当前状态
 
-## 一、当前真实停点
+## 当前阶段与活跃规格
 
-**切片 1–4 已收口**：v6 三层文档换轨、D8/X25 清退（`04df1a1`，独立只读审计通过：阻断 0 / 重要 0 / 次要 3，登记 `docs/audits.md`）、退订收藏闭环（`af173b3`、`d427c56`）、正文保留控件真实宿主验证、列表宽度定档 280–420（`e045d23`）。
+**FluxReader 2.0 全部切片（R0–R5）与 R5b 真机启动/缺陷收尾已全部完成并通过 Spec + Standards 独立双轴终审（均 0 阻断）**，已按用户授权在 `dev` 分支按模块分 5 笔提交收口、标注检查点 `delivery/2026-12-20-v2-reshape` 并推送至远端 `dev`（版本号保持 `0.19.0`，不触发 `v*` 发版流水线），当前等待 `dev` CI 验证与后续合入 `main`/发版授权。活跃规格见 [活跃规格](specs/current-spec.md)（待用户验收后再归档），已拍板红线与清零兼容基线见 [拍板清单](decisions.md)。
 
-**切片 5（本批）已完成并本机门禁通过**：
+## 当前切片开工快照
 
-- outbox 三个入队函数（`enqueue_subscribe` / `enqueue_unsubscribe` / `enqueue_edit`）收进 `with_write_savepoint`：替换旧意图 → 清兼容 `add_feed` → 写新意图三步整体成立。回归 `t_opt009_tests::enqueue_failure_rolls_back_replaced_intent` 做过变异验证（去掉保存点即红）。
-- `local_sync/database.rs` 的 `apply_projection` 对每个 `p/*` Set 复跑 `validate_setting`：非法值拒绝该键、`log::warn!` 并写诊断，不静默夹到合法范围。回归 `projection_write_boundary_rejects_invalid_setting_values`（含变异红）。
-- `db/url_norm.rs` 的 `normalize_url` 对含非 UTF-8 百分号字节的 query 不重建、保留原始字节。回归 `non_utf8_percent_bytes_never_collide_and_stay_verbatim`（修前 `%FF` 与 `%FE` 同键，实测红）。
-- 正文清理失败可见：连续 3 次失败登记 `retention_last_failure` 并发 `retention-error`；成功一轮清标记并发 `retention-recovered`；设置页「正文保留」卡片显示失败并可「立即重试」（`retention_health` / `retention_retry`）。`scheduler.rs` 原来只写 debug 日志的吞错改为计数 + warn + 诊断。
-- `db/settings.rs` 的 `listWidth` 上限 560 → 420，与前端 `LIST_WIDTH_RANGE` 同源；同步/备份恢复写不进 500。
+- **基线与分支状态**：`dev` 分支（前序 9 笔文档提交已推至 `origin/dev` @ `83d73ef`，本次 R0–R5b 全量改动自 `83d73ef` 起按 5 笔模块提交落地并标注检查点 `delivery/2026-12-20-v2-reshape`，版本号按 `docs/release.md` 保持 `0.19.0`）。
+- **本地恢复点**：`.agents/tmp/r0-baseline/dirty-files.txt`（156 条状态记录：90 项已跟踪补丁 + 66 项未跟踪路径）、`.agents/tmp/r0-baseline/pre-r0-tracked.patch`、`.agents/tmp/r0-baseline/untracked-bak/`。
+- **R5b 收尾闭环范围**：
+  - **P0 启动与完整开发隔离**：`src-tauri/src/lib.rs` 提前 `tauri-plugin-log` 至 `.setup()` 前并全部分支显式 `.targets(...)`（`FLUXREADER_DATA_ROOT` 仅 `Stdout`），debug 态经 `context.config_mut()` 延后建窗并显式 `.data_directory(wv2_dir)` 隔离 WebView2 profile 与 `.window-state.json` 至 `.dev-data/`，加 `win.hwnd()?` 快速失败守卫；隔离 Windows 桌面真机实测通过（证据 `.agents/tmp/r5b-tauri-startup-probe.json`）。
+  - **P1 同步端点 URL 凭据防护**：`src-tauri/src/sync/credentials.rs` 新增 `validate_sync_endpoint_url`/`sanitize_suggestion_endpoint`，接入 `commands/sync.rs`、`sync/phases.rs`、`services/portable.rs`（导出脱敏+导入拒收）与 `connection_suggestion.rs`。
+  - **P1 `expired` 同步意图保护**：`src-tauri/src/storage/repo/sync_state.rs` 与 `src-tauri/src/sync/reconciler.rs` 将 `'expired'` 纳入远端覆盖守卫与待推读/藏集合（不进 `pending_ids`），重切重置 30 天窗，`retry_expired_detailed` 读取现行 `articles` 标志并以新操作 `id` 重建且分类 `bound_pending`/`bindable_retry`/`local_only`，删死函数 `retry_expired`。
+  - **P2 关闭询问层叠与 P3 文档清理**：`--z-close-ask`/`OVERLAY_LAYER.CLOSE_ASK` 升至 `125`，`ContextMenu.tsx` 消费 `contextMenuOpen`，`app:close-ask` 收起右键菜单；清理 `README.md`、`.github/workflows/ci.yml`、`ai.rs`、`scheduler.rs`、`lib.rs` 陈旧口径。
 
-**门禁（本机，基线为本批工作树）**：`cargo fmt --all -- --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --no-fail-fast`（全量含集成）全部 exit 0；`npm run lint`、`npm run build` 通过。
+## 切片进度与依赖
 
-- 本地跑 Rust 门禁时 `TEMP`/`TMP` 必须指到**工作区内可写目录**（如 `tmp/rctest`）：指到 `C:\WINDOWS\TEMP` 或会话 scratch 时，`llvm-rc` 与 `clang-cl` 会因无法创建临时文件而失败。门禁命令本身不改，属环境前置。
-- CI 未运行（Actions 因额度用尽被手动禁用）；真实 WsgiDAV / FreshRSS / Miniflux 与换机原生链全未验证。
+| 切片 | 状态 | 依赖 |
+| --- | --- | --- |
+| R0（恢复点 + 单轨文档 + 开发隔离 + 净室底座补齐） | 已完成并通过独立双轴终审 | 无 |
+| R1（协议解析 + L1–L4 双向对齐引擎） | 已完成并通过独立双轴终审 | R0 |
+| R2a（后端存储/服务切流 `fluxreader-v3.db` + 删 `db/`） | 已完成并通过独立双轴终审 | R1 |
+| R2b（IPC 瘦身 + 语义事件 + 前端通信切流） | 已完成并通过独立双轴终审 | R2a |
+| R3（前端状态内核提纯 + 契约单点消费） | 已完成并通过独立双轴终审 | R2b |
+| R4（全站令牌/浮层栈/CSS Modules 切流 + 组件拆解 + 浏览器实测） | 已完成并通过独立双轴终审 | R3 |
+| R5（50k 压测索引裁剪 + 死注释清零 + 全量严格门禁 + 双轴总审） | 已完成并通过独立双轴终审 | R4 |
+| R5b（真机启动与完整隔离 + 端点去凭据 + `expired` 意图保护 + 关闭询问层叠） | 已完成并通过独立双轴终审 | R5 |
 
-## 二、剩余工作拆为垂直切片
+## 验证证据与停点
 
-| # | 切片 | 能演示什么 | 状态 |
-| --- | --- | --- | --- |
-| 1 | 收口 D8/X25 在飞改动 | 传输层不再有旧 probe/lease/MOVE 生产路径，错误归属正确 | **已收口**（`04df1a1`，审计通过） |
-| 2 | 退订收藏界面闭环 | 退订后仍能读收藏、计数正确、新设备恢复可见 | 已收口（真实宿主两轮）；**仍缺**换机恢复组合 |
-| 3 | 正文保留控件真实 Edge 验证 | 默认永久/1–3650 天、原子保存、失败回滚在真实宿主可用 | **已完成**（真实 WebView2 + CDP + 写锁故障注入） |
-| 4 | 列表宽度口径统一 | 校验区间与 UI 夹取一致，不再「能存但显示被夹」 | **已收口** 280–420；后端上限本批同步为 420 |
-| 5 | 同步与清理的边界收口（本批） | 入队原子、写边界校验、无损归一、失败可见 | 本机门禁 + 真机验证通过（阈值、事件、提示、重试清除） |
-
-## 三、仍有效的未完成需求（来自 roadmap）
-
-- 真实宿主事件链、真实 FreshRSS/Miniflux 部署组合未验。
-- WebDAV 远端物理删除关闭；单目录 256 对象 / XML 256 KiB / actor 64 上限仍生效。
-- 真实 WebView2 连续阅读、AI 自动触发真实链、换机恢复原生链未验。
-- 50k distinct-body 未验证；整库 state 应用的 retention 瓶颈未修。
-- 原生 Windows 安装器 / DPI / 冷启未验；真实 symlink 用例仍 `#[ignore]`。
-- 正文清理连续失败阈值、`retention-error` 事件与「立即重试」已真机验证（隔离数据根：设置非法 → 连续 4 次失败 → 卡片提示 → 重试清除标记）；真实用户库与原生安装器仍属未验范围。
-- `url_norm` 的非 UTF-8 链接与设置投影的持续拒绝已登记为**已知边界**（见 `docs/roadmap.md`），不是待办。
-
-完整条目与验证边界见 [docs/roadmap.md](../docs/roadmap.md)；不要在本页重复维护。
+- **前端、文档与发布门禁（运行，基线 `dev` @ `83d73ef`）**：`npm run check:quick`（`docs:check`、`docs-check.test.mjs` 46/46、`typecheck`、`check:contrast` 10/10、全量严格 `check:design` 0 违例、`lint` 229 文件 0 警告 0 错误）全绿；`npm run build` 0 错误；`node --test tools/release/release.test.mjs` 22/22；`npm run test:frontend` 1525/1525（21 域全绿）；`npm run test:components` 386/386（`business` 384 + `selfcheck` 2）；`npm run test:ui-layout`（Windows Edge headless CDP）`ok: true`。
+- **Rust 全量门禁（运行，离线隔离工具链）**：`cargo fmt --all -- --check` 0 差异、`cargo clippy --all-targets -- -D warnings` 0 警告、`cargo check --all-targets` 0 错误、`cargo test --no-fail-fast` 63 目标（60 个非空）1015/1015 通过、0 失败、7 既有 live 忽略（含 `--lib` 395/395）。
+- **隔离桌面真机实测与剩余边界**：`.agents/tmp/r5b-tauri-startup-probe.json` 验证冷启动可见 `Tauri Window`（`1416×909`）+ `tray_icon_app`、单实例二度拉起移交正常、`%APPDATA%` 与 `%LOCALAPPDATA%` 零写入、0 报错告警且进程零残留；B12 剩余人工真机项收敛为托盘菜单交互、开机自启注册表、系统通知（含 `scheduler.rs` `!is_visible()`）与生产安装包 `%APPDATA%` 启动。
+- **停点**：R0–R5b 全部工程切片与独立双轴终审已闭环（0 阻断）并按 5 笔提交 + 检查点 `delivery/2026-12-20-v2-reshape` 推送至 `origin/dev`，等待 GitHub Actions `dev` CI 全绿、用户黑盒验收及后续 `dev → main` 合并或正式发版授权。

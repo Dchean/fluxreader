@@ -16,6 +16,8 @@
 //! `unique_db_path` 仅用 std 实现；OPT-016A 的自托管 feed 服务（LocalFeedServer）
 //! 复用项目已有的 tokio 依赖（Cargo.toml 无 dev-dependencies，仍不新增任何依赖）。
 
+pub mod v3_harness;
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;

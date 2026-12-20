@@ -25,7 +25,7 @@ componentTest('搜索防抖窗口内删回同值：不重发请求、「搜索�
   installBackend();
   clearInvokeCalls();
   resetStore();
-  seedFromRows([mkRow({ id: 101, title: 'A1', published_at: '2026-10-01T10:00:00Z' })], { layout: 'article' });
+  seedFromRows([mkRow({ id: 101, title: 'A1', publishedAt: '2026-10-01T10:00:00Z' })], { layout: 'article' });
   try {
     /* 空结果：文章组为空；'abc' 不匹配任何命令/订阅源 → items 为空，空态文案可见 */
     setPlan({ search_articles: () => Promise.resolve([]) });
@@ -38,15 +38,15 @@ componentTest('搜索防抖窗口内删回同值：不重发请求、「搜索�
 
     await act(async () => { useAppStore.getState().openSearch(); });
     await flush(2);
-    const input = entry.container.querySelector('.search-modal-input');
+    const input = document.body.querySelector('.search-modal-input');
     assert.ok(input, '搜索面板应真实出现');
 
     /* 首查：abc → 越过防抖窗口 → 发出并落地（空结果 → searching 复位） */
     await act(async () => { typeInput(input, 'abc'); });
     await flush(2, 300);
-    await waitFor(() => entry.container.textContent.includes('没有匹配结果'),
+    await waitFor(() => document.body.textContent.includes('没有匹配结果'),
       { label: '首查落地为空结果（searching 已复位）', timeout: 8000 });
-    assert.ok(entry.container.textContent.includes('没有匹配结果'), '落地后应显示「没有匹配结果」而非「搜索中…」');
+    assert.ok(document.body.textContent.includes('没有匹配结果'), '落地后应显示「没有匹配结果」而非「搜索中…」');
     const firstCalls = invokeCalls.filter((c) => c.cmd === 'search_articles').length;
     assert.ok(firstCalls === 1, `首查恰发一次（实际 ${firstCalls}）`);
 
@@ -56,9 +56,9 @@ componentTest('搜索防抖窗口内删回同值：不重发请求、「搜索�
     await act(async () => { typeInput(input, 'abc'); });
     await flush(2, 300);
     await flush(2);
-    assert.ok(!entry.container.textContent.includes('搜索中…'),
+    assert.ok(!document.body.textContent.includes('搜索中…'),
       '删回同值后「搜索中」不得卡真（修前 searching 卡真、文案永挂）');
-    assert.ok(entry.container.textContent.includes('没有匹配结果'), '同值不重查：仍显示「没有匹配结果」');
+    assert.ok(document.body.textContent.includes('没有匹配结果'), '同值不重查：仍显示「没有匹配结果」');
     const reCalls = invokeCalls.filter((c) => c.cmd === 'search_articles').length;
     assert.ok(reCalls === 0, `debounced 未变不得重发（实际 ${reCalls}）`);
   } finally {

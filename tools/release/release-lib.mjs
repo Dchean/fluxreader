@@ -8,7 +8,7 @@ const RELEASE_TAG_RE = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const APP_NAME = 'FluxReader';
 
 // Note: tag 来源、精确提交门禁及草稿验包后公开的边界，见
-// .agents/notes/implemented/process/2026-09-29-发布说明取自-tag-附注.md
+// .agents/decisions.md
 
 export class ReleaseError extends Error {
   constructor(message, { status, url, details } = {}) {

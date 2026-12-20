@@ -8,8 +8,8 @@
 //! 修前 refresh_all 把 dedup 写死 false → 现在无关（身份不再丢），保留的回归价值：
 //! 刷新必须真的走完两个源、显示集合必须随开关变化。
 
-use app_lib::db;
 use app_lib::scheduler;
+use common::v3_harness as db;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::Arc;

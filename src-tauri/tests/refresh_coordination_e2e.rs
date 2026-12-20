@@ -1,9 +1,9 @@
 //! 刷新编排回归：手动全刷 single-flight、同源在途去重、批内并发上限、
 //! hybrid 源集合、generation CAS 与用户标题保护。全程本地回环 + 临时库。
 
-use app_lib::db;
 use app_lib::ingestion;
 use app_lib::scheduler;
+use common::v3_harness as db;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -359,7 +359,11 @@ async fn hybrid_full_refresh_is_local_only_and_direct_includes_remote() {
     {
         let conn = db.lock().await;
         insert_feed(&conn, &server.url("local"), "Local", "local");
-        insert_feed(&conn, &server.url("remote"), "Remote", "remote");
+        let remote_id = insert_feed(&conn, &server.url("remote"), "Remote", "remote");
+        db::set_feed_remote_id(&conn, remote_id, 10).unwrap();
+        db::set_setting(&conn, "greader_endpoint", "http://127.0.0.1:9").unwrap();
+        db::set_setting(&conn, "greader_username", "u").unwrap();
+        db::set_setting(&conn, "greader_password", "p").unwrap();
         db::set_setting(
             &conn,
             "app_settings",
@@ -451,10 +455,10 @@ async fn manual_then_due_skips_recent_success_even_when_due_query_would_select_i
     assert_eq!(scheduler::refresh_all(&db, &client).await.unwrap(), (1, 0));
     {
         let conn = db.lock().await;
-        // 人为把 last_fetched_at 推旧，确保 due 查询本身会选中它；跨批次
+        // 人为把 last_fetched_at_ms 推旧，确保 due 查询本身会选中它；跨批次
         // footprint 仍须阻止紧随的重复抓取。
         conn.execute(
-            "UPDATE feeds SET last_fetched_at = datetime('now', '-1 day') WHERE id = ?1",
+            "UPDATE feeds SET last_fetched_at_ms = (CAST(strftime('%s', 'now') AS INTEGER) - 86400) * 1000 WHERE id = ?1",
             [feed_id],
         )
         .unwrap();
@@ -524,8 +528,8 @@ async fn inflight_skip_then_failure_does_not_enter_footprint_and_due_retry_succe
     {
         let conn = db.lock().await;
         conn.execute(
-            "UPDATE feeds SET last_fetched_at = datetime('now', '-1 hour'),
-                              next_retry_at = datetime('now', '-1 minute')
+            "UPDATE feeds SET last_fetched_at_ms = (CAST(strftime('%s', 'now') AS INTEGER) - 3600) * 1000,
+                              next_retry_at_ms = (CAST(strftime('%s', 'now') AS INTEGER) - 60) * 1000
              WHERE id = ?1",
             [feed_id],
         )
@@ -659,7 +663,7 @@ async fn reused_rowid_while_old_url_inflight_refreshes_new_source() {
         .query_row(
             "SELECT f.feed_url, f.title,
                     (SELECT COUNT(*) FROM articles WHERE feed_id = f.id),
-                    (SELECT COUNT(*) FROM articles WHERE feed_id = f.id AND guid = 'old-1')
+                    (SELECT COUNT(*) FROM articles WHERE feed_id = f.id AND source_guid = 'old-1')
                FROM feeds f WHERE f.id = ?1",
             [new_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
@@ -788,10 +792,10 @@ fn stale_generation_cannot_overwrite_new_fetch_or_articles() {
     let conn = db.lock().unwrap();
     let feed_id = insert_feed(&conn, "http://127.0.0.1/generation.xml", "Auto", "local");
 
-    let first = db::begin_feed_refresh(&conn, feed_id).unwrap();
-    let second = db::begin_feed_refresh(&conn, feed_id).unwrap();
-    assert_eq!(first.generation, 1);
-    assert_eq!(second.generation, 2);
+    let first = db::begin_feed_refresh(&conn, feed_id).unwrap().unwrap();
+    let second = db::begin_feed_refresh(&conn, feed_id).unwrap().unwrap();
+    assert_eq!(first.fetch_generation, 1);
+    assert_eq!(second.fetch_generation, 2);
 
     let new_parsed = ingestion::ParsedFeed {
         title: Some("新抓取标题".into()),
@@ -811,7 +815,7 @@ fn stale_generation_cannot_overwrite_new_fetch_or_articles() {
             feed_id,
             &ingestion::RefreshWriteContext::new(
                 "http://127.0.0.1/generation.xml",
-                second.generation,
+                second.fetch_generation,
                 None,
                 None,
             ),
@@ -841,7 +845,7 @@ fn stale_generation_cannot_overwrite_new_fetch_or_articles() {
             feed_id,
             &ingestion::RefreshWriteContext::new(
                 "http://127.0.0.1/generation.xml",
-                first.generation,
+                first.fetch_generation,
                 None,
                 None,
             ),
@@ -855,7 +859,7 @@ fn stale_generation_cannot_overwrite_new_fetch_or_articles() {
     assert!(!db::set_feed_fetch_state_if_generation(
         &conn,
         feed_id,
-        first.generation,
+        first.fetch_generation,
         true,
         Some("旧失败"),
         Some("W/\"old\""),
@@ -871,7 +875,7 @@ fn stale_generation_cannot_overwrite_new_fetch_or_articles() {
         String,
     ) = conn
         .query_row(
-            "SELECT etag, fetch_failed, fetch_error, title, fetched_title
+            "SELECT etag, fail_count, fetch_error, title, fetched_title
                FROM feeds WHERE id = ?1",
             [feed_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
@@ -885,8 +889,8 @@ fn stale_generation_cannot_overwrite_new_fetch_or_articles() {
     let (new_exists, old_exists): (i64, i64) = conn
         .query_row(
             "SELECT
-               EXISTS(SELECT 1 FROM articles WHERE feed_id = ?1 AND guid = 'new'),
-               EXISTS(SELECT 1 FROM articles WHERE feed_id = ?1 AND guid = 'old')",
+               EXISTS(SELECT 1 FROM articles WHERE feed_id = ?1 AND source_guid = 'new'),
+               EXISTS(SELECT 1 FROM articles WHERE feed_id = ?1 AND source_guid = 'old')",
             [feed_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -899,19 +903,8 @@ fn user_custom_title_survives_refresh_and_fetched_title_updates() {
     let (_guard, db) = setup_sync("refresh_custom_title");
     let conn = db.lock().unwrap();
     let feed_id = insert_feed(&conn, "http://127.0.0.1/title.xml", "自动标题", "local");
-    db::update_feed_full(
-        &conn,
-        feed_id,
-        Some("我的源名"),
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    )
-    .unwrap();
-    let attempt = db::begin_feed_refresh(&conn, feed_id).unwrap();
+    db::update_feed_full(&conn, feed_id, Some("我的源名"), None, None, None, None).unwrap();
+    let attempt = db::begin_feed_refresh(&conn, feed_id).unwrap().unwrap();
     let parsed = ingestion::ParsedFeed {
         title: Some("站点后来改的标题".into()),
         site_url: None,
@@ -930,7 +923,7 @@ fn user_custom_title_survives_refresh_and_fetched_title_updates() {
             feed_id,
             &ingestion::RefreshWriteContext::new(
                 "http://127.0.0.1/title.xml",
-                attempt.generation,
+                attempt.fetch_generation,
                 None,
                 None,
             ),
@@ -953,115 +946,9 @@ fn user_custom_title_survives_refresh_and_fetched_title_updates() {
     assert_eq!(fetched_title, "站点后来改的标题");
 }
 
-#[test]
-fn legacy_unknown_title_is_preserved_on_first_changed_refresh() {
-    let (_guard, db) = setup_sync("refresh_legacy_title");
-    let conn = db.lock().unwrap();
-    let feed_id = insert_feed(
-        &conn,
-        "http://127.0.0.1/legacy-title.xml",
-        "旧版里的名字",
-        "local",
-    );
-    // v34 迁移后的旧行：fetched_title 回填当前 title，title_custom 保持 NULL。
-    conn.execute(
-        "UPDATE feeds SET fetched_title = title, title_custom = NULL WHERE id = ?1",
-        [feed_id],
-    )
-    .unwrap();
-    let attempt = db::begin_feed_refresh(&conn, feed_id).unwrap();
-    let parsed = ingestion::ParsedFeed {
-        title: Some("源站当前标题".into()),
-        site_url: None,
-        icon: None,
-        articles: Vec::new(),
-    };
-    let fetched = ingestion::Fetched::Body {
-        bytes: Vec::new(),
-        content_type: None,
-        etag: Some("W/\"legacy\"".into()),
-        last_modified: None,
-    };
-    assert_eq!(
-        ingestion::apply_refresh_result(
-            &conn,
-            feed_id,
-            &ingestion::RefreshWriteContext::new(
-                "http://127.0.0.1/legacy-title.xml",
-                attempt.generation,
-                None,
-                None,
-            ),
-            &fetched,
-            &parsed,
-            false,
-        )
-        .unwrap(),
-        ingestion::RefreshApplyOutcome::Applied(0)
-    );
-    let (title, custom, fetched_title): (String, Option<String>, String) = conn
-        .query_row(
-            "SELECT title, title_custom, fetched_title FROM feeds WHERE id = ?1",
-            [feed_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .unwrap();
-    assert_eq!(title, "旧版里的名字", "历史未知标题不得在首次刷新时被吞");
-    assert_eq!(custom.as_deref(), Some("旧版里的名字"));
-    assert_eq!(fetched_title, "源站当前标题");
-}
-
-#[test]
-fn legacy_url_title_follows_fetched_title_on_first_refresh() {
-    let (_guard, db) = setup_sync("refresh_legacy_url_title");
-    let conn = db.lock().unwrap();
-    let url = "http://127.0.0.1/legacy-title-is-url.xml";
-    let feed_id = insert_feed(&conn, url, url, "local");
-    conn.execute(
-        "UPDATE feeds SET fetched_title = title, title_custom = NULL WHERE id = ?1",
-        [feed_id],
-    )
-    .unwrap();
-    let attempt = db::begin_feed_refresh(&conn, feed_id).unwrap();
-    let parsed = ingestion::ParsedFeed {
-        title: Some("源站真实标题".into()),
-        site_url: None,
-        icon: None,
-        articles: Vec::new(),
-    };
-    let fetched = ingestion::Fetched::Body {
-        bytes: Vec::new(),
-        content_type: None,
-        etag: Some("W/\"legacy-url\"".into()),
-        last_modified: None,
-    };
-    assert_eq!(
-        ingestion::apply_refresh_result(
-            &conn,
-            feed_id,
-            &ingestion::RefreshWriteContext::new(url, attempt.generation, None, None),
-            &fetched,
-            &parsed,
-            false,
-        )
-        .unwrap(),
-        ingestion::RefreshApplyOutcome::Applied(0)
-    );
-    let (title, custom, fetched_title): (String, Option<String>, String) = conn
-        .query_row(
-            "SELECT title, title_custom, fetched_title FROM feeds WHERE id = ?1",
-            [feed_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .unwrap();
-    assert_eq!(title, "源站真实标题");
-    assert_eq!(
-        custom.as_deref(),
-        Some(""),
-        "URL 兜底旧标题不得被冻结为用户自定义"
-    );
-    assert_eq!(fetched_title, "源站真实标题");
-}
+// 注：v2 v34 迁移旧行兼容测试（legacy_unknown_title_is_preserved_on_first_changed_refresh、
+// legacy_url_title_follows_fetched_title_on_first_refresh）已按 .agents/specs/current-spec.md 退役：
+// v3 全新库无旧迁移行，用户重命名显式落 title_custom，title_custom IS NULL 一律跟随 fetched_title。
 
 fn setup_sync(name: &str) -> (common::TempDbGuard, StdMutex<rusqlite::Connection>) {
     let path = common::unique_db_path(name);
@@ -1129,7 +1016,7 @@ async fn zero_new_refresh_reports_body_media_and_error_recovery_but_not_unchange
     {
         let conn = database.lock().await;
         conn.execute(
-            "UPDATE feeds SET fetch_failed=1,fetch_error='temporary' WHERE id=?1",
+            "UPDATE feeds SET fail_count=1,fetch_error='temporary' WHERE id=?1",
             [fid],
         )
         .unwrap();

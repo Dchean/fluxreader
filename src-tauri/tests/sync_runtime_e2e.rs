@@ -6,8 +6,9 @@ mod common;
 mod mock_greader;
 
 use app_lib::error::AppError;
+use app_lib::sync;
 use app_lib::sync::runtime::{self, RuntimeEvent, SyncLane, SyncRuntime};
-use app_lib::{db, sync};
+use common::v3_harness as db;
 use mock_greader::MockGReader;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

@@ -14,11 +14,11 @@ import { componentTest, mount, flush, waitFor, resetStore, getBodyEntry, useAppS
 import { installBackend, seedFromRows, mkRow, setPlan, resetPlan, deferred, invokeCalls, clearInvokeCalls } from './fixtures.mjs';
 
 const ROWS = [
-  mkRow({ id: 201, feed_id: 11, title: '社交 201', snippet: 's201' }),
-  mkRow({ id: 202, feed_id: 11, title: '社交 202', snippet: 's202' }),
-  mkRow({ id: 203, feed_id: 11, title: '社交 203', snippet: 's203' }),
+  mkRow({ id: 201, feedId: 11, title: '社交 201', snippet: 's201' }),
+  mkRow({ id: 202, feedId: 11, title: '社交 202', snippet: 's202' }),
+  mkRow({ id: 203, feedId: 11, title: '社交 203', snippet: 's203' }),
 ];
-const contentRow = (row, html) => ({ ...row, content_html: html });
+const contentRow = (row, html) => ({ ...row, contentHtml: html });
 
 componentTest('OPT-016B 正文水合：跨延迟/失败/缺行的真实 effect 链，bodyCache 与卡片同实例', { timeout: 40000 }, async () => {
   installBackend();
@@ -143,9 +143,9 @@ componentTest('S3d 通知卡水合保真：加载保留 snippet、失败独立�
   installBackend();
   resetStore();
   const rows = [
-    mkRow({ id: 781, feed_id: 14, snippet: '通知摘要'.repeat(35) }),
-    mkRow({ id: 782, feed_id: 14, snippet: '' }),
-    mkRow({ id: 783, feed_id: 14, snippet: '' }),
+    mkRow({ id: 781, feedId: 14, snippet: '通知摘要'.repeat(35) }),
+    mkRow({ id: 782, feedId: 14, snippet: '' }),
+    mkRow({ id: 783, feedId: 14, snippet: '' }),
   ];
   seedFromRows(rows, { layout: 'notification' });
   const batches = [];
@@ -175,7 +175,7 @@ componentTest('S3d 通知卡水合保真：加载保留 snippet、失败独立�
     await waitFor(() => batches.length === 2, { label: '通知重试重新发起批量水合' });
     assert.deepEqual(batches[1].ids, ['781']);
     const fullText = '通知水合全文'.repeat(45);
-    await act(async () => { batches[1].d.resolve([{ ...rows[0], content_html: `<p>${fullText}</p>` }]); });
+    await act(async () => { batches[1].d.resolve([{ ...rows[0], contentHtml: `<p>${fullText}</p>` }]); });
     await waitFor(() => getBodyEntry('781')?.state === 'ready', { label: '通知全文水合完成' });
     assert.ok(first === card(781), '同一次挂载跨失败与恢复保持卡片节点');
     assert.equal(first.querySelector('.notif-body-text').textContent, rows[0].snippet, '全文到达后收起态仍显示 snippet');
@@ -193,7 +193,7 @@ componentTest('S3d 通知卡水合保真：加载保留 snippet、失败独立�
 
     await act(async () => { card(783).querySelector('.hydrate-retry').click(); });
     await waitFor(() => batches.length === 4, { label: '空正文场景重试已发起' });
-    await act(async () => { batches[3].d.resolve([{ ...rows[2], content_html: '' }]); });
+    await act(async () => { batches[3].d.resolve([{ ...rows[2], contentHtml: '' }]); });
     await waitFor(() => getBodyEntry('783')?.state === 'ready', { label: '通知空正文归 ready' });
     assert.equal(card(783).querySelector('.notif-body-text .hydrate-placeholder').textContent, '暂无正文');
     assert.equal(card(783).querySelector('.hydrate-retry'), null);

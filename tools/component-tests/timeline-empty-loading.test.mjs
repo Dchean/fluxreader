@@ -14,7 +14,7 @@ for (const loading of [
 componentTest(`Timeline ${loading.label}空态分流：在途出加载形态、哨兵让位，落地后恢复文案`, { timeout: 40000 }, async () => {
   installBackend();
   resetStore();
-  seedFromRows([mkRow({ id: 101, title: 'A1', published_at: '2026-10-01T10:00:00Z' })], { layout: 'article' });
+  seedFromRows([mkRow({ id: 101, title: 'A1', publishedAt: '2026-10-01T10:00:00Z' })], { layout: 'article' });
 
   const { createElement, act } = await import('react');
   const { Timeline } = await import('../../src/components/Timeline.tsx');

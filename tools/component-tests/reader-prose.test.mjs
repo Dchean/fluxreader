@@ -29,8 +29,8 @@ componentTest('OPT-016B ReaderProse：源码→渲染→源码同一挂载树，
     id: 101, title: '源码契约文章', url: 'https://example.com/a',
     /* 正文真值经真实 get_article 水合落 bodyById；译文列带上未消毒流式形态文本
        （后面 raw translated mode 用例消费）。 */
-    content_html: TEST_HTML,
-    translated_content: STREAM_TEXT,
+    contentHtml: TEST_HTML,
+    translatedContent: STREAM_TEXT,
   });
   seedFromRows([row]);
   useAppStore.setState({ settings: { ...useAppStore.getState().settings, fontSize: 20, lineHeight: 180, showReadTime: true } });

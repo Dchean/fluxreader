@@ -277,10 +277,12 @@ export async function run(ctx) {
      ============================================================ */
   const fs = await import('node:fs');
   const appSrc = fs.readFileSync(new URL('../../src/App.tsx', import.meta.url), 'utf8');
+  const errorCenterSrc = fs.readFileSync(new URL('../../src/components/ErrorCenter.tsx', import.meta.url), 'utf8');
   const sideSrc = fs.readFileSync(new URL('../../src/components/Sidebar.tsx', import.meta.url), 'utf8');
-  checkNew('(e8) App 渲染错误中心面板且 Esc 链含 errorCenterOpen 分支（浮层可关）',
+  checkNew('(e8) App 渲染错误中心面板且面板经 src/ui/Modal 接入 overlayStack（Escape 可关）',
     appSrc.includes('<ErrorCenterDialog />')
-    && /else if \(s\.errorCenterOpen\) s\.closeErrorCenter\(\)/.test(appSrc));
+    && errorCenterSrc.includes("import { Modal } from '../ui';")
+    && errorCenterSrc.includes('onClose={closeErrorCenter}'));
   checkNew('(e8) Sidebar 底部入口仅在 errors 非空时渲染（可关闭：条目清空即入口消失），点击开面板',
     /errors\.length > 0/.test(sideSrc) && sideSrc.includes('sidebar-error-center')
     && sideSrc.includes('openErrorCenter'));

@@ -21,7 +21,7 @@ export async function run(ctx) {
   checkNew('(a) tauri启动建立活动导航与来源索引、计数', aOk.dataMode === 'tauri' && !aOk.dataLoading && aOk.bootstrapError === null && aOk.feedIndex.size === 4 && aOk.sourceIndex.size === 4 && aOk.feedCounts.get('10')?.unread === 3);
   checkNew('(a) 首屏只含文章分区5成员，进度与真实成员数相同且已到底', aOk.entries.length === 5 && aOk.articlesLimit === 5 && aOk.articlesCursor['article|all']?.loaded === 5 && aOk.articlesExhausted && !aOk.articlesLoading);
   checkNew('(a) 完整成员命令传分区且轻属性按固定ID读取', calls('list_article_member_ids').at(-1)?.args.args.layout === 'article' && calls('get_article_updates').at(-1)?.args.ids.length === 5 && calls('list_articles').length === 0);
-  S.getArticlesPlan = { rows: [mkRow({ id:101, content_html:'<p>水合正文</p>' })] };
+  S.getArticlesPlan = { rows: [mkRow({ id:101, contentHtml:'<p>水合正文</p>' })] };
   store.getState().hydrateArticleContent(['101']); await nTick(); S.getArticlesPlan = null;
   const hydratedCalls = calls('get_articles').length;
   await store.getState().reloadFromBackend();
@@ -58,18 +58,25 @@ export async function run(ctx) {
   checkNew('(a) null快照失败后可重试恢复，成员齐全', store.getState().bootstrapError === null && ids() === '102,101,105,104,103');
 
   await resetStore({ dataLoading:true });
-  const original = globalThis.__INVOKE__; let releaseSettings;
-  const restore = overrideGlobal(globalThis,'__INVOKE__',(cmd,args) => cmd === 'get_setting' && args.key === 'app_settings'
-    ? new Promise(resolve => { releaseSettings = resolve; }) : original(cmd,args));
+  const original = globalThis.__INVOKE__; let releaseBootstrap;
+  const restore = overrideGlobal(globalThis,'__INVOKE__',(cmd,args) => cmd === 'app_bootstrap'
+    ? new Promise(resolve => { releaseBootstrap = resolve; }) : original(cmd,args));
   let boot;
   try {
-    boot = store.getState().bootstrapFromBackend(); await waitUntil(() => releaseSettings != null);
+    boot = store.getState().bootstrapFromBackend(); await waitUntil(() => releaseBootstrap != null);
     checkNew('(a) 设置在途时来源/计数元数据已并行发出', calls('list_folders').length === 1 && calls('list_feeds').length === 1 && calls('counts_snapshot').length === 1);
     checkNew('(a) 设置未接受不能捕获默认成员，骨架保持', calls('list_article_member_ids').length === 0 && store.getState().dataLoading);
-    releaseSettings(JSON.stringify({startupView:'starred'})); await boot;
-    checkNew('(a) 设置接受后只查询真实starred成员，不用all过渡窗口', calls('list_article_member_ids').length === 1 && calls('list_article_member_ids')[0].args.args.only_starred === true);
+    releaseBootstrap({
+      appVersion: '0.20.0-test',
+      settings: { startupView: 'starred' },
+      settingsSchema: { settings: [] },
+      defaultPrompts: { summaryPrompt: '', translatePrompt: '' },
+      startupNotices: [],
+      retentionHealth: { healthy: true, consecutiveFailures: 0, lastFailure: null },
+    }); await boot;
+    checkNew('(a) 设置接受后只查询真实starred成员，不用all过渡窗口', calls('list_article_member_ids').length === 1 && calls('list_article_member_ids')[0].args.args.onlyStarred === true);
     checkNew('(a) 启动starred只含当前分区两篇，完成有序落地', store.getState().activeViewFilter === 'starred' && ids() === '102,103' && !store.getState().dataLoading);
-  } finally { releaseSettings?.(null); if (boot) await boot; restore(); }
+  } finally { releaseBootstrap?.(null); if (boot) await boot; restore(); }
 
   await bootFixture();
   store.setState({ openedReadIds:{999:true} });
@@ -98,7 +105,7 @@ export async function run(ctx) {
   checkNew('(b) 分区不匹配源时范围和计数为空', selectScopeEntries(store.getState()).length === 0 && selectViewCounts(store.getState()).all === 0);
 
   await bootFixture(); await nav(() => store.getState().selectView('starred'));
-  checkNew('(c) 收藏成员谓词与分区同时传递且已读收藏可见', ids() === '102,103' && calls('list_article_member_ids').at(-1).args.args.only_starred === true);
+  checkNew('(c) 收藏成员谓词与分区同时传递且已读收藏可见', ids() === '102,103' && calls('list_article_member_ids').at(-1).args.args.onlyStarred === true);
   const starGen=store.getState().readingSession.generation;
   await nav(() => store.getState().selectView('starred'));
   checkNew('(c) 重选相同视图也按最新状态建立新代次', store.getState().readingSession.generation > starGen && ids() === '102,103');
@@ -112,7 +119,7 @@ export async function run(ctx) {
   checkNew('(c) 文章打开标读仍留在未读会话原位', ids() === '101,105,104,103' && store.getState().entries.find(row=>row.id==='101').isRead);
   await nav(() => store.getState().selectView('today'));
   const dayArgs=calls('list_article_member_ids').at(-1).args.args;
-  checkNew('(c) 今天传明确半开日界且只显示分区当天两篇', ids() === '102,101' && dayArgs.since_ms < NOW && dayArgs.until_ms > NOW);
+  checkNew('(c) 今天传明确半开日界且只显示分区当天两篇', ids() === '102,101' && dayArgs.sinceMs < NOW && dayArgs.untilMs > NOW);
   await nav(() => store.getState().selectView('all'));
   checkNew('(c) all时间/同秒ID排序完整', ids() === '102,101,105,104,103');
   await nav(() => store.getState().toggleTimelineFilter());
@@ -166,7 +173,7 @@ export async function run(ctx) {
   }
   await store.getState().anchorToArticle('201'); await nTick();
   const searchQuery=calls('list_article_member_ids').at(-1)?.args.args;
-  checkNew('(h2) 真实成员查询在导航后使用新范围与视图，不以缺命令冒充null参数',!!searchQuery && searchQuery.feed_id===null && searchQuery.folder_id===null && !searchQuery.only_starred && !searchQuery.only_unread);
+  checkNew('(h2) 真实成员查询在导航后使用新范围与视图，不以缺命令冒充null参数',!!searchQuery && searchQuery.feedId===null && searchQuery.folderId===null && !searchQuery.onlyStarred && !searchQuery.onlyUnread);
   checkNew('(h2) 属性请求与捕获成员同一ID集合，非成员目标独立注入',calls('get_article_updates').some(call=>call.args.ids.length===5) && calls('get_article_updates').some(call=>call.args.ids.join(',')==='201'));
   checkNew('(h2) 导航归一后目标可打开，列表仍限当前分区',store.getState().activeArticleId==='201' && ids()==='102,101,105,104,103' && store.getState().timelineFilter==='all');
   /* ============================================================

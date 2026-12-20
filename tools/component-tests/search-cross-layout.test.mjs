@@ -30,7 +30,7 @@ for (const [layout, feedId, card] of [['article', 10, '.article-card'], ['image'
   for (const markReadOnOpen of [true, false]) {
     componentTest(`真实搜索${layout}命中 / 自动标读${markReadOnOpen ? '开' : '关'}：按实际展示动作处理读态与全文`, { timeout: 20000 }, async () => {
       installBackend(); resetPlan(); resetStore();
-      const rows = [mkRow({ id: 801, feed_id: feedId, title: '搜索动作目标', image_url: 'https://image.example/a.png', content_html: '<p>目标正文</p>' })];
+      const rows = [mkRow({ id: 801, feedId: feedId, title: '搜索动作目标', imageUrl: 'https://image.example/a.png', contentHtml: '<p>目标正文</p>' })];
       seedFromRows(rows, { layout: 'article' });
       setPlan({ search_articles: () => Promise.resolve(rows) });
       const { createElement, act } = await import('react');
@@ -45,10 +45,10 @@ for (const [layout, feedId, card] of [['article', 10, '.article-card'], ['image'
         await waitFor(() => entry.container.querySelector(card));
         await act(async () => { useAppStore.getState().openSearch(); });
         await flush(2);
-        const input = entry.container.querySelector('.search-modal-input');
+        const input = document.body.querySelector('.search-modal-input');
         await act(async () => { typeInput(input, '搜索动作目标'); });
-        await waitFor(() => [...entry.container.querySelectorAll('.cp-item')].some((el) => el.textContent.includes('搜索动作目标')));
-        const result = [...entry.container.querySelectorAll('.cp-item')].find((el) => el.textContent.includes('搜索动作目标'));
+        await waitFor(() => [...document.body.querySelectorAll('.cp-item')].some((el) => el.textContent.includes('搜索动作目标')));
+        const result = [...document.body.querySelectorAll('.cp-item')].find((el) => el.textContent.includes('搜索动作目标'));
         clearInvokeCalls();
         await act(async () => { result.click(); });
         await waitFor(() => useAppStore.getState().activeArticleId === '801');
@@ -73,14 +73,14 @@ function typeInput(input, value) {
 }
 
 function layoutOf(row) {
-  return Number(row.feed_id) === 11 ? 'social' : 'article';
+  return Number(row.feedId) === 11 ? 'social' : 'article';
 }
 
 function rowsForLayoutSorted(rows, layout) {
   return rows
     .filter((r) => layoutOf(r) === layout)
     .sort((x, y) => {
-      const t = String(y.published_at).localeCompare(String(x.published_at));
+      const t = String(y.publishedAt).localeCompare(String(x.publishedAt));
       return t !== 0 ? t : Number(y.id) - Number(x.id);
     });
 }
@@ -104,18 +104,18 @@ componentTest('OPT-008B 搜索跨布局结果：真实搜索面板点击打开�
     clearInvokeCalls();
     resetStore();
     const rows = [
-      mkRow({ id: 101, title: 'A1 文章卡一', url: 'https://example.com/a1', published_at: '2026-10-01T10:00:00Z' }),
-      mkRow({ id: 102, title: 'A2 文章卡二', url: 'https://example.com/a2', published_at: '2026-10-02T10:00:00Z' }),
+      mkRow({ id: 101, title: 'A1 文章卡一', url: 'https://example.com/a1', publishedAt: '2026-10-01T10:00:00Z' }),
+      mkRow({ id: 102, title: 'A2 文章卡二', url: 'https://example.com/a2', publishedAt: '2026-10-02T10:00:00Z' }),
       mkRow({
         id: 201,
-        feed_id: 11,
+        feedId: 11,
         title: '跨布局社交卡 Z',
         snippet: '跨布局摘要',
         url: 'https://example.com/z',
-        image_url: 'https://img.example/z.png',
-        content_html: '<p>跨布局正文段落</p>',
+        imageUrl: 'https://img.example/z.png',
+        contentHtml: '<p>跨布局正文段落</p>',
         body_text: '跨布局正文段落',
-        published_at: '2026-10-03T10:00:00Z',
+        publishedAt: '2026-10-03T10:00:00Z',
       }),
     ];
     seedFromRows(rows, { layout: 'article' });
@@ -136,14 +136,14 @@ componentTest('OPT-008B 搜索跨布局结果：真实搜索面板点击打开�
     // ---- 真实搜索面板：输入 → 防抖 → 后端返回跨布局行 ----
     await act(async () => { useAppStore.getState().openSearch(); });
     await flush(2);
-    const input = entry.container.querySelector('.search-modal-input');
+    const input = document.body.querySelector('.search-modal-input');
     assert.ok(input, '搜索面板输入框应真实出现');
     await act(async () => { typeInput(input, '跨布局'); });
     await waitFor(
-      () => [...entry.container.querySelectorAll('.cp-item')].some((el) => el.textContent.includes('跨布局社交卡 Z')),
+      () => [...document.body.querySelectorAll('.cp-item')].some((el) => el.textContent.includes('跨布局社交卡 Z')),
       { label: '搜索结果出现跨布局行', timeout: 8000 },
     );
-    const resultItem = [...entry.container.querySelectorAll('.cp-item')]
+    const resultItem = [...document.body.querySelectorAll('.cp-item')]
       .find((el) => el.textContent.includes('跨布局社交卡 Z'));
     assert.ok(invokeCalls.filter((c) => c.cmd === 'search_articles').length >= 1,
       '搜索必须走真实 search_articles IPC');
@@ -203,15 +203,15 @@ componentTest('ReadingSession 跨布局注入与在途续页：注入不改成�
         id,
         title: `A${id}`,
         url: `https://example.com/a${id}`,
-        published_at: new Date(base + id * 60000).toISOString(),
+        publishedAt: new Date(base + id * 60000).toISOString(),
       }));
     }
     rows.push(mkRow({
-      id: 9001, feed_id: 11, title: '跨布局社交卡 Z', url: 'https://example.com/z',
-      image_url: 'https://img.example/z.png',
-      content_html: '<p>跨布局正文段落</p>',
+      id: 9001, feedId: 11, title: '跨布局社交卡 Z', url: 'https://example.com/z',
+      imageUrl: 'https://img.example/z.png',
+      contentHtml: '<p>跨布局正文段落</p>',
       body_text: '跨布局正文段落',
-      published_at: new Date(base + 999999 * 60000).toISOString(),
+      publishedAt: new Date(base + 999999 * 60000).toISOString(),
     }));
 
     /* 暂缓成员页的属性响应，等 Reader 打开会话外的文章再放行。
@@ -225,7 +225,7 @@ componentTest('ReadingSession 跨布局注入与在途续页：注入不改成�
           memberPageCalls += 1;
           return firstPage2.promise;
         }
-        return Promise.resolve({ items: rows.filter(row => ids.includes(row.id)), missing_ids: [] });
+        return Promise.resolve({ items: rows.filter(row => ids.includes(row.id)), missingIds: [] });
       },
     });
     planLayoutMembership(rows);
@@ -265,7 +265,7 @@ componentTest('ReadingSession 跨布局注入与在途续页：注入不改成�
     // 既有会话的会话外打开不推进页代次；放行原待决请求，按固定成员追加。
     const page2Rows = rowsForLayoutSorted(rows, 'article').slice(500); // [id=101]
     assert.equal(page2Rows.length, 1, '续页恰 1 行（前置）');
-    await act(async () => { firstPage2.resolve({ items: page2Rows, missing_ids: [] }); });
+    await act(async () => { firstPage2.resolve({ items: page2Rows, missingIds: [] }); });
     await flush(3);
     st = useAppStore.getState();
     assert.deepEqual(

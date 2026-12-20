@@ -6,8 +6,8 @@ const { createElement, act } = await import('react');
 const { Reader } = await import('../../src/components/Reader.tsx');
 const media = await import('../../src/lib/imageProxy.ts');
 const cover = await import('../../src/lib/coverImage.ts');
-const missingRow = (overrides = {}) => mkRow({ id: 101, title: '本机缺正文', content_id: null,
-  content_revision: 0, body_missing: true, content_html: null, is_read: true, ...overrides });
+const missingRow = (overrides = {}) => mkRow({ id: 101, title: '本机缺正文', contentId: null,
+  contentRevision: 0, bodyMissing: true, contentHtml: null, isRead: true, ...overrides });
 const success = (overrides = {}) => ({ html: '<p>从原网页获得的正文</p>', degraded: false,
   reason: null, contentId: 501, contentRevision: 2, ...overrides });
 const findButton = (root, text) => [...root.querySelectorAll('button')].find(button => button.textContent.trim() === text);
@@ -50,7 +50,7 @@ async function evictFailedTarget() {
   assert.ok(error);
   await act(async () => useAppStore.getState().clearReaderSelection()); await unmountAll();
   const rows = Array.from({ length: bodyCacheMod.BODY_CACHE_MAX }, (_, index) => mkRow({ id: 1000 + index,
-    title: `其它文章${index}`, content_id: 10000 + index, content_revision: 1, content_html: '<p>其它正文</p>' }));
+    title: `其它文章${index}`, contentId: 10000 + index, contentRevision: 1, contentHtml: '<p>其它正文</p>' }));
   await act(async () => {
     seedFromRows(rows); setCurrentRows([target, ...rows]);
     useAppStore.getState().hydrateArticleContent(rows.map(row => String(row.id)));
@@ -60,7 +60,7 @@ async function evictFailedTarget() {
 }
 
 recoveryTest('缺正文：存在的空正文与缺行分开，普通reload/智能全文开关不会为缺正文自动联网', async () => {
-  const rows = [missingRow(), missingRow({ id: 102, title: '自然空源正文', body_missing: false, content_html: '  ' })];
+  const rows = [missingRow(), missingRow({ id: 102, title: '自然空源正文', bodyMissing: false, contentHtml: '  ' })];
   const view = await open(rows);
   assert.ok(recovery(view.container));
   assert.ok(findButton(view.container, '从原网页重新获取'));
@@ -100,9 +100,9 @@ recoveryTest('缺正文恢复成功：重复点击只提取一次，提交身份
   const request = gate();
   const image = 'https://cdnfile.sspai.com/recovery.png';
   const result = success({ html: `<p>正文恢复成功</p><img src="${image}">` });
-  const restored = { ...row, content_html: result.html, content_id: result.contentId,
-    content_revision: result.contentRevision, body_missing: false, fulltext_extracted: true,
-    gallery_first_image_url: image, image_count: 1, media_revision: 8 };
+  const restored = { ...row, contentHtml: result.html, contentId: result.contentId,
+    contentRevision: result.contentRevision, bodyMissing: false, fulltextExtracted: true,
+    galleryFirstImageUrl: image, imageCount: 1, mediaRevision: 8 };
   setPlan({ extract_fulltext: () => request.promise, fetch_image: () => png() });
   const view = await open([row]);
   await act(async () => {
@@ -157,8 +157,8 @@ for (const [name, outcome, message] of [
 
 recoveryTest('恢复离屏完成/错误中心重试：只更新失败原ID，不抢另一篇阅读器或发起读藏', async gate => {
   const request = gate();
-  const second = missingRow({ id: 102, title: '当前另一篇', content_id: 302, content_revision: 1,
-    body_missing: false, content_html: '<p>第二篇正文</p>' });
+  const second = missingRow({ id: 102, title: '当前另一篇', contentId: 302, contentRevision: 1,
+    bodyMissing: false, contentHtml: '<p>第二篇正文</p>' });
   const view = await open([missingRow(), second]);
   setPlan({ extract_fulltext: () => request.promise });
   await act(async () => findButton(view.container, '从原网页重新获取').click());
@@ -181,7 +181,7 @@ for (const outcome of ['success', 'reject']) recoveryTest(`恢复与修订竞争
   setPlan({ extract_fulltext: () => request.promise });
   await act(async () => findButton(view.container, '从原网页重新获取').click());
   const oldStamp = getBodyEntry('101').contentRevision;
-  const changed = missingRow({ content_revision: 9 }); setCurrentRows([changed]);
+  const changed = missingRow({ contentRevision: 9 }); setCurrentRows([changed]);
   await act(async () => useAppStore.getState().reloadFromBackend()); await flush(3);
   assert.deepEqual(useAppStore.getState().readingSession.memberIds, ['101'], '竞争前提：目标确属本次会话成员');
   assert.equal(getBodyEntry('101').contentRev, 9, '竞争前提：后端新修订已被接受');
@@ -199,7 +199,7 @@ recoveryTest('恢复失败后正文换代：旧错误重试闭包不再发起提
   await act(async () => findButton(view.container, '从原网页重新获取').click()); await flush(3);
   const retry = useAppStore.getState().errors.find(error => error.key === 'reader:fulltext:101').action.run;
   const oldStamp = getBodyEntry('101').contentRevision;
-  setCurrentRows([missingRow({ content_revision: 4 })]);
+  setCurrentRows([missingRow({ contentRevision: 4 })]);
   await act(async () => useAppStore.getState().reloadFromBackend()); await flush(3);
   assert.deepEqual(useAppStore.getState().readingSession.memberIds, ['101']);
   assert.equal(getBodyEntry('101').contentRev, 4);
@@ -236,12 +236,12 @@ for (const missing of [false, true]) recoveryTest(`LRU回读${missing ? '缺行'
 
 for (const changed of ['body', 'url']) recoveryTest(`LRU回读发现${changed}已变化：旧错误不覆盖当前实体`, async () => {
   const { target, error } = await evictFailedTarget();
-  const current = changed === 'body' ? { ...target, content_id: 909, content_revision: 5,
-    content_html: '<p>后台新正文</p>', body_missing: false } : { ...target, url: 'https://example.com/changed-address' };
+  const current = changed === 'body' ? { ...target, contentId: 909, contentRevision: 5,
+    contentHtml: '<p>后台新正文</p>', bodyMissing: false } : { ...target, url: 'https://example.com/changed-address' };
   setPlan({ get_article: () => current, extract_fulltext: () => success() });
   await act(async () => useAppStore.getState().retryError(error.id)); await flush(5);
   assert.equal(invokeCount('extract_fulltext'), 1, '只有回读身份与原失败目标相同才可继续提取');
-  assert.equal(getBodyEntry('101').content, current.content_html ?? '');
+  assert.equal(getBodyEntry('101').content, current.contentHtml ?? '');
   assert.ok(useAppStore.getState().toasts.some(toast => toast.text.includes('条目已更新')));
 });
 
@@ -267,7 +267,7 @@ recoveryTest('LRU离屏回读在途时成功换库：旧详情不能重建正文
 for (const outcome of ['success', 'failure', 'retry']) recoveryTest(`LRU回读同戳被普通详情接管/${outcome}：旧成功、失败和已捕获重试均不再拥有正文`, async gate => {
   const { target, error, rows } = await evictFailedTarget();
   const detail = gate(); const unexpectedExtract = gate();
-  const fresh = { ...target, content_id: 909, content_revision: 5, content_html: '<p>重开先接受的新正文</p>', body_missing: false };
+  const fresh = { ...target, contentId: 909, contentRevision: 5, contentHtml: '<p>重开先接受的新正文</p>', bodyMissing: false };
   let reads = 0;
   await act(async () => seedFromRows([target, ...rows]));
   setPlan({ get_article: () => ++reads === 1 ? detail.promise : fresh,
@@ -296,7 +296,7 @@ for (const outcome of ['success', 'failure', 'retry']) recoveryTest(`LRU回读�
     else capturedRetry();
   }); await flush(3);
   assert.equal(getBodyEntry('101').state, 'ready'); assert.equal(getBodyEntry('101').contentId, 909);
-  assert.equal(getBodyEntry('101').contentRev, 5); assert.equal(getBodyEntry('101').content, fresh.content_html);
+  assert.equal(getBodyEntry('101').contentRev, 5); assert.equal(getBodyEntry('101').content, fresh.contentHtml);
   assert.equal(reads, 2, '已捕获旧重试也不能删除接管后的记录再发详情');
   assert.equal(invokeCount('extract_fulltext'), 1, '已接管后不继续旧恢复');
   assert.deepEqual(useAppStore.getState().errors.map(item => item.id), errors);
@@ -315,7 +315,7 @@ for (const outcome of ['success', 'failure', 'retry']) recoveryTest(`全文命�
     failure = useAppStore.getState().errors.find(item => item.key === 'reader:fulltext:101');
     assert.ok(failure);
   }
-  const fresh = { ...original, content_id: 909, content_revision: 5, body_missing: false, content_html: '<p>命令期间重开取得的新正文</p>' };
+  const fresh = { ...original, contentId: 909, contentRevision: 5, bodyMissing: false, contentHtml: '<p>命令期间重开取得的新正文</p>' };
   setCurrentRows([fresh]);
   await act(async () => useAppStore.getState().selectArticle('101')); await flush(3);
   assert.equal(getBodyEntry('101').contentRevision, stamp, '前置：普通详情实际沿用正文戳');
@@ -328,7 +328,7 @@ for (const outcome of ['success', 'failure', 'retry']) recoveryTest(`全文命�
     else useAppStore.getState().retryError(failure.id);
   }); await flush(3);
   assert.equal(getBodyEntry('101').contentId, 909); assert.equal(getBodyEntry('101').contentRev, 5);
-  assert.equal(getBodyEntry('101').content, fresh.content_html);
+  assert.equal(getBodyEntry('101').content, fresh.contentHtml);
   assert.equal(getBodyEntry('101').fulltextRequest, undefined); assert.equal(getBodyEntry('101').fulltextFailure, undefined);
   assert.equal(invokeCount('extract_fulltext'), 1);
   assert.deepEqual(useAppStore.getState().toasts.map(item => item.text), notices);
@@ -350,8 +350,8 @@ for (const change of ['same-detail', 'media-only']) for (const outcome of ['succ
       failure = useAppStore.getState().errors.find(item => item.key === 'reader:fulltext:101');
       assert.ok(failure);
     }
-    const fresh = change === 'media-only' ? { ...original, media_revision: 9,
-      image_url: 'https://images.example/current.png', enclosure_url: 'https://audio.example/current.mp3', duration_sec: 20 } : original;
+    const fresh = change === 'media-only' ? { ...original, mediaRevision: 9,
+      imageUrl: 'https://images.example/current.png', enclosureUrl: 'https://audio.example/current.mp3', durationSec: 20 } : original;
     setCurrentRows([fresh]);
     const before = getBodyEntry('101');
     await act(async () => change === 'same-detail'
@@ -362,8 +362,8 @@ for (const change of ['same-detail', 'media-only']) for (const outcome of ['succ
     if (outcome === 'success') assert.equal(getBodyEntry('101').fulltextRequest, ticket);
     else assert.equal(getBodyEntry('101').fulltextFailure.ticket, ticket);
     const result = success();
-    setCurrentRows([{ ...fresh, content_id: result.contentId, content_revision: result.contentRevision,
-      content_html: result.html, body_missing: false, fulltext_extracted: true }]);
+    setCurrentRows([{ ...fresh, contentId: result.contentId, contentRevision: result.contentRevision,
+      contentHtml: result.html, bodyMissing: false, fulltextExtracted: true }]);
     if (outcome === 'retry') setPlan({ extract_fulltext: () => result });
     await act(async () => outcome === 'success' ? extraction.resolve(result) : useAppStore.getState().retryError(failure.id));
     await flush(4);
@@ -382,8 +382,8 @@ for (const change of ['body', 'url', 'reload-url']) recoveryTest(`已知${change
   const error = useAppStore.getState().errors.find(item => item.key === 'reader:fulltext:101');
   assert.ok(error);
   const stamp = getBodyEntry('101').contentRevision;
-  const fresh = change === 'body' ? { ...original, content_id: 909, content_revision: 5, body_missing: false,
-    content_html: '<p>已接管的新正文</p>' } : { ...original, url: 'https://example.com/new-target' };
+  const fresh = change === 'body' ? { ...original, contentId: 909, contentRevision: 5, bodyMissing: false,
+    contentHtml: '<p>已接管的新正文</p>' } : { ...original, url: 'https://example.com/new-target' };
   setCurrentRows([fresh]);
   await act(async () => change === 'reload-url'
     ? useAppStore.getState().reloadFromBackend() : useAppStore.getState().selectArticle('101')); await flush(3);
@@ -391,7 +391,7 @@ for (const change of ['body', 'url', 'reload-url']) recoveryTest(`已知${change
   assert.equal(getBodyEntry('101').fulltextFailure, undefined, '已接受的实际详情撤销旧失败凭据');
   await act(async () => useAppStore.getState().clearReaderSelection()); await unmountAll();
   const rows = Array.from({ length: bodyCacheMod.BODY_CACHE_MAX }, (_, index) => mkRow({ id: 1000 + index,
-    content_id: 10000 + index, content_revision: 1, content_html: '<p>填充LRU</p>' }));
+    contentId: 10000 + index, contentRevision: 1, contentHtml: '<p>填充LRU</p>' }));
   await act(async () => {
     seedFromRows(rows); setCurrentRows([original, ...rows]);
     useAppStore.getState().hydrateArticleContent(rows.map(row => String(row.id)));
@@ -430,34 +430,34 @@ recoveryTest('提交后的媒体回读遇同戳新正文接管：旧媒体只释
   await act(async () => useAppStore.getState().extractCurrentArticle()); await flush(2);
   assert.ok(getBodyEntry('101').fulltextReadback);
   const stamp = getBodyEntry('101').contentRevision;
-  const fresh = { ...original, content_id: 909, content_revision: 5, content_html: '<p>媒体回读期间的新正文</p>',
-    body_missing: false, image_url: 'https://images.example/latest.png', media_revision: 9 };
+  const fresh = { ...original, contentId: 909, contentRevision: 5, contentHtml: '<p>媒体回读期间的新正文</p>',
+    bodyMissing: false, imageUrl: 'https://images.example/latest.png', mediaRevision: 9 };
   setPlan({ get_article: () => fresh });
   await act(async () => useAppStore.getState().selectArticle('101')); await flush(3);
   assert.equal(getBodyEntry('101').contentRevision, stamp); assert.equal(getBodyEntry('101').contentId, 909);
   const mediaBefore = useAppStore.getState().entries[0].cover;
-  await act(async () => metadata.resolve({ ...original, content_id: 501, content_revision: 2,
-    content_html: result.html, image_url: 'https://images.example/stale.png', media_revision: 20 })); await flush(3);
-  assert.equal(getBodyEntry('101').contentId, 909); assert.equal(getBodyEntry('101').content, fresh.content_html);
+  await act(async () => metadata.resolve({ ...original, contentId: 501, contentRevision: 2,
+    contentHtml: result.html, imageUrl: 'https://images.example/stale.png', mediaRevision: 20 })); await flush(3);
+  assert.equal(getBodyEntry('101').contentId, 909); assert.equal(getBodyEntry('101').content, fresh.contentHtml);
   assert.equal(useAppStore.getState().entries[0].cover, mediaBefore);
   assert.equal(getBodyEntry('101').fulltextReadback, undefined);
 });
 
 recoveryTest('未读会话先标读再更新正文：既定成员继续回读，失效的恢复结果不覆盖后台新正文', async gate => {
-  const row = missingRow({ is_read: false });
+  const row = missingRow({ isRead: false });
   useAppStore.setState({ timelineFilter: 'unread' });
   const view = await open([row]);
   await act(async () => useAppStore.getState().reloadFromBackend());
   assert.deepEqual(useAppStore.getState().readingSession.memberIds, ['101']);
   const session = useAppStore.getState().readingSession;
-  setPlan({ set_read: () => { setCurrentRows([{ ...row, is_read: true }]); return null; } });
+  setPlan({ set_read: () => { setCurrentRows([{ ...row, isRead: true }]); return null; } });
   await act(async () => useAppStore.getState().toggleCurrentReadStatus()); await flush(3);
   assert.equal(useAppStore.getState().entries[0].isRead, true);
   const request = gate(); setPlan({ extract_fulltext: () => request.promise });
   await act(async () => findButton(view.container, '从原网页重新获取').click());
   const oldStamp = getBodyEntry('101').contentRevision;
-  setCurrentRows([{ ...row, is_read: true, body_missing: false, content_id: 909,
-    content_revision: 1, content_html: '<p>后台补回的新正文</p>' }]);
+  setCurrentRows([{ ...row, isRead: true, bodyMissing: false, contentId: 909,
+    contentRevision: 1, contentHtml: '<p>后台补回的新正文</p>' }]);
   const memberReads = invokeCount('list_article_member_ids');
   await act(async () => useAppStore.getState().reloadFromBackend()); await flush(3);
   assert.equal(invokeCount('list_article_member_ids'), memberReads, '同会话不得重新按当前未读属性筛成员');
@@ -481,8 +481,8 @@ recoveryTest('恢复已提交后旧reload晚到：正文持续可读，不退回
   await act(async () => { pendingReload = useAppStore.getState().reloadFromBackend(); });
   await waitFor(() => invokeCount('get_article_updates') === updateCalls + 1, { label: '旧属性查询已发出' });
   const result = success();
-  setCurrentRows([{ ...row, content_id: result.contentId, content_revision: result.contentRevision,
-    content_html: result.html, fulltext_extracted: true, body_missing: false }]);
+  setCurrentRows([{ ...row, contentId: result.contentId, contentRevision: result.contentRevision,
+    contentHtml: result.html, fulltextExtracted: true, bodyMissing: false }]);
   setPlan({ extract_fulltext: () => result });
   await act(async () => findButton(view.container, '从原网页重新获取').click()); await flush(3);
   const stamp = getBodyEntry('101').contentRevision;
@@ -490,7 +490,7 @@ recoveryTest('恢复已提交后旧reload晚到：正文持续可读，不退回
   assert.match(view.container.querySelector('.article-prose').textContent, /从原网页获得的正文/);
   const hydrationCalls = invokeCount('get_articles');
   setPlan({ get_articles: () => futureHydration.promise });
-  await act(async () => { oldReload.resolve({ items: [row], missing_ids: [] }); await pendingReload; }); await flush(3);
+  await act(async () => { oldReload.resolve({ items: [row], missingIds: [] }); await pendingReload; }); await flush(3);
   assert.equal(getBodyEntry('101').content, result.html);
   assert.equal(getBodyEntry('101').contentRevision, stamp);
   assert.equal(invokeCount('get_articles'), hydrationCalls, '旧reload不得误清后再补取掩盖过程');
@@ -501,25 +501,25 @@ recoveryTest('恢复媒体回读迟到：独立媒体修订不倒退，原文URL
   const row = missingRow(); await open([row]);
   await act(async () => useAppStore.getState().reloadFromBackend());
   const metadata = gate(); const result = success();
-  const old = { ...row, content_id: result.contentId, content_revision: result.contentRevision,
-    content_html: result.html, body_missing: false, fulltext_extracted: true, media_revision: 8,
-    image_url: 'https://images.example/old.png', gallery_first_image_url: 'https://images.example/gallery-old.png',
-    image_count: 1, enclosure_url: 'https://audio.example/old.mp3', duration_sec: 10 };
+  const old = { ...row, contentId: result.contentId, contentRevision: result.contentRevision,
+    contentHtml: result.html, bodyMissing: false, fulltextExtracted: true, mediaRevision: 8,
+    imageUrl: 'https://images.example/old.png', galleryFirstImageUrl: 'https://images.example/gallery-old.png',
+    imageCount: 1, enclosureUrl: 'https://audio.example/old.mp3', durationSec: 10 };
   setCurrentRows([old]); setPlan({ extract_fulltext: () => result, get_article: () => metadata.promise });
   await act(async () => useAppStore.getState().extractCurrentArticle()); await flush(3);
   const stamp = getBodyEntry('101').contentRevision;
-  const current = { ...old, media_revision: 9, url: 'https://example.com/updated-url',
-    image_url: 'https://images.example/new.png', gallery_first_image_url: 'https://images.example/gallery-new.png',
-    image_count: 2, enclosure_url: 'https://audio.example/new.mp3', duration_sec: 20 };
+  const current = { ...old, mediaRevision: 9, url: 'https://example.com/updated-url',
+    imageUrl: 'https://images.example/new.png', galleryFirstImageUrl: 'https://images.example/gallery-new.png',
+    imageCount: 2, enclosureUrl: 'https://audio.example/new.mp3', durationSec: 20 };
   setCurrentRows([current]);
   await act(async () => useAppStore.getState().reloadFromBackend()); await flush(3);
   assert.equal(useAppStore.getState().entries[0].mediaRevision, 9, '前置：较新媒体版本已真实摄入');
   assert.equal(getBodyEntry('101').contentRevision, stamp, '前置：独立媒体更新不推进正文戳');
   await act(async () => metadata.resolve(old)); await flush(3);
   const entry = useAppStore.getState().entries[0];
-  assert.equal(entry.mediaRevision, 9); assert.equal(entry.cover, current.image_url);
-  assert.equal(entry.imageUrl, current.gallery_first_image_url); assert.equal(entry.imageCount, 2);
-  assert.equal(entry.audioUrl, current.enclosure_url); assert.equal(entry.enclosureUrl, current.enclosure_url);
+  assert.equal(entry.mediaRevision, 9); assert.equal(entry.cover, current.imageUrl);
+  assert.equal(entry.imageUrl, current.galleryFirstImageUrl); assert.equal(entry.imageCount, 2);
+  assert.equal(entry.enclosureUrl, current.enclosureUrl);
   assert.equal(entry.durationSec, 20); assert.equal(entry.url, current.url);
   assert.equal(getBodyEntry('101').contentRevision, stamp);
 });
@@ -541,7 +541,7 @@ recoveryTest('恢复期间资料库替换：busy拒绝新提取，成功恢复�
   assert.equal(useAppStore.getState().libraryRestoreBusy, true);
   const before = invokeCount('extract_fulltext');
   await act(async () => useAppStore.getState().extractCurrentArticle()); assert.equal(invokeCount('extract_fulltext'), before);
-  setCurrentRows([mkRow({ id: 102, title: '新资料库正文', content_html: '<p>新库</p>' })]);
+  setCurrentRows([mkRow({ id: 102, title: '新资料库正文', contentHtml: '<p>新库</p>' })]);
   await act(async () => { restore.resolve(info); await task; }); await flush(3);
   assert.equal(useAppStore.getState().portableBackup.refreshFailed, false);
   const notices = useAppStore.getState().toasts.map(toast => toast.text);

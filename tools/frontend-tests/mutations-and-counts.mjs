@@ -30,7 +30,7 @@ export async function run(ctx) {
   await entityFixture();
   // 所有旗标写入现在都会精确对账；使用与实体一致的计数，而非旧静态全库数字。
   S.feedCountsImpl = countsFromRows;
-  store.setState({ feedCounts: new Map(countsFromRows().map((c) => [String(c.feed_id), c])) });
+  store.setState({ feedCounts: new Map(countsFromRows().map((c) => [String(c.feedId), c])) });
   store.setState({ activeArticleId: '101' });
   S.invokeCalls.length = 0;
   store.getState().toggleCurrentReadStatus();
@@ -127,7 +127,7 @@ export async function run(ctx) {
     void store.getState().reloadFromBackend();
     await nTick(2); // 4 个 IPC 发出，counts_snapshot 挂起（取数窗口开启）
     /* set_read 结算于计数窗口内：先落库（模拟后端提交晚于快照读取），再回响应 */
-    S.backendRows.find((r) => r.id === 101).is_read = true;
+    S.backendRows.find((r) => r.id === 101).isRead = true;
     releaseSetRead(null);
     await nTick(2);
     /* 释放陈旧快照（set_read 提交前的读数：feed10 unread=3，与行级终态 1 矛盾） */
@@ -162,7 +162,7 @@ export async function run(ctx) {
   checkNew('(f) 收藏全读消费真实捕获的102/103，范围外101不被标读',
     fMark?.args.ids.join(',') === '102,103'
     && f1.entries.find((a) => a.id === '103')?.isRead === true
-    && S.backendRows.find((a) => a.id === 101)?.is_read === false
+    && S.backendRows.find((a) => a.id === 101)?.isRead === false
     && f1.entries.find((a) => a.id === '102')?.isRead === true);
   /* 本块 scope = all × article 布局 × starred 视图：被标读的只有 103（feed10）；
      feed11 是 social 布局源，201 两侧（前端可见集/后端范围）都不在范围内 → 计数 1 保持 */
@@ -182,14 +182,14 @@ export async function run(ctx) {
   const fCatCall = S.invokeCalls.find((c) => c.cmd === 'set_read_bulk');
   const fCat = store.getState();
   checkNew('(f) 分类查询folder_id=1且全读载荷恰为该分类article未读成员',
-    S.invokeCalls.find(c=>c.cmd==='list_article_member_ids')?.args.args.folder_id===1
+    S.invokeCalls.find(c=>c.cmd==='list_article_member_ids')?.args.args.folderId===1
     && fCatCall?.args.ids.slice().sort((a,b)=>a-b).join(',')==='101,103,104,105');
   /* TASK-107：计数期望值改为后端对账口径（整个分类范围的未读 101/103/104/105
      都被标读：feed10 2→0、feed12 2→0）；分类外的 feed11（201）计数与读态均不受影响 */
   checkNew('(f) 分类范围只标该分类可见条目，分类外条目不受影响',
     fCat.entries.find((a) => a.id === '101')?.isRead === true
     && fCat.entries.find((a) => a.id === '103')?.isRead === true
-    && S.backendRows.find((a) => a.id === 201)?.is_read === false
+    && S.backendRows.find((a) => a.id === 201)?.isRead === false
     && fCat.feedCounts.get('10')?.unread === 0 && fCat.feedCounts.get('12')?.unread === 0
     && fCat.feedCounts.get('11')?.unread === 1);
 
@@ -201,10 +201,10 @@ export async function run(ctx) {
   const fFeedCall = S.invokeCalls.find((c) => c.cmd === 'set_read_bulk');
   const fFeed = store.getState();
   checkNew('(f) 单源查询feed_id=12且全读只写104/105，不混入源10',
-    S.invokeCalls.find(c=>c.cmd==='list_article_member_ids')?.args.args.feed_id===12
+    S.invokeCalls.find(c=>c.cmd==='list_article_member_ids')?.args.args.feedId===12
     && fFeedCall?.args.ids.slice().sort((a,b)=>a-b).join(',')==='104,105'
     && fFeed.entries.filter((a) => a.feedId === '12').every((a) => a.isRead)
-    && S.backendRows.find((a) => a.id === 101)?.is_read === false);
+    && S.backendRows.find((a) => a.id === 101)?.isRead === false);
 
   /* 布局维度：后端范围必须与当前布局同口径——修前不带 layout，文章布局点一次
      会把社交/通知/播客/画廊布局的源一并标读并逐条推远端（审计 round-3 真机：
@@ -218,7 +218,7 @@ export async function run(ctx) {
   const fLayoutCall = S.invokeCalls.find((c) => c.cmd === 'set_read_bulk');
   checkNew('(f) 布局成员捕获后全读只写social未读201/301，article未读不被跨分区标记',
     fLayoutCall?.args.ids.join(',') === '201,301'
-    && S.backendRows.find(row=>row.id===101)?.is_read===false);
+    && S.backendRows.find(row=>row.id===101)?.isRead===false);
 
   await entityFixture();
   store.setState({ dataMode: 'mock', activeViewFilter: 'all', timelineFilter: 'unread', activeFeedFilter: 'all' });
@@ -234,7 +234,7 @@ export async function run(ctx) {
   store.setState({ openedReadIds: { '999': true } });
   S.feedCountsImpl = countsFromRows;
   S.invokeCalls.length = 0;
-  const { currentFlagWriteSettleSerial, entryInFlightFieldKeys, localFlagWritesPending, optimisticEntryFlagToggle } = await import('../../dist-test/store/internals.js');
+  const { currentFlagWriteSettleSerial, entryInFlightFieldKeys, localFlagWritesPending, optimisticEntryFlagToggle } = await import('../../dist-test/store/optimisticArticleState.js');
   const beforeBulkSettlement = currentFlagWriteSettleSerial();
   store.getState().markEntriesReadBulk(['101', '102', '103']);
   checkNew('(N-17) 驻留批量只登记一个在途请求，两条未读各保护自己的读字段',
@@ -317,9 +317,9 @@ export async function run(ctx) {
     !!opt020MarkARetryError && opt020MarkARetryError.id !== opt020MarkAOldId);
 
   const opt020Feed12BeforeRetry = S.backendRows
-    .filter((e) => e.feed_id === 12)
+    .filter((e) => e.feedId === 12)
     .sort((a,b)=>a.id-b.id)
-    .map((e) => `${e.id}:${e.is_read}`)
+    .map((e) => `${e.id}:${e.isRead}`)
     .join(',');
   store.setState({
     activeFeedFilter: '12',
@@ -528,7 +528,7 @@ export async function run(ctx) {
     await nTick(10);
     store.getState().toggleEntryFlag('102', 'isRead');
     await nTick(20);
-    resolveSuccessMark?.([{id:101,feed_id:10},{id:103,feed_id:10}]);
+    resolveSuccessMark?.([{id:101,feedId:10},{id:103,feedId:10}]);
     await nTick(30);
     const aCacheAfterSuccessTakeover = viewEntriesCache.get('article|all|10');
     checkNew('(OPT-020 mark success takeover) 成功回包只收敛版本未变的 id：用户改回的 102 保持未读，101/103 收敛已读',
@@ -675,7 +675,7 @@ export async function run(ctx) {
     const entry = store.getState().entries.find((row) => row.id === '101');
     const backend = S.backendRows.find((row) => row.id === 101);
     checkNew('(N-17) 同一篇读失败而藏成功，只回滚读字段与未读数，两次请求均释放',
-      entry?.isRead === false && entry.isStarred && backend?.is_read === false && backend.is_starred
+      entry?.isRead === false && entry.isStarred && backend?.isRead === false && backend.isStarred
       && store.getState().feedCounts.get('10')?.unread === 3
       && localFlagWritesPending() === 0 && entryInFlightFieldKeys() === null
       && currentFlagWriteSettleSerial() === beforeSingleSettlement + 2);
@@ -929,7 +929,7 @@ export async function run(ctx) {
     await resetStore();
     S.feedCountsImpl = countsFromRows;
     const rows107 = [];
-    for (let i = 0; i < 600; i += 1) rows107.push(mkRow({ id: 40000 + i, feed_id: 10, published_at: iso(NOW - i * 1000) }));
+    for (let i = 0; i < 600; i += 1) rows107.push(mkRow({ id: 40000 + i, feedId: 10, publishedAt: iso(NOW - i * 1000) }));
     S.backendRows = rows107;
     /* 注意：不能走 entityFixture()——resetStore 会复位 feedCountsImpl/backendRows，
        自定义夹具必须在 resetStore 之后、bootstrapFromBackend 之前就位 */
@@ -950,11 +950,11 @@ export async function run(ctx) {
     await resetStore();
     S.feedCountsImpl = countsFromRows;
     S.backendRows = [
-      mkRow({ id: 41001, feed_id: 10, published_at: iso(NOW) }),
-      mkRow({ id: 41002, feed_id: 10, published_at: iso(NOW - 60000) }),
-      mkRow({ id: 41003, feed_id: 12, published_at: iso(NOW - 120000) }),
-      mkRow({ id: 41004, feed_id: 12, published_at: iso(NOW - 180000) }),
-      mkRow({ id: 41005, feed_id: 12, published_at: iso(NOW - 240000) }),
+      mkRow({ id: 41001, feedId: 10, publishedAt: iso(NOW) }),
+      mkRow({ id: 41002, feedId: 10, publishedAt: iso(NOW - 60000) }),
+      mkRow({ id: 41003, feedId: 12, publishedAt: iso(NOW - 120000) }),
+      mkRow({ id: 41004, feedId: 12, publishedAt: iso(NOW - 180000) }),
+      mkRow({ id: 41005, feedId: 12, publishedAt: iso(NOW - 240000) }),
     ];
     await store.getState().bootstrapFromBackend();
     S.rejectCmds.add('set_read_bulk');
@@ -972,36 +972,36 @@ export async function run(ctx) {
     await resetStore();
     S.feedCountsImpl = countsFromRows;
     S.backendRows = [
-      mkRow({ id: 42001, feed_id: 10, guid: 'dup-1', published_at: iso(NOW) }),
-      mkRow({ id: 42002, feed_id: 12, published_at: iso(NOW - 60000) }),
-      mkRow({ id: 42003, feed_id: 11, guid: 'dup-1', published_at: iso(NOW - 120000) }),
-      mkRow({ id: 42004, feed_id: 11, published_at: iso(NOW - 180000) }),
+      mkRow({ id: 42001, feedId: 10, guid: 'dup-1', publishedAt: iso(NOW) }),
+      mkRow({ id: 42002, feedId: 12, publishedAt: iso(NOW - 60000) }),
+      mkRow({ id: 42003, feedId: 11, guid: 'dup-1', publishedAt: iso(NOW - 120000) }),
+      mkRow({ id: 42004, feedId: 11, publishedAt: iso(NOW - 180000) }),
     ];
     await store.getState().bootstrapFromBackend();
     store.getState().toggleEntryFlag('42001', 'isRead');
     await nTick(10);
     const single107 = store.getState();
     /* 后端口径：set_read 只翻转 42001 自身（同文副本行 42003 不动），按行重算聚合 */
-    const agg107 = new Map(countsFromRows().map((c) => [String(c.feed_id), c]));
+    const agg107 = new Map(countsFromRows().map((c) => [String(c.feedId), c]));
     checkNew('(t104-single-read-count) 单条标读：前端 feedCounts 与后端按行聚合逐源一致（feed10 恰好 -1，其余不动）',
       single107.feedCounts.get('10')?.unread === agg107.get('10')?.unread && single107.feedCounts.get('10')?.unread === 0
       && single107.feedCounts.get('11')?.unread === agg107.get('11')?.unread && single107.feedCounts.get('11')?.unread === 2
       && single107.feedCounts.get('12')?.unread === agg107.get('12')?.unread && single107.feedCounts.get('12')?.unread === 1);
     checkNew('(t104-single-read-count) 同文副本不重复扣减：主条目标读后，副本行（42003）读态与所属源计数均不变',
       agg107.get('11')?.unread === 2
-      && S.backendRows.find((a) => a.id === 42003)?.is_read === false
+      && S.backendRows.find((a) => a.id === 42003)?.isRead === false
       && !single107.entries.some((a) => a.id === '42003'));
 
     /* ---------- t104-scope-isolation：范围外布局/范围计数不受影响 ---------- */
     await resetStore();
     S.feedCountsImpl = countsFromRows;
     S.backendRows = [
-      mkRow({ id: 43001, feed_id: 10, published_at: iso(NOW) }),
-      mkRow({ id: 43002, feed_id: 10, published_at: iso(NOW - 60000) }),
-      mkRow({ id: 43003, feed_id: 11, published_at: iso(NOW - 120000) }),
-      mkRow({ id: 43011, feed_id: 12, published_at: iso(NOW - 180000) }),
-      mkRow({ id: 43012, feed_id: 12, published_at: iso(NOW - 240000) }),
-      mkRow({ id: 43013, feed_id: 12, published_at: iso(NOW - 300000) }),
+      mkRow({ id: 43001, feedId: 10, publishedAt: iso(NOW) }),
+      mkRow({ id: 43002, feedId: 10, publishedAt: iso(NOW - 60000) }),
+      mkRow({ id: 43003, feedId: 11, publishedAt: iso(NOW - 120000) }),
+      mkRow({ id: 43011, feedId: 12, publishedAt: iso(NOW - 180000) }),
+      mkRow({ id: 43012, feedId: 12, publishedAt: iso(NOW - 240000) }),
+      mkRow({ id: 43013, feedId: 12, publishedAt: iso(NOW - 300000) }),
     ];
     await store.getState().bootstrapFromBackend();
     store.getState().selectFeed('12');
@@ -1035,8 +1035,8 @@ export async function run(ctx) {
     await resetStore();
     S.feedCountsImpl = countsFromRows;
     S.backendRows = [
-      mkRow({ id: 47001, feed_id: 10, published_at: iso(NOW) }),
-      mkRow({ id: 47002, feed_id: 10, published_at: iso(NOW - 60000) }),
+      mkRow({ id: 47001, feedId: 10, publishedAt: iso(NOW) }),
+      mkRow({ id: 47002, feedId: 10, publishedAt: iso(NOW - 60000) }),
     ];
     await store.getState().bootstrapFromBackend();
     S.rejectCmds.add('set_read_bulk');
@@ -1048,11 +1048,11 @@ export async function run(ctx) {
     const guard107 = store.getState();
     checkNew('(t104-rollback-guard-versioned) 双 toggle 停在已读 + 全部已读失败：用户最终意图不被回踩（修前值守卫误踩回未读）',
       guard107.entries.find((a) => a.id === '47001')?.isRead === true
-      && S.backendRows.find((r) => r.id === 47001)?.is_read === true // R2/F3：wire 格式布尔化（原数字 1）
+      && S.backendRows.find((r) => r.id === 47001)?.isRead === true // R2/F3：wire 格式布尔化（原数字 1）
       && guard107.entries.find((a) => a.id === '47002')?.isRead === false);
     checkNew('(t104-rollback-guard-versioned) 版本化守卫下计数与 DB 真值一致（修前同值误踩会偏差 +1）；窗口内收藏不使 47002 的读回滚失效（per-field：star 只 bump isStarred 版本）且收藏保留（TASK-118 更新）',
       guard107.feedCounts.get('10')?.unread === 1
-      && countsFromRows().find((c) => c.feed_id === 10)?.unread === 1
+      && countsFromRows().find((c) => c.feedId === 10)?.unread === 1
       && guard107.entries.find((a) => a.id === '47002')?.isStarred === true
       && guard107.feedCounts.get('10')?.starred === 1);
 
@@ -1063,7 +1063,7 @@ export async function run(ctx) {
     await resetStore();
     S.feedCountsImpl = countsFromRows;
     const rows107F2 = [];
-    for (let i = 0; i < 600; i += 1) rows107F2.push(mkRow({ id: 46000 + i, feed_id: 10, published_at: iso(NOW - i * 1000) }));
+    for (let i = 0; i < 600; i += 1) rows107F2.push(mkRow({ id: 46000 + i, feedId: 10, publishedAt: iso(NOW - i * 1000) }));
     S.backendRows = rows107F2;
     await store.getState().bootstrapFromBackend();
     store.setState((s) => ({ entries: s.entries.slice(0, 1) }));
@@ -1077,7 +1077,7 @@ export async function run(ctx) {
       && !rF2.toasts.some((t) => t.text.startsWith('全部已读保存失败')));
     checkNew('(t104-reconcile-retry) 重取失败时计数停留乐观值（599），等待延迟重试',
       rF2.feedCounts.get('10')?.unread === 599
-      && countsFromRows().find((c) => c.feed_id === 10)?.unread === 0);
+      && countsFromRows().find((c) => c.feedId === 10)?.unread === 0);
     S.rejectCmds.delete('counts_snapshot');
     await nTick(3500); // 等 3s 延迟重试落地
     checkNew('(t104-reconcile-retry) 3s 延迟重试成功：计数自愈为后端真值 0',
@@ -1093,8 +1093,8 @@ export async function run(ctx) {
     await resetStore();
     S.feedCountsImpl = countsFromRows;
     S.backendRows = [
-      mkRow({ id: 48001, feed_id: 10, published_at: iso(NOW) }),
-      mkRow({ id: 48002, feed_id: 10, published_at: iso(NOW - 60000) }),
+      mkRow({ id: 48001, feedId: 10, publishedAt: iso(NOW) }),
+      mkRow({ id: 48002, feedId: 10, publishedAt: iso(NOW - 60000) }),
     ];
     await store.getState().bootstrapFromBackend();
     const realInvoke107v = globalThis.__INVOKE__;
@@ -1108,7 +1108,7 @@ export async function run(ctx) {
       await captureMarkScope(); store.getState().markCurrentViewAllRead(); // 乐观翻转 48001/48002 → read（计数 2→0，版本快照 v1）
       await nTick(0);
       /* 外部写入者（同步拉取语义）：绕过前端直接落库，行 is_read=1——不触发 flipEntryFlag/markEntriesRead */
-      S.backendRows.forEach((r) => { r.is_read = true; }); // 外部落库为 wire 布尔
+      S.backendRows.forEach((r) => { r.isRead = true; }); // 外部落库为 wire 布尔
       await store.getState().reloadFromBackend(); // 快照替换：行 read=true、计数重取 0、merge bump → v2
       const voided107 = store.getState();
       checkNew('(t104-snapshot-voids-rollback-claim) 场景成立：快照替换带来后端真值（行 read=true、计数重取 0）',
@@ -1134,8 +1134,8 @@ export async function run(ctx) {
     await resetStore();
     S.feedCountsImpl = countsFromRows;
     S.backendRows = [
-      mkRow({ id: 49001, feed_id: 10, published_at: iso(NOW) }),
-      mkRow({ id: 49002, feed_id: 10, published_at: iso(NOW - 60000) }),
+      mkRow({ id: 49001, feedId: 10, publishedAt: iso(NOW) }),
+      mkRow({ id: 49002, feedId: 10, publishedAt: iso(NOW - 60000) }),
     ];
     await store.getState().bootstrapFromBackend();
     const realInvoke107f = globalThis.__INVOKE__;
@@ -1188,12 +1188,12 @@ export async function run(ctx) {
      注入设施（set_read_bulk / set_read 的拒绝注入由 rejectCmds 直接覆盖）。
      ============================================================ */
   {
-    const it118 = await import('../../dist-test/store/internals.js');
+    const it118 = await import('../../dist-test/store/optimisticArticleState.js');
 
     /* ---------- t118-probe-cross-field：审计探针本体（全部已读在途+收藏+失败） ---------- */
     await resetStore();
     S.feedCountsImpl = countsFromRows;
-    S.backendRows = [mkRow({ id: 52001, feed_id: 10, published_at: iso(NOW) })];
+    S.backendRows = [mkRow({ id: 52001, feedId: 10, publishedAt: iso(NOW) })];
     await store.getState().bootstrapFromBackend();
     const realInvoke118 = globalThis.__INVOKE__;
     let rejectMarkAll118 = null;
@@ -1219,13 +1219,13 @@ export async function run(ctx) {
     checkNew('(t118-probe-cross-field) 探针本体：收藏保留（isStarred=true、starred=1，与后端按行聚合一致——读失败不牵连收藏）',
       probe118.entries.find((a) => a.id === '52001')?.isStarred === true
       && probe118.feedCounts.get('10')?.starred === 1
-      && countsFromRows().find((c) => c.feed_id === 10)?.starred === 1);
+      && countsFromRows().find((c) => c.feedId === 10)?.starred === 1);
 
     /* ---------- t118-field-version：跨字段版本隔离真值表（三个 bump 点） ---------- */
     await resetStore();
     S.backendRows = [
-      mkRow({ id: 56001, feed_id: 10, published_at: iso(NOW) }),
-      mkRow({ id: 56002, feed_id: 10, published_at: iso(NOW - 60000) }),
+      mkRow({ id: 56001, feedId: 10, publishedAt: iso(NOW) }),
+      mkRow({ id: 56002, feedId: 10, publishedAt: iso(NOW - 60000) }),
     ];
     await store.getState().bootstrapFromBackend();
     const v118 = (id, field) => it118.getEntryVersion(id, field);
@@ -1258,7 +1258,7 @@ export async function run(ctx) {
     /* ---------- t118-symmetric-cross-field：对称方向（收藏在途+标读接管+收藏失败） ---------- */
     await resetStore();
     S.feedCountsImpl = countsFromRows;
-    S.backendRows = [mkRow({ id: 57001, feed_id: 10, published_at: iso(NOW) })];
+    S.backendRows = [mkRow({ id: 57001, feedId: 10, publishedAt: iso(NOW) })];
     await store.getState().bootstrapFromBackend();
     const realInvoke118s = globalThis.__INVOKE__;
     let rejectSetStarred118s = null;
@@ -1284,15 +1284,15 @@ export async function run(ctx) {
     checkNew('(t118-symmetric-cross-field) 对称方向：窗口内的标读保留（isRead=true、unread=0，与 DB 一致）',
       sym118.entries.find((a) => a.id === '57001')?.isRead === true
       && sym118.feedCounts.get('10')?.unread === 0
-      && countsFromRows().find((c) => c.feed_id === 10)?.unread === 0);
+      && countsFromRows().find((c) => c.feedId === 10)?.unread === 0);
 
     /* ---------- t118-bulk-rollback：set_read_bulk 失败回滚（统一助手，批量路径） ---------- */
     await resetStore();
     S.feedCountsImpl = countsFromRows;
     S.backendRows = [
-      mkRow({ id: 53001, feed_id: 10, published_at: iso(NOW) }),
-      mkRow({ id: 53002, feed_id: 10, published_at: iso(NOW - 60000) }),
-      mkRow({ id: 53003, feed_id: 10, published_at: iso(NOW - 120000) }),
+      mkRow({ id: 53001, feedId: 10, publishedAt: iso(NOW) }),
+      mkRow({ id: 53002, feedId: 10, publishedAt: iso(NOW - 60000) }),
+      mkRow({ id: 53003, feedId: 10, publishedAt: iso(NOW - 120000) }),
     ];
     await store.getState().bootstrapFromBackend();
     S.rejectCmds.add('set_read_bulk');
@@ -1308,13 +1308,13 @@ export async function run(ctx) {
       && bulk118.toasts.some((t) => t.text === '批量标读失败：注入失败:set_read_bulk'));
     checkNew('(t118-bulk-rollback) 版本守卫：窗口内双击停在读的 53001 不被回踩（isRead 版本已前进），UI 与 DB 真值一致（修前无回滚/值守卫均无法同时满足）',
       bulk118.entries.find((a) => a.id === '53001')?.isRead === true
-      && S.backendRows.find((r) => r.id === 53001)?.is_read === true
-      && bulk118.feedCounts.get('10')?.unread === countsFromRows().find((c) => c.feed_id === 10)?.unread);
+      && S.backendRows.find((r) => r.id === 53001)?.isRead === true
+      && bulk118.feedCounts.get('10')?.unread === countsFromRows().find((c) => c.feedId === 10)?.unread);
 
     /* ---------- t118-open-read-rollback：打开即标读失败回滚（统一助手，selectArticle 路径） ---------- */
     await resetStore();
     S.feedCountsImpl = countsFromRows;
-    S.backendRows = [mkRow({ id: 54001, feed_id: 10, published_at: iso(NOW) })];
+    S.backendRows = [mkRow({ id: 54001, feedId: 10, publishedAt: iso(NOW) })];
     await store.getState().bootstrapFromBackend();
     S.rejectCmds.add('set_read');
     store.getState().selectArticle('54001'); // markReadOnOpen 默认 true → 乐观置 read + set_read 失败
@@ -1332,8 +1332,8 @@ export async function run(ctx) {
     await resetStore();
     S.feedCountsImpl = countsFromRows;
     S.backendRows = [
-      mkRow({ id: 58001, feed_id: 10, published_at: iso(NOW) }),
-      mkRow({ id: 58002, feed_id: 10, published_at: iso(NOW - 60000) }),
+      mkRow({ id: 58001, feedId: 10, publishedAt: iso(NOW) }),
+      mkRow({ id: 58002, feedId: 10, publishedAt: iso(NOW - 60000) }),
     ];
     await store.getState().bootstrapFromBackend();
     S.rejectCmds.add('set_read_bulk');
@@ -1347,7 +1347,7 @@ export async function run(ctx) {
     checkNew('(t118-markall-twice) 第二轮全部已读失败：新快照（v2）下回滚照常恢复——机制不被首轮 bump/回滚瘫痪、计数不重复回补（两行未读、unread=2、无假成功提示）',
       store.getState().entries.every((a) => !a.isRead)
       && store.getState().feedCounts.get('10')?.unread === 2
-      && S.backendRows.every((r) => !r.is_read)
+      && S.backendRows.every((r) => !r.isRead)
       && !store.getState().toasts.some((t) => t.text === '已全部标为已读'));
 
     await resetStore(); // 夹具复位：不把 rejectCmds / 大夹具残留带给后续块
@@ -1357,8 +1357,8 @@ export async function run(ctx) {
   // 这里用真实会话证明离屏重试只消费失败时600成员，不把后来新增文章或当前B范围带入。
   await resetStore({ activeFeedFilter: '10' });
   S.backendRows = [
-    ...Array.from({length:600},(_,i)=>mkRow({id:61000+i,feed_id:10,published_at:iso(NOW-i*1000)})),
-    mkRow({id:62000,feed_id:12}),
+    ...Array.from({length:600},(_,i)=>mkRow({id:61000+i,feedId:10,publishedAt:iso(NOW-i*1000)})),
+    mkRow({id:62000,feedId:12}),
   ];
   S.feedCountsImpl = countsFromRows;
   await store.getState().reloadFromBackend();
@@ -1375,7 +1375,7 @@ export async function run(ctx) {
   const retrySessionError = store.getState().errors.find((error) => error.key === firstSessionError.key);
   checkNew('(session mark retry) 同会话重试再次失败仍留下原上下文入口',
     retrySessionError.id !== firstSessionError.id && typeof retrySessionError.action?.run === 'function');
-  S.backendRows.unshift(mkRow({id:63000,feed_id:10,published_at:iso(NOW+1000)}));
+  S.backendRows.unshift(mkRow({id:63000,feedId:10,publishedAt:iso(NOW+1000)}));
   store.getState().selectFeed('12');
   await ctx.waitUntil(() => store.getState().readingSession?.ready && store.getState().backendReloadsInFlight === 0);
   S.rejectCmds.delete('set_read_bulk');
@@ -1387,8 +1387,8 @@ export async function run(ctx) {
     && S.invokeCalls.find((call) => call.cmd === 'set_read_bulk').args.ids.join(',') === sessionMembers.join(',')
     && !S.invokeCalls.some((call) => call.cmd === 'mark_all_read'));
   checkNew('(session mark retry) 新增A文章与B文章均不被旧重试标读，A原600身份实际已读',
-    !S.backendRows.find((row) => row.id === 63000).is_read && !S.backendRows.find((row) => row.id === 62000).is_read
-    && S.backendRows.filter((row) => row.id >= 61000 && row.id < 61600).every((row) => row.is_read));
+    !S.backendRows.find((row) => row.id === 63000).isRead && !S.backendRows.find((row) => row.id === 62000).isRead
+    && S.backendRows.filter((row) => row.id >= 61000 && row.id < 61600).every((row) => row.isRead));
   checkNew('(session mark retry) 当前B窗口不被A重试改写，源计数和当前成员保持真实结果',
     store.getState().readingSession.memberIds.join(',') === '62000'
     && store.getState().entries.length === 1 && store.getState().entries[0].id === '62000' && !store.getState().entries[0].isRead

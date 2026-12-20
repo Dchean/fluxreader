@@ -6,13 +6,19 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.node.json --noEmit",
     "lint": "oxlint",
     "preview": "vite preview",
     "tauri": "tauri",
     "test:frontend": "tsc -p tsconfig.test.json && node --loader ./tools/test-loader.mjs ./tools/frontend-regression.mjs",
     "test:components": "tsc -p tsconfig.test.json && node ./tools/component-regression.mjs",
     "test:ui-layout": "node ./tools/ui-layout-regression.mjs",
-    "docs:check": "node ./tools/docs-check.mjs"
+    "docs:check": "node ./tools/docs-check.mjs",
+    "check:design": "node ./tools/design-contract-check.mjs",
+    "check:design:ui": "node ./tools/design-contract-check.mjs --only=tokens,zindex",
+    "check:design:ipc": "node ./tools/design-contract-check.mjs --only=ipc",
+    "check:contrast": "node tools/check-theme-contrast.mjs",
+    "check:quick": "npm run docs:check && node --test tools/docs-check.test.mjs && npm run typecheck && npm run check:contrast && npm run check:design && npm run lint"
   },
   "dependencies": {
     "@tanstack/react-virtual": "^3.14.10",

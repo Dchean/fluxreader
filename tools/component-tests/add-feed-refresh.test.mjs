@@ -7,7 +7,7 @@ import { installBackend, resetPlan, setPlan, setCurrentRows, mkRow } from './fix
 
 const state = () => useAppStore.getState();
 const ids = () => storeMod.selectVisibleEntries(state()).map((entry) => entry.id);
-const { viewEntriesCache } = await import('../../dist-test/store/internals.js');
+const { viewEntriesCache } = await import('../../dist-test/store/viewCache.js');
 
 const componentTest = (name, opts, run) => register(name, opts, async () => {
   try { await run(); } finally { resetPlan(); viewEntriesCache.clear(); }
@@ -26,8 +26,8 @@ componentTest('添加订阅源：计数更新与新成员进入列表必须同�
 
   // 后端在 add_feed 期间完成抓取并入库；随后同一导航下重新回读。
   const fetched = mkRow({
-    id: 1, feed_id: 10, title: '新抓到的文章', is_read: false,
-    published_at: new Date().toISOString(), url: 'https://example.com/new',
+    id: 1, feedId: 10, title: '新抓到的文章', isRead: false,
+    publishedAt: new Date().toISOString(), url: 'https://example.com/new',
   });
   setCurrentRows([fetched]);
   setPlan({ add_feed: () => Promise.resolve({ id: 10 }) });
@@ -46,15 +46,15 @@ componentTest('添加订阅源不改变导航时仍保持既有成员的顺序�
   resetPlan();
   resetStore({ dataMode: 'tauri', timelineFilter: 'all', activeViewFilter: 'unread', articlesExhausted: false });
   const base = [
-    mkRow({ id: 5, title: '较新', published_at: '2026-11-20T10:00:00Z', url: 'https://example.com/5' }),
-    mkRow({ id: 4, title: '较旧', published_at: '2026-11-19T10:00:00Z', url: 'https://example.com/4' }),
+    mkRow({ id: 5, title: '较新', publishedAt: '2026-11-20T10:00:00Z', url: 'https://example.com/5' }),
+    mkRow({ id: 4, title: '较旧', publishedAt: '2026-11-19T10:00:00Z', url: 'https://example.com/4' }),
   ];
   setCurrentRows(base);
   await state().reloadFromBackend();
   assert.deepEqual(ids(), ['5', '4']);
 
   // 更旧的一条入队后，重捕获必须沿用 newest_first 排序，不出现倒序或重复。
-  setCurrentRows([...base, mkRow({ id: 3, title: '更旧', published_at: '2026-11-18T10:00:00Z', url: 'https://example.com/3' })]);
+  setCurrentRows([...base, mkRow({ id: 3, title: '更旧', publishedAt: '2026-11-18T10:00:00Z', url: 'https://example.com/3' })]);
   setPlan({ add_feed: () => Promise.resolve({ id: 11 }) });
 
   await state().addFeed('', 'https://example.invalid/two.xml', '第二个源', 'inherit', 'inherit', 'inherit', false);

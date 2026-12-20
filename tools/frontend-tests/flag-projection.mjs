@@ -2,7 +2,9 @@
 export const id = 'flag-projection';
 export async function run(ctx) {
   const { store, S, mkRow, checkNew } = ctx;
-  const { viewEntriesCache, localFlagWritesPending, flipEntryFlag, setViewEntriesSnapshot, emptyArticlesCursor } = await import('../../dist-test/store/internals.js');
+  const { viewEntriesCache, setViewEntriesSnapshot } = await import('../../dist-test/store/viewCache.js');
+  const { emptyArticlesCursor } = await import('../../dist-test/store/queryScope.js');
+  const { localFlagWritesPending, flipEntryFlag } = await import('../../dist-test/store/optimisticArticleState.js');
   const { awaitLocalFlagWriteFrontier, articleRowToEntry } = await import('../../dist-test/lib/api.js');
   const turn = () => new Promise((resolve) => setImmediate(resolve));
   const until = async (predicate, label) => {
@@ -14,8 +16,8 @@ export async function run(ctx) {
     ctx.useMainBackend();
     await ctx.resetStore({ settings: { ...store.getState().settings, markReadOnOpen: false } });
     const id = String(++nextId);
-    const column = field === 'isRead' ? 'is_read' : 'is_starred';
-    S.backendRows = [mkRow({ id: Number(id), feed_id: 10 }), mkRow({ id: Number(id) + 1000, feed_id: 12 })];
+    const column = field;
+    S.backendRows = [mkRow({ id: Number(id), feedId: 10 }), mkRow({ id: Number(id) + 1000, feedId: 12 })];
     S.feedCountsImpl = ctx.countsFromRows;
     await store.getState().reloadFromBackend();
     store.getState().selectFeed('10');
@@ -42,7 +44,7 @@ export async function run(ctx) {
         await until(() => held.length === index + 1, 'next same-field IPC');
         if (mask & (1 << index)) {
           S.backendRows[0][column] = index === 0;
-          held[index].resolve(field === 'isRead' ? [{id:Number(id),feed_id:10}] : null);
+          held[index].resolve(field === 'isRead' ? [{id:Number(id),feedId:10}] : null);
         } else held[index].reject({ message: 'precommit failure' });
         await turn();
       }
@@ -67,7 +69,7 @@ export async function run(ctx) {
     ctx.useMainBackend();
     await ctx.resetStore({ settings: { ...store.getState().settings, markReadOnOpen: false } });
     const id = String(++nextId);
-    S.backendRows = [mkRow({ id: Number(id), feed_id: 10 }), mkRow({ id: Number(id) + 1000, feed_id: 12 })];
+    S.backendRows = [mkRow({ id: Number(id), feedId: 10 }), mkRow({ id: Number(id) + 1000, feedId: 12 })];
     S.feedCountsImpl = ctx.countsFromRows;
     await store.getState().reloadFromBackend();
     store.getState().selectFeed('10');
@@ -82,19 +84,19 @@ export async function run(ctx) {
     try {
       store.getState().markCurrentViewAllRead(); store.getState().toggleEntryFlag(id, 'isRead');
       if (mode === 'same-field-takeover') flipEntryFlag(id, 'isRead');
-      if (mode === 'other-field-write') { flipEntryFlag(id, 'isStarred'); S.backendRows[0].is_starred = true; }
+      if (mode === 'other-field-write') { flipEntryFlag(id, 'isStarred'); S.backendRows[0].isStarred = true; }
       store.getState().selectFeed('12');
       await until(() => store.getState().backendReloadsInFlight === 0 && store.getState().entries[0]?.feedId === '12', 'feed B');
-      if (mode === 'source-moved-offscreen') S.backendRows[0].feed_id = 11;
+      if (mode === 'source-moved-offscreen') S.backendRows[0].feedId = 11;
       if (mode === 'conflicting-cache-sources') {
-        S.backendRows[0].feed_id = 11;
+        S.backendRows[0].feedId = 11;
         // 两份曾接受过的视图快照带不同feed：不能按扫描到的第一份旧来源计数。
         setViewEntriesSnapshot('article|all|all', S.backendRows.map(articleRowToEntry), emptyArticlesCursor(2), true);
       }
       if (mode === 'deleted-and-evicted') { S.backendRows.shift(); viewEntriesCache.clear(); }
       await until(() => held.length === 1, 'first IPC');
-      if (mode !== 'deleted-and-evicted') S.backendRows[0].is_read = true;
-      held[0].resolve(mode === 'deleted-and-evicted' ? [] : [{id:Number(id),feed_id:S.backendRows[0].feed_id}]);
+      if (mode !== 'deleted-and-evicted') S.backendRows[0].isRead = true;
+      held[0].resolve(mode === 'deleted-and-evicted' ? [] : [{id:Number(id),feedId:S.backendRows[0].feedId}]);
       await until(() => held.length === 2, 'second IPC');
       await turn(); await turn();
       holdCounts = mode === 'conflicting-cache-sources';
@@ -123,9 +125,9 @@ export async function run(ctx) {
   // 非线性聚合只接受后端scopeCounts，不由字段副本数推算。
   ctx.useMainBackend();
   await ctx.resetStore({ settings: { ...store.getState().settings, markReadOnOpen: false } });
-  S.backendRows = [mkRow({ id: 96001, feed_id: 10 }), mkRow({ id: 96002, feed_id: 10 })];
+  S.backendRows = [mkRow({ id: 96001, feedId: 10 }), mkRow({ id: 96002, feedId: 10 })];
   S.feedCountsImpl = ctx.countsFromRows;
-  S.scopeCountsImpl = () => ({ all: { total: 1, unread: Number(S.backendRows.some((row) => !row.is_read)), starred: 0, today: 0 }, folders: [] });
+  S.scopeCountsImpl = () => ({ all: { total: 1, unread: Number(S.backendRows.some((row) => !row.isRead)), starred: 0, today: 0 }, folders: [] });
   await store.getState().reloadFromBackend();
   const beforeScope = store.getState().scopeCounts;
   store.getState().markEntriesReadBulk(['96001', '96002']);

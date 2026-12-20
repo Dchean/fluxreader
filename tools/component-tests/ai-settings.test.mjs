@@ -14,8 +14,8 @@ import { componentTest, mount, unmount, flush, waitFor, resetStore, getBodyEntry
 import { installBackend, seedFromRows, mkRow, clearInvokeCalls, invokeCount, invokeCalls, setPlan, resetPlan, deferred, FEEDS } from './fixtures.mjs';
 
 const ROWS = [
-  mkRow({ id: 101, feed_id: 10, title: 'AI 文章一', content_html: '<p>正文一</p>' }),
-  mkRow({ id: 102, feed_id: 10, title: 'AI 文章二', content_html: '<p>正文二</p>' }),
+  mkRow({ id: 101, feedId: 10, title: 'AI 文章一', contentHtml: '<p>正文一</p>' }),
+  mkRow({ id: 102, feedId: 10, title: 'AI 文章二', contentHtml: '<p>正文二</p>' }),
 ];
 
 componentTest('OPT-011 Reader：自动请求订阅有效配置（关不发起 / 开触发 / 已在途不撤销）', { timeout: 40000 }, async () => {
@@ -215,7 +215,7 @@ componentTest('OPT-011 R4：读取在途期间开启成功——快照不吞意�
   setPlan({
     ai_cache_check: () => Promise.resolve({ summaryVerified: false, translationVerified: false }),
     list_feeds: () => {
-      const frozen = FEEDS.map((f) => ({ ...f, summary_mode: 'off' }));
+      const frozen = FEEDS.map((f) => ({ ...f, summaryMode: 'off' }));
       if (released) return Promise.resolve(frozen);
       return new Promise((resolve) => { releaseFeedsRead = () => { released = true; resolve(frozen); }; });
     },
@@ -271,17 +271,17 @@ componentTest('OPT-011 FeedsTab：三态下拉真实点击 → store 原子更�
   await flush(2);
   const summaryLabel = entry.container.querySelector('.mgr-ai-mode-label');
   assert.ok(summaryLabel, '源行应有摘要三态控件');
-  const trigger = summaryLabel.querySelector('.flux-dropdown-trigger');
-  assert.ok(trigger, '三态控件应渲染 FluxDropdown 触发器');
+  const trigger = summaryLabel.querySelector('[role="combobox"]');
+  assert.ok(trigger, '三态控件应渲染 Dropdown 触发器');
   assert.ok(trigger.textContent.includes('继承') === false && trigger.textContent.includes('关闭'),
     `夹具源mode=off → 显示显式「关闭」（实际 ${trigger.textContent}）`);
 
   /* 真实下拉：打开 → 选「继承（开）」→ store 当帧同值 + IPC 三态落库 */
   await act(async () => { trigger.click(); });
   await flush(2);
-  const menu = document.body.querySelector('.flux-dropdown-menu');
+  const menu = document.body.querySelector('[data-dropdown-menu]');
   assert.ok(menu, '下拉菜单应经 portal 打开');
-  const inheritOption = [...menu.querySelectorAll('.flux-dropdown-option')]
+  const inheritOption = [...menu.querySelectorAll('[role="option"]')]
     .find((o) => o.textContent.includes('继承'));
   assert.ok(inheritOption, '菜单应含「继承」选项（标签携带分类当前默认）');
   await act(async () => { inheritOption.click(); });
@@ -299,10 +299,10 @@ componentTest('OPT-011 FeedsTab：三态下拉真实点击 → store 原子更�
   assert.equal(modeCalls[0].translateMode, null, '未改动的翻译字段不带（只写被改字段）');
 
   /* 再选「关闭」：显式关闭压过分类开启（有效值关） */
-  await act(async () => { summaryLabel.querySelector('.flux-dropdown-trigger').click(); });
+  await act(async () => { summaryLabel.querySelector('[role="combobox"]').click(); });
   await flush(2);
-  const menu2 = document.body.querySelector('.flux-dropdown-menu');
-  const offOption = [...menu2.querySelectorAll('.flux-dropdown-option')].find((o) => o.textContent.trim() === '关闭');
+  const menu2 = document.body.querySelector('[data-dropdown-menu]');
+  const offOption = [...menu2.querySelectorAll('[role="option"]')].find((o) => o.textContent.trim() === '关闭');
   assert.ok(offOption, '菜单应含「关闭」选项');
   await act(async () => { offOption.click(); });
   await flush(3);
@@ -357,32 +357,32 @@ componentTest('X-19 添加/编辑订阅 AI 三态字段保真：DOM/ARIA顺序�
   };
 
   const add = await mount(createElement(AddFeedModal));
-  assert.equal(controls(add.container).length, 3, '添加表单摘要、翻译与同步开关同排');
-  assert.equal(byName(add.container, '自动摘要').getAttribute('aria-label'), '自动摘要');
-  assert.equal(byName(add.container, '自动翻译').getAttribute('aria-label'), '自动翻译');
-  assert.equal(controls(add.container)[0].querySelector('[role="combobox"]').getAttribute('aria-label'), '自动摘要');
-  assert.equal(controls(add.container)[1].querySelector('[role="combobox"]').getAttribute('aria-label'), '自动翻译');
-  assert.equal(controls(add.container)[2].textContent.trim(), '同步到账户');
-  assert.equal(byName(add.container, '自动摘要').textContent.trim(), '继承（关）',
+  assert.equal(controls(document.body).length, 3, '添加表单摘要、翻译与同步开关同排');
+  assert.equal(byName(document.body, '自动摘要').getAttribute('aria-label'), '自动摘要');
+  assert.equal(byName(document.body, '自动翻译').getAttribute('aria-label'), '自动翻译');
+  assert.equal(controls(document.body)[0].querySelector('[role="combobox"]').getAttribute('aria-label'), '自动摘要');
+  assert.equal(controls(document.body)[1].querySelector('[role="combobox"]').getAttribute('aria-label'), '自动翻译');
+  assert.equal(controls(document.body)[2].textContent.trim(), '同步到账户');
+  assert.equal(byName(document.body, '自动摘要').textContent.trim(), '继承（关）',
     '新增表单摘要状态仍从 inherit 初始化');
-  assert.equal(byName(add.container, '自动翻译').textContent.trim(), '继承（关）',
+  assert.equal(byName(document.body, '自动翻译').textContent.trim(), '继承（关）',
     '新增表单翻译状态仍从 inherit 初始化');
 
-  await chooseMode(add.container, '自动摘要', '关闭');
-  await chooseMode(add.container, '自动翻译', '开启');
-  await selectOption(add.container, '社交');
-  assert.equal(controls(add.container)[0].style.display, 'none', 'social 下摘要 label 保持隐藏');
-  assert.equal(controls(add.container)[1].style.display, '', 'social 下翻译仍显示');
-  await selectOption(add.container, '画廊');
-  assert.equal(byName(add.container, '自动摘要'), null, 'image 布局隐藏摘要');
-  assert.equal(byName(add.container, '自动翻译'), null, 'image 布局隐藏翻译');
-  assert.equal(controls(add.container).length, 1, 'AI 整组隐藏但同步开关仍在原行');
-  assert.equal(controls(add.container)[0].textContent.trim(), '同步到账户');
-  await selectOption(add.container, '文章');
-  assert.equal(byName(add.container, '自动摘要').textContent.trim(), '关闭', '添加摘要选择跨隐藏布局保留');
-  assert.equal(byName(add.container, '自动翻译').textContent.trim(), '开启', '添加翻译选择跨隐藏布局保留');
-  inputValue(add.container.querySelector('[aria-label="RSS/Atom 订阅地址"]'), 'https://new.example/rss');
-  await act(async () => { add.container.querySelector('.mini-dialog-actions .btn-primary').click(); });
+  await chooseMode(document.body, '自动摘要', '关闭');
+  await chooseMode(document.body, '自动翻译', '开启');
+  await selectOption(document.body, '社交');
+  assert.equal(controls(document.body)[0].style.display, 'none', 'social 下摘要 label 保持隐藏');
+  assert.equal(controls(document.body)[1].style.display, '', 'social 下翻译仍显示');
+  await selectOption(document.body, '画廊');
+  assert.equal(byName(document.body, '自动摘要'), null, 'image 布局隐藏摘要');
+  assert.equal(byName(document.body, '自动翻译'), null, 'image 布局隐藏翻译');
+  assert.equal(controls(document.body).length, 1, 'AI 整组隐藏但同步开关仍在原行');
+  assert.equal(controls(document.body)[0].textContent.trim(), '同步到账户');
+  await selectOption(document.body, '文章');
+  assert.equal(byName(document.body, '自动摘要').textContent.trim(), '关闭', '添加摘要选择跨隐藏布局保留');
+  assert.equal(byName(document.body, '自动翻译').textContent.trim(), '开启', '添加翻译选择跨隐藏布局保留');
+  inputValue(document.body.querySelector('[aria-label="RSS/Atom 订阅地址"]'), 'https://new.example/rss');
+  await act(async () => { document.body.querySelector('.mini-dialog-actions .btn-primary').click(); });
   await flush(2);
   const added = useAppStore.getState().categories.flatMap((category) => category.feeds)
     .find((feed) => feed.url === 'https://new.example/rss');
@@ -394,23 +394,24 @@ componentTest('X-19 添加/编辑订阅 AI 三态字段保真：DOM/ARIA顺序�
   seedFromRows(ROWS, { dataMode: 'mock' });
   await act(async () => { useAppStore.setState({ editFeedModalOpen: true, editFeedTargetId: '10' }); });
   const edit = await mount(createElement(EditFeedModal));
-  assert.equal(controls(edit.container).length, 2, '编辑表单只渲染摘要和翻译控件');
-  assert.equal(byName(edit.container, '自动摘要').textContent.trim(), '关闭', '编辑摘要仍从源配置初始化');
-  assert.equal(byName(edit.container, '自动翻译').textContent.trim(), '关闭', '编辑翻译仍从源配置初始化');
-  assert.equal(controls(edit.container)[0].querySelector('[role="combobox"]').getAttribute('aria-label'), '自动摘要');
-  assert.equal(controls(edit.container)[1].querySelector('[role="combobox"]').getAttribute('aria-label'), '自动翻译');
-  await chooseMode(edit.container, '自动摘要', '开启');
-  await selectOption(edit.container, '社交');
-  assert.equal(controls(edit.container)[0].style.display, 'none', '编辑 social 下摘要保持隐藏');
-  assert.equal(controls(edit.container)[1].style.display, '', '编辑 social 下翻译仍显示');
-  await selectOption(edit.container, '播客');
-  assert.equal(byName(edit.container, '自动摘要'), null, '编辑 podcast 布局隐藏摘要');
-  assert.equal(byName(edit.container, '自动翻译'), null, '编辑 podcast 布局隐藏翻译');
-  await selectOption(edit.container, '文章');
-  assert.equal(byName(edit.container, '自动摘要').textContent.trim(), '开启', '编辑摘要选择跨隐藏布局保留');
-  assert.equal(byName(edit.container, '自动翻译').textContent.trim(), '关闭', '编辑翻译选择跨隐藏布局保留');
-  await act(async () => { edit.container.querySelector('.mini-dialog-actions .btn-primary').click(); });
+  assert.equal(controls(document.body).length, 2, '编辑表单只渲染摘要和翻译控件');
+  assert.equal(byName(document.body, '自动摘要').textContent.trim(), '关闭', '编辑摘要仍从源配置初始化');
+  assert.equal(byName(document.body, '自动翻译').textContent.trim(), '关闭', '编辑翻译仍从源配置初始化');
+  assert.equal(controls(document.body)[0].querySelector('[role="combobox"]').getAttribute('aria-label'), '自动摘要');
+  assert.equal(controls(document.body)[1].querySelector('[role="combobox"]').getAttribute('aria-label'), '自动翻译');
+  await chooseMode(document.body, '自动摘要', '开启');
+  await selectOption(document.body, '社交');
+  assert.equal(controls(document.body)[0].style.display, 'none', '编辑 social 下摘要保持隐藏');
+  assert.equal(controls(document.body)[1].style.display, '', '编辑 social 下翻译仍显示');
+  await selectOption(document.body, '播客');
+  assert.equal(byName(document.body, '自动摘要'), null, '编辑 podcast 布局隐藏摘要');
+  assert.equal(byName(document.body, '自动翻译'), null, '编辑 podcast 布局隐藏翻译');
+  await selectOption(document.body, '文章');
+  assert.equal(byName(document.body, '自动摘要').textContent.trim(), '开启', '编辑摘要选择跨隐藏布局保留');
+  assert.equal(byName(document.body, '自动翻译').textContent.trim(), '关闭', '编辑翻译选择跨隐藏布局保留');
+  await act(async () => { document.body.querySelector('.mini-dialog-actions .btn-primary').click(); });
   await flush(2);
+  await unmount(edit);
   assert.equal(useAppStore.getState().feedIndex.get('10')?.feed.summaryMode, 'on', '编辑提交保留摘要 mode');
   assert.equal(useAppStore.getState().feedIndex.get('10')?.feed.translateMode, 'off', '编辑提交保留翻译 mode');
 });

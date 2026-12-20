@@ -18,11 +18,36 @@ export class Channel {
 export const isTauri = () => true;
 `;
 
-const OPENER_MOCK = `export const openUrl = () => Promise.resolve();`;
+const OPENER_MOCK = `
+export const openUrl = () => Promise.resolve();
+export const revealItemInDir = () => Promise.resolve();
+`;
+
+const EVENT_MOCK = `
+export const listen = async () => () => {};
+export const emit = async () => {};
+`;
+
+const WINDOW_MOCK = `
+export const getCurrentWindow = () => ({
+  minimize: async () => {},
+  toggleMaximize: async () => {},
+  close: async () => {},
+});
+`;
+
+const AUTOSTART_MOCK = `
+export const isEnabled = async () => false;
+export const enable = async () => {};
+export const disable = async () => {};
+`;
 
 const MOCKS = {
   '@tauri-apps/api/core': CORE_MOCK,
   '@tauri-apps/plugin-opener': OPENER_MOCK,
+  '@tauri-apps/api/event': EVENT_MOCK,
+  '@tauri-apps/api/window': WINDOW_MOCK,
+  '@tauri-apps/plugin-autostart': AUTOSTART_MOCK,
 };
 
 export async function resolve(specifier, context, nextResolve) {

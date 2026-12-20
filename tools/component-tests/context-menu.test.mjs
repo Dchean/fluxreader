@@ -14,8 +14,8 @@ import { componentTest, mount, flush, waitFor, resetStore, useAppStore } from '.
 import { installBackend, seedFromRows, mkRow, invokeCalls, clearInvokeCalls } from './fixtures.mjs';
 
 const ROWS = [
-  mkRow({ id: 101, title: 'A1', published_at: '2026-10-01T10:00:00Z' }),
-  mkRow({ id: 102, title: 'A2', published_at: '2026-10-02T10:00:00Z' }),
+  mkRow({ id: 101, title: 'A1', publishedAt: '2026-10-01T10:00:00Z' }),
+  mkRow({ id: 102, title: 'A2', publishedAt: '2026-10-02T10:00:00Z' }),
 ];
 
 const menuItems = () => [...document.querySelectorAll('.ctx-menu [role="menuitem"]')];
@@ -195,16 +195,16 @@ componentTest('刷新文案随 store.syncMode 在真实右键菜单与命令面�
     assert.ok(!document.querySelector('.ctx-menu'), '菜单应已关闭');
   };
 
-  await setMode('direct');
+  await setMode('local_direct');
   await openGlobalMenu();
   assert.equal(globalRefreshLabel(), '刷新全部订阅源',
-    'direct 模式右键菜单应真实渲染「全部」');
+    'local_direct 模式右键菜单应真实渲染「全部」');
   await closeMenu();
 
-  await setMode('hybrid');
+  await setMode('follow_remote');
   await openGlobalMenu();
   assert.equal(globalRefreshLabel(), '刷新本地订阅源',
-    'hybrid 模式右键菜单应真实渲染「本地」');
+    'follow_remote 模式右键菜单应真实渲染「本地」');
   await closeMenu();
 
   await act(async () => { useAppStore.getState().openSearch(); });
@@ -213,8 +213,8 @@ componentTest('刷新文案随 store.syncMode 在真实右键菜单与命令面�
     .map((node) => node.textContent.trim())
     .find((text) => text.includes('刷新'));
   assert.equal(paletteRefreshLabel(), '刷新本地订阅源',
-    '命令面板打开时应按当前 hybrid 模式渲染');
-  await setMode('direct');
+    '命令面板打开时应按当前 follow_remote 模式渲染');
+  await setMode('local_direct');
   assert.equal(paletteRefreshLabel(), '刷新全部订阅源',
     '命令面板保持打开时也必须跟随 store.syncMode 更新');
 });

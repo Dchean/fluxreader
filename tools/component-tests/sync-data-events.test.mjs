@@ -19,18 +19,18 @@ import { installBackend, seedFromRows, setPlan, setCurrentRows, mkRow, clearInvo
 /** 三行文章布局夹具：newest-first 顺序确定为 [103, 102, 101]。 */
 function rows() {
   return [
-    mkRow({ id: 101, title: 'A1', published_at: '2026-10-01T10:00:00Z' }),
-    mkRow({ id: 102, title: 'A2', published_at: '2026-10-02T10:00:00Z' }),
-    mkRow({ id: 103, title: 'A3', published_at: '2026-10-03T10:00:00Z' }),
+    mkRow({ id: 101, title: 'A1', publishedAt: '2026-10-01T10:00:00Z' }),
+    mkRow({ id: 102, title: 'A2', publishedAt: '2026-10-02T10:00:00Z' }),
+    mkRow({ id: 103, title: 'A3', publishedAt: '2026-10-03T10:00:00Z' }),
   ];
 }
 
 const COUNTS_AFTER_MERGE = [
-  { feed_id: 10, total: 3, unread: 2, starred: 1, today: 0 },
-  { feed_id: 11, total: 0, unread: 0, starred: 0, today: 0 },
-  { feed_id: 12, total: 0, unread: 0, starred: 0, today: 0 },
-  { feed_id: 13, total: 0, unread: 0, starred: 0, today: 0 },
-  { feed_id: 14, total: 0, unread: 0, starred: 0, today: 0 },
+  { feedId: 10, total: 3, unread: 2, starred: 1, today: 0 },
+  { feedId: 11, total: 0, unread: 0, starred: 0, today: 0 },
+  { feedId: 12, total: 0, unread: 0, starred: 0, today: 0 },
+  { feedId: 13, total: 0, unread: 0, starred: 0, today: 0 },
+  { feedId: 14, total: 0, unread: 0, starred: 0, today: 0 },
 ];
 
 componentTest('OPT-007 feeds-updated：纯 merged 变化经真实监听器保位 reload、不误报新文章', { timeout: 40000 }, async () => {
@@ -52,7 +52,7 @@ componentTest('OPT-007 feeds-updated：纯 merged 变化经真实监听器保位
   /* 后端「纯状态对账」变化：无新文章，只翻转一行状态 + 计数随之变化。
      （模拟 merged_states>0 的后台同步落库结果。） */
   const before = rows();
-  before[0] = { ...before[0], is_read: true, is_starred: true }; // id 101
+  before[0] = { ...before[0], isRead: true, isStarred: true }; // id 101
   setCurrentRows(before);
   /* OPT-008B R2（N2/P3-4）：reload 的计数读取改为**单次 counts_snapshot**
      （源键 + scope 键同一时刻）；原 feed_counts plan 已不被 reload 消费。 */
@@ -65,11 +65,10 @@ componentTest('OPT-007 feeds-updated：纯 merged 变化经真实监听器保位
   /* 派发一次真实的 feeds-updated（merged-only 载荷）——App.tsx 的监听器应消费。 */
   let listeners = 0;
   await act(async () => {
-    listeners = globalThis.__DISPATCH_TAURI_EVENT__('feeds-updated', {
-      new_articles: 0,
-      failed_feeds: 0,
-      pulled_entries: 0,
-      merged_states: 2,
+    listeners = globalThis.__DISPATCH_TAURI_EVENT__('library:updated', {
+      kind: 'remoteSync',
+      pulledEntries: 0,
+      mergedStates: 2,
     });
   });
   await flush(3);
@@ -92,11 +91,10 @@ componentTest('OPT-007 feeds-updated：纯 merged 变化经真实监听器保位
      act 窗口：提交后先让出一轮让 effect 注册 rAF，再在同一 act 内等到帧
      回调执行；不关告警、不加例外。 */
   await act(async () => {
-    globalThis.__DISPATCH_TAURI_EVENT__('feeds-updated', {
-      new_articles: 2,
-      failed_feeds: 0,
-      pulled_entries: 2,
-      merged_states: 0,
+    globalThis.__DISPATCH_TAURI_EVENT__('library:updated', {
+      kind: 'feedRefresh',
+      newArticles: 2,
+      failedFeeds: 0,
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
     await new Promise((resolve) => requestAnimationFrame(() => resolve()));

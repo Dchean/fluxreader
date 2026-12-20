@@ -5,8 +5,8 @@
 //!
 //! 全程本地回环 + 临时 DB，无需外部 server，可直接 `cargo test --test staged_refresh_e2e`。
 
-use app_lib::db;
 use app_lib::ingestion;
+use common::v3_harness as db;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -233,9 +233,9 @@ async fn staged_refresh_304_keeps_conditional_headers() {
             Some("Wed, 21 Oct 2026 07:28:00 GMT"),
         )
         .unwrap();
-        // OPT-003：把 last_fetched_at 钉到固定旧值，验证 304 也会推进到当前时间
+        // OPT-003：把 last_fetched_at_ms 钉到固定旧值，验证 304 也会推进到当前时间
         conn.execute(
-            "UPDATE feeds SET last_fetched_at = '2001-01-01 00:00:00' WHERE id = 1",
+            "UPDATE feeds SET last_fetched_at_ms = 978307200000 WHERE id = 1",
             [],
         )
         .unwrap();
@@ -262,14 +262,14 @@ async fn staged_refresh_304_keeps_conditional_headers() {
     )
     .unwrap();
 
-    let (etag, last_modified, failed, fetched_at): (
+    let (etag, last_modified, fail_count, fetched_at_ms): (
         Option<String>,
         Option<String>,
         i64,
-        Option<String>,
+        Option<i64>,
     ) = conn
         .query_row(
-            "SELECT etag, last_modified, fetch_failed, last_fetched_at FROM feeds WHERE id = 1",
+            "SELECT etag, last_modified, fail_count, last_fetched_at_ms FROM feeds WHERE id = 1",
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
@@ -283,19 +283,12 @@ async fn staged_refresh_304_keeps_conditional_headers() {
         last_modified.is_some(),
         "304 must keep existing last_modified"
     );
-    assert_eq!(failed, 0, "304 is a success (clears failure state)");
-    // datetime('now') 为 UTC 形态；与当前时刻同源比较（容忍分钟级时钟误差）
-    let parsed_time = chrono::NaiveDateTime::parse_from_str(
-        fetched_at
-            .as_deref()
-            .expect("304 must advance last_fetched_at"),
-        "%Y-%m-%d %H:%M:%S",
-    )
-    .expect("last_fetched_at 为 datetime('now') 形态");
-    let now = chrono::Utc::now().naive_utc();
+    assert_eq!(fail_count, 0, "304 is a success (clears failure state)");
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let fetched_ms = fetched_at_ms.expect("304 must advance last_fetched_at_ms");
     assert!(
-        (now - parsed_time).num_seconds().abs() < 300,
-        "304 必须把 last_fetched_at 推进到当前时间（实际: {fetched_at:?}）"
+        (now_ms - fetched_ms).abs() < 300_000,
+        "304 必须把 last_fetched_at_ms 推进到当前时间（实际: {fetched_ms}）"
     );
 
     let _ = std::fs::remove_file(&tmp);
@@ -329,16 +322,15 @@ async fn staged_refresh_failure_marks_feed() {
     let result = ingestion::refresh_feed_staged(&db, &client, 1, false).await;
     assert!(result.is_err(), "dead address must error");
 
-    let (failed, error, fail_count): (i64, Option<String>, i64) = {
+    let (error, fail_count): (Option<String>, i64) = {
         let conn = db.lock().await;
         conn.query_row(
-            "SELECT fetch_failed, fetch_error, fail_count FROM feeds WHERE id = 1",
+            "SELECT fetch_error, fail_count FROM feeds WHERE id = 1",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap()
     };
-    assert_eq!(failed, 1, "dead feed marked failed");
     assert!(error.is_some(), "failure reason recorded");
     assert_eq!(fail_count, 1, "first failure increments backoff counter");
 
@@ -371,18 +363,19 @@ fn staged_refresh_rolls_back_atomically_on_article_insert_failure() {
         false,
     )
     .unwrap();
-    // 旧失败态 + 旧条件头：写回若半提交，下面每个观察点都有具体旧值可比
+    // 旧成功条件头 + 旧失败态：写回若半提交，下面每个观察点都有具体旧值可比
     db::set_feed_fetch_state(
         &conn,
         1,
-        true,
-        Some("旧错误"),
+        false,
+        None,
         Some("W/\"old\""),
         Some("Mon, 01 Jan 2024 00:00:00 GMT"),
     )
     .unwrap();
+    db::set_feed_fetch_state(&conn, 1, true, Some("旧错误"), None, None).unwrap();
     conn.execute(
-        "UPDATE feeds SET last_fetched_at = '2001-01-01 00:00:00' WHERE id = 1",
+        "UPDATE feeds SET last_fetched_at_ms = 978307200000 WHERE id = 1",
         [],
     )
     .unwrap();
@@ -405,8 +398,8 @@ fn staged_refresh_rolls_back_atomically_on_article_insert_failure() {
 </channel></rss>"#;
     let parsed = ingestion::parse_feed(rss.as_bytes(), "http://127.0.0.1:9/atomic.xml").unwrap();
     assert_eq!(parsed.articles.len(), 2, "解析两篇不同 guid 的有效 RSS");
-    assert_eq!(parsed.articles[0].guid, "g1");
-    assert_eq!(parsed.articles[1].guid, "g2");
+    assert_eq!(parsed.articles[0].source_guid.as_deref(), Some("g1"));
+    assert_eq!(parsed.articles[1].source_guid.as_deref(), Some("g2"));
 
     // 注入：第二篇（g2 / 标题「触发器命中」）插入即 ABORT
     conn.execute_batch(
@@ -447,9 +440,11 @@ fn staged_refresh_rolls_back_atomically_on_article_insert_failure() {
         .unwrap();
     assert_eq!(total, 1, "回滚后只应有预置文章；第一篇 g1 不得半提交");
     let first: i64 = conn
-        .query_row("SELECT COUNT(*) FROM articles WHERE guid = 'g1'", [], |r| {
-            r.get(0)
-        })
+        .query_row(
+            "SELECT COUNT(*) FROM articles WHERE source_guid = 'g1'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(first, 0, "g1 必须随事务回滚（修复前会留下已提交的第一篇）");
     let (title, etag, lm): (String, Option<String>, Option<String>) = conn
@@ -459,18 +454,12 @@ fn staged_refresh_rolls_back_atomically_on_article_insert_failure() {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .unwrap();
-    let (failed, error, fail_count, retry, fetched_at): (
-        i64,
-        Option<String>,
-        i64,
-        Option<String>,
-        Option<String>,
-    ) = conn
-        .query_row(
-            "SELECT fetch_failed, fetch_error, fail_count, next_retry_at, last_fetched_at
+    let (error, fail_count, retry, fetched_at): (Option<String>, i64, Option<i64>, Option<i64>) =
+        conn.query_row(
+            "SELECT fetch_error, fail_count, next_retry_at_ms, last_fetched_at_ms
              FROM feeds WHERE id = 1",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .unwrap();
     assert_eq!(title, "原始标题", "失败时源标题不得被新标题覆盖");
@@ -480,14 +469,13 @@ fn staged_refresh_rolls_back_atomically_on_article_insert_failure() {
         Some("Mon, 01 Jan 2024 00:00:00 GMT"),
         "失败时 last_modified 不得更新"
     );
-    assert_eq!(failed, 1, "失败时旧失败标记必须原样保留");
     assert_eq!(error.as_deref(), Some("旧错误"));
     assert_eq!(fail_count, 1, "失败时 fail_count 不得被清零");
-    assert!(retry.is_some(), "失败时 next_retry_at 不得被清");
+    assert!(retry.is_some(), "失败时 next_retry_at_ms 不得被清");
     assert_eq!(
-        fetched_at.as_deref(),
-        Some("2001-01-01 00:00:00"),
-        "失败时 last_fetched_at 不得被推进"
+        fetched_at,
+        Some(978307200000),
+        "失败时 last_fetched_at_ms 不得被推进"
     );
 
     // 去掉触发器，同一结果重跑：两篇均成功，ETag 只在成功后更新
@@ -514,27 +502,20 @@ fn staged_refresh_rolls_back_atomically_on_article_insert_failure() {
         .query_row("SELECT COUNT(*) FROM articles", [], |r| r.get(0))
         .unwrap();
     assert_eq!(total, 3, "预置 1 篇 + 本次 2 篇");
-    let (title, etag, failed, fail_count, fetched_at): (
-        String,
-        Option<String>,
-        i64,
-        i64,
-        Option<String>,
-    ) = conn
+    let (title, etag, fail_count, fetched_at): (String, Option<String>, i64, Option<i64>) = conn
         .query_row(
-            "SELECT title, etag, fetch_failed, fail_count, last_fetched_at FROM feeds WHERE id = 1",
+            "SELECT title, etag, fail_count, last_fetched_at_ms FROM feeds WHERE id = 1",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .unwrap();
     assert_eq!(title, "原子源", "成功后标题更新");
     assert_eq!(etag.as_deref(), Some("W/\"new\""), "成功后 etag 才更新");
-    assert_eq!(failed, 0, "成功清失败标记");
     assert_eq!(fail_count, 0, "成功清零退避计数");
     assert_ne!(
-        fetched_at.as_deref(),
-        Some("2001-01-01 00:00:00"),
-        "成功后 last_fetched_at 推进"
+        fetched_at,
+        Some(978307200000),
+        "成功后 last_fetched_at_ms 推进"
     );
 
     // 正常路径显式收尾：关连接 → 删临时库 → 断言无残留
@@ -577,13 +558,22 @@ fn staged_refresh_fulltext_boundary_and_guid_refresh_stay_same_source() {
     .unwrap();
 
     // 真实提取写入边界：HTML 与纯文本必须同一来源（RED 锚：旧实现残留 RSS 文本）
-    let (token, _) = db::article_content_commit_token(&conn, aid)
+    let token = db::article_content_commit_token(&conn, aid)
         .unwrap()
         .unwrap();
-    let (content, revision) =
-        db::replace_article_content_checked(&conn, aid, &token, "<p>提取的全文字一</p>")
-            .unwrap()
-            .unwrap();
+    assert!(db::replace_article_content_checked(
+        &conn,
+        aid,
+        &token,
+        "<p>提取的全文字一</p>",
+        "提取的全文字一",
+    )
+    .unwrap());
+    let after_extract = db::article_content_commit_token(&conn, aid)
+        .unwrap()
+        .unwrap();
+    let content = after_extract.content_id.expect("extracted content id");
+    let revision = after_extract.content_revision.expect("content revision");
     let identity: String = conn
         .query_row(
             "SELECT identity FROM contents WHERE id=?1",
@@ -662,7 +652,6 @@ fn staged_refresh_fulltext_boundary_and_guid_refresh_stay_same_source() {
         db::article_content_commit_token(&conn, aid)
             .unwrap()
             .unwrap()
-            .0
             .content_id,
         Some(content)
     );
@@ -701,7 +690,7 @@ fn staged_refresh_empty_valid_feed_is_success_not_failure() {
     .unwrap();
     db::set_feed_fetch_state(&conn, 1, true, Some("旧错误"), Some("W/\"old\""), None).unwrap();
     conn.execute(
-        "UPDATE feeds SET last_fetched_at = '2001-01-01 00:00:00' WHERE id = 1",
+        "UPDATE feeds SET last_fetched_at_ms = 978307200000 WHERE id = 1",
         [],
     )
     .unwrap();
@@ -731,20 +720,20 @@ fn staged_refresh_empty_valid_feed_is_success_not_failure() {
     );
     assert_eq!(n, 0, "空 feed 是 0 条新增，不是错误");
 
-    let (failed, error, title, fetched_at): (i64, Option<String>, String, Option<String>) = conn
+    let (fail_count, error, title, fetched_at): (i64, Option<String>, String, Option<i64>) = conn
         .query_row(
-            "SELECT fetch_failed, fetch_error, title, last_fetched_at FROM feeds WHERE id = 1",
+            "SELECT fail_count, fetch_error, title, last_fetched_at_ms FROM feeds WHERE id = 1",
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .unwrap();
-    assert_eq!(failed, 0, "空有效 feed 必须清失败标记");
+    assert_eq!(fail_count, 0, "空有效 feed 必须清失败标记");
     assert_eq!(error, None, "空有效 feed 不得留错误说明");
     assert_eq!(title, "空源", "空有效 feed 的标题照常更新");
     assert_ne!(
-        fetched_at.as_deref(),
-        Some("2001-01-01 00:00:00"),
-        "空有效 feed 照常推进 last_fetched_at"
+        fetched_at,
+        Some(978307200000),
+        "空有效 feed 照常推进 last_fetched_at_ms"
     );
 
     tmp.finish(conn);
@@ -825,9 +814,9 @@ fn staged_refresh_dedup_flag_no_longer_drops_identity() {
         })
         .unwrap();
     assert_eq!(in_b, 1, "源 B 的条目必须落库（旧模型下被丢）");
-    // 墓碑不再由入库产生（008A 迁移已清空历史墓碑；表保留为有限兼容）
+    // v3 已彻底移除旧 deduped_urls 表（入库不再写内容去重墓碑）
     let tombstones: i64 = conn
-        .query_row("SELECT COUNT(*) FROM deduped_urls", [], |r| r.get(0))
+        .query_row("SELECT COUNT(*) FROM tombstones", [], |r| r.get(0))
         .unwrap();
     assert_eq!(tombstones, 0, "入库不再写内容去重墓碑");
 

@@ -307,7 +307,7 @@ async fn probing_is_bounded_and_full_path_does_not_extra_probe() {
 fn temp_db(name: &str) -> rusqlite::Connection {
     let tmp = common::unique_db_path(&format!("endpoint_cache_{name}"));
     let _ = std::fs::remove_file(&tmp);
-    app_lib::db::open(&tmp).expect("open db")
+    common::v3_harness::open(&tmp).expect("open db")
 }
 
 /// (l) 缓存写入后可命中；**输入变了就不命中**（避免「改了地址仍按旧地址同步」）。
@@ -356,9 +356,9 @@ async fn second_sync_reuses_cached_endpoint_without_probing() {
     server.set_greader_api_prefix("/api/greader.php");
 
     let conn = temp_db("cache_reuse");
-    app_lib::db::set_setting(&conn, "greader_endpoint", &server.url()).unwrap();
-    app_lib::db::set_setting(&conn, "greader_username", "test").unwrap();
-    app_lib::db::set_setting(&conn, "greader_password", "test-token").unwrap();
+    common::v3_harness::set_setting(&conn, "greader_endpoint", &server.url()).unwrap();
+    common::v3_harness::set_setting(&conn, "greader_username", "test").unwrap();
+    common::v3_harness::set_setting(&conn, "greader_password", "test-token").unwrap();
     let db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
 
     // 首轮：应发生探测（根 404 → 子路径命中），并把结果落库

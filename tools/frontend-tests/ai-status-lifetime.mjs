@@ -21,9 +21,9 @@ export async function run(ctx) {
     await ctx.useMainBackend();
     await ctx.resetStore({ settings: { ...store.getState().settings, markReadOnOpen: false, defaultOpenMode: 'rss' } });
     const row = mkRow({
-      id: 101, feed_id: 10, title: 'AI lifetime', content_id: 71, content_revision: 1,
-      content_html: '<p>revision 1</p>', translated_content: '<p>old translation</p>',
-      translated_sig: 'old-signature', ...overrides,
+      id: 101, feedId: 10, title: 'AI lifetime', contentId: 71, contentRevision: 1,
+      contentHtml: '<p>revision 1</p>', translatedContent: '<p>old translation</p>',
+      translatedSig: 'old-signature', ...overrides,
     });
     S.backendRows = [row]; S.feedCountsImpl = ctx.countsFromRows;
     S.getArticlesPlan = { rows: [{ ...row }] };
@@ -34,7 +34,7 @@ export async function run(ctx) {
   }
 
   // 原 F7：清除成功后才到的旧显示响应，无论 complete/partial 都没有资格。
-  await prepare({ translated_content: '', translated_sig: null });
+  await prepare({ translatedContent: '', translatedSig: null });
   let original = globalThis.__INVOKE__;
   let read = deferred();
   globalThis.__INVOKE__ = (cmd, args) => cmd === 'ai_cache_check' ? read.promise : original(cmd, args);
@@ -58,7 +58,7 @@ export async function run(ctx) {
   try {
     store.getState().ensureAiStatus('101'); await nTick(3);
     checkNew('(f6) 正对照：当前正文的已验证译文可 complete', visible() === 'complete');
-    const revised = { ...row, content_revision: 2, content_html: '<p>revision 2</p>' };
+    const revised = { ...row, contentRevision: 2, contentHtml: '<p>revision 2</p>' };
     S.backendRows = [revised]; S.getArticlesPlan = { rows: [revised] }; verified = false;
     await store.getState().reloadFromBackend();
     checkNew('(f6) 正文失效时立即拒旧 complete，不等新请求返回', visible() !== 'complete');
@@ -93,7 +93,7 @@ export async function run(ctx) {
   } finally { globalThis.__INVOKE__ = original; }
 
   // 生成前的旧状态不能在新生成期间/完成后重新注入；包括独立 hintSegmentPlan。
-  await prepare({ translated_content: '', translated_sig: null });
+  await prepare({ translatedContent: '', translatedSig: null });
   const preGeneration = deferred(); const hint = deferred(); checks = 0;
   original = globalThis.__INVOKE__;
   globalThis.__INVOKE__ = (cmd, args) => cmd === 'ai_cache_check'

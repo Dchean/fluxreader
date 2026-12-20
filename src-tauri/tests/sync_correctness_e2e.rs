@@ -1,9 +1,12 @@
 //! 同步正确性回归：真实生产入口、SQLite/DPAPI 与 loopback 协议响应。
 //! 只使用合成凭据及内存数据库，不访问真实账号。由2026-11-05/06审计反例转正。
 //! 本测试二进制注册进程级会话缓存，因此每个场景先取得同一串行锁。
+mod common;
+
 #[cfg(test)]
 mod tests {
-    use app_lib::{db, ingestion, sync};
+    use crate::common::v3_harness as db;
+    use app_lib::{ingestion, sync};
     use rusqlite::{params, Connection};
     use serde_json::{json, Value};
     use std::collections::HashMap;
@@ -469,6 +472,8 @@ mod tests {
         sync::clear_session_cache_for_tests();
         let conn = db::open(std::path::Path::new(":memory:")).unwrap();
         db::ensure_uncategorized_folder(&conn).unwrap();
+        conn.execute("UPDATE folders SET origin='remote' WHERE id=1", [])
+            .unwrap();
         for (key, value) in [
             ("sync_protocol", protocol),
             ("greader_endpoint", server.base.as_str()),
@@ -480,23 +485,29 @@ mod tests {
             db::set_setting(&conn, key, value).unwrap();
         }
         conn.execute(
-            "INSERT INTO feeds(id,feed_url,title,remote_id,origin,folder_id) VALUES(1,?1,'Probe feed',1,'remote',1)",
-            [FEED_URL],
-        ).unwrap();
+            "INSERT INTO feeds(id,feed_url,feed_url_norm,title,fetched_title,remote_id,origin,folder_id,created_at_ms,updated_at_ms)
+             VALUES(1,?1,?2,'Probe feed','Probe feed',1,'remote',1,1,1)",
+            params![FEED_URL, db::normalize_url(FEED_URL)],
+        )
+        .unwrap();
         let key = sync::account_key(protocol, &server.base, "probe");
         db::mark_zero_binding_discovery_attempt(&conn, &key, now()).unwrap();
         Arc::new(Mutex::new(conn))
     }
 
     fn seed_article(conn: &Connection, id: i64, read: bool, star: bool) {
+        let url = format!("https://probe.invalid/{id}");
+        let url_norm = db::normalize_url(&url);
         conn.execute(
-            "INSERT INTO articles(id,feed_id,guid,title,url,remote_id,is_read,is_starred,source)
-             VALUES(?1,1,?2,?3,?4,?1,?5,?6,'miniflux')",
+            "INSERT INTO articles(id,feed_id,source_guid,title,title_norm,url,url_norm,remote_id,is_read,is_starred,first_source,published_at_ms,published_at_source,first_seen_at_ms,fetched_at_ms)
+             VALUES(?1,1,?2,?3,?4,?5,?6,?1,?7,?8,'remote',2000000000000,'feed',2000000000000,2000000000000)",
             params![
                 id,
                 format!("remote-{id}"),
                 format!("Probe {id}"),
-                format!("https://probe.invalid/{id}"),
+                format!("probe {id}"),
+                url,
+                url_norm,
                 i32::from(read),
                 i32::from(star)
             ],
@@ -764,8 +775,8 @@ mod tests {
             db::set_last_sync_entry_id(&conn, 1).unwrap();
             db::set_fever_history_complete(&conn).unwrap();
             conn.execute_batch(
-                "CREATE TRIGGER audit_deny_completion BEFORE INSERT ON settings
-                 WHEN NEW.key = 'sync_last_sync'
+                "CREATE TRIGGER audit_deny_completion BEFORE UPDATE ON sync_cursors
+                 WHEN NEW.key = 'last_sync_ts'
                  BEGIN SELECT RAISE(FAIL,'audit_completion_write_denied'); END;",
             )
             .unwrap();
@@ -1317,7 +1328,11 @@ mod tests {
                 let conn = database.lock().await;
                 conn.execute("UPDATE feeds SET layout='podcast' WHERE id=1", [])
                     .unwrap();
-                conn.execute("INSERT INTO feeds(feed_url,title,origin,folder_id) VALUES(?1,'local','local',1)", [collision]).unwrap();
+                conn.execute(
+                    "INSERT INTO feeds(feed_url,feed_url_norm,title,fetched_title,origin,folder_id,created_at_ms,updated_at_ms) VALUES(?1,?2,'local','local','local',1,1,1)",
+                    params![collision, db::normalize_url(collision)],
+                )
+                .unwrap();
                 db::set_last_sync_ts(&conn, 777).unwrap();
             }
             server.shared.model.lock().unwrap().subscription_url = collision.into();

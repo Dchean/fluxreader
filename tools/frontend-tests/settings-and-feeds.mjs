@@ -23,7 +23,7 @@ export async function run(ctx) {
   checkNew('(k) 逐键合并：类型相符生效、类型不符回落默认（fontSize 收到字符串 → 保留 16）',
     k1.settings.themeMode === 'light' && k1.settings.lineHeight === 200
     && k1.settings.fontSize === 16 && !('bogusKey' in k1.settings));
-  checkNew('(k) maxWidth 旧默认迁移：760 → 860', k1.settings.maxWidth === 860);
+  checkNew('(k) 2.0 保留用户显式 maxWidth=760（不再静默迁移旧默认 760 → 860）', k1.settings.maxWidth === 760);
   checkNew('(k) startupView 白名单生效：合法值直接应用为启动视图', k1.activeViewFilter === 'starred');
   checkNew('(k) hideReadOnStartup=false → 启动时间流显示全部（不隐藏已读）', k1.timelineFilter === 'all');
 
@@ -72,7 +72,9 @@ export async function run(ctx) {
   store.getState().updateSettings({ fontSize: 20, themeMode: 'light' });
   await nTick(0);   // api.setSetting 内部 await getInvoke()
   const kWrite = S.invokeCalls.find((c) => c.cmd === 'patch_app_settings');
-  const kPayload = kWrite ? JSON.parse(S.settingsRaw) : {};
+  const kPayload = kWrite
+    ? (typeof S.settingsRaw === 'string' ? JSON.parse(S.settingsRaw) : (S.settingsRaw ?? {}))
+    : {};
   checkNew('(k) updateSettings 合并进内存并落库（含新值且不丢基线键）',
     store.getState().settings.fontSize === 20 && kWrite?.args.patch.fontSize === 20
     && kPayload.fontSize === 20 && kPayload.themeMode === 'light'
@@ -155,6 +157,45 @@ export async function run(ctx) {
   checkNew('(D4) 收藏视图可作启动视图：白名单里的取值确实被应用为 activeViewFilter',
     store.getState().activeViewFilter === 'starred');
 
+  /* ---------- R3：app_bootstrap settingsSchema / defaultPrompts 单点消费与冷启动兜底 ---------- */
+  {
+    const { resetAppSettingsForLibraryRestore } = await import('../../dist-test/store/slices/settings.js');
+    const customSchema = {
+      settings: [
+        { key: 'fontSize', defaultValue: 17, rule: { type: 'number', min: 14, max: 20, integer: true }, scope: 'portable' },
+        { key: 'listWidth', defaultValue: 340, rule: { type: 'number', min: 300, max: 380, integer: true }, scope: 'portable' },
+        { key: 'closeToTray', defaultValue: true, rule: { type: 'boolean' }, scope: 'device' },
+        { key: 'autoStart', defaultValue: false, rule: { type: 'boolean' }, scope: 'portable' },
+        { key: 'startupView', defaultValue: 'unread', rule: { type: 'enum', values: ['unread', 'today'] }, scope: 'portable' },
+      ],
+    };
+    store.setState({ settingsSchema: customSchema });
+    store.getState().updateSettings({ fontSize: 18, closeToTray: false, autoStart: true });
+    store.getState().updateSettings({ fontSize: 13, bogusKey: 1, startupView: 'starred' });
+    checkNew('(R3-schema-1) 非空 settingsSchema 为唯一权威表：按后端区间/枚举拒绝越界与未知键',
+      store.getState().settings.fontSize === 18
+      && !('bogusKey' in store.getState().settings)
+      && k5.normalizeStoredSettings({ listWidth: 400 }, customSchema).listWidth === 380
+      && k5.normalizeStoredSettings({ listWidth: 250 }, customSchema).listWidth === 300);
+    store.getState().updateSettings({ fontSize: 19 });
+    checkNew('(R3-schema-2) 非空 settingsSchema 合法值正常写入',
+      store.getState().settings.fontSize === 19);
+    resetAppSettingsForLibraryRestore();
+    checkNew('(R3-schema-3) 便携恢复按 schema.defaultValue 复位并按 scope=device 动态保留本机设置',
+      store.getState().settings.fontSize === 17
+      && store.getState().settings.listWidth === 340
+      && store.getState().settings.closeToTray === false
+      && store.getState().settings.autoStart === false);
+    store.setState({ settingsSchema: { settings: [] } });
+    checkNew('(R3-schema-4) 空 schema / null 与空串 defaultPrompts 安全回退冷启动规则',
+      k5.isValidSetting('fontSize', 13, { settings: [] })
+      && k5.isValidSetting('fontSize', 13, null)
+      && k5.resolveDefaultPrompts({ summaryPrompt: '', translatePrompt: '   ' }).summary.length > 10
+      && k5.resolveDefaultPrompts({ summaryPrompt: '', translatePrompt: '   ' }).translate.length > 10
+      && k5.resolveDefaultPrompts({ summaryPrompt: '自定义摘要', translatePrompt: '自定义翻译' }).summary === '自定义摘要');
+    store.setState({ settingsSchema: null });
+  }
+
   /* ---------- P2-7：版本号未就绪/不可比时不再误判「有更新」 ---------- */
   const { compareVersions, isComparableVersion, shouldOfferUpdate } = await import('../../dist-test/components/settings/compareVersions.js');
   checkNew('(P2-7) 修前误判根因可复现：compareVersions(remote, "") 把空串当 0.0.0 → 恒判远端更新',
@@ -178,9 +219,9 @@ export async function run(ctx) {
     const fix1Call = S.invokeCalls.find((c) => c.cmd === 'add_feed');
     checkNew('(fix-1) 空 catId 的 addFeed payload.folderId === null（后端 None→未分类兜底可达；修前为 0）',
       !!fix1Call && fix1Call.args.folderId === null && fix1Call.args.feedUrl === 'https://example.com/rss.xml');
-    checkNew('(opt011-add) 新 UI 路径 addFeed 以三态 mode 为输入：summaryMode/translateMode 原样发出、旧 bool 传 null',
+    checkNew('(opt011-add) 2.0 addFeed 仅以三态 mode 为输入：summaryMode/translateMode 原样发出、不再透传已退役旧 bool 字段',
       !!fix1Call && fix1Call.args.summaryMode === 'inherit' && fix1Call.args.translateMode === 'inherit'
-      && fix1Call.args.autoSummary === null && fix1Call.args.autoTranslate === null);
+      && !('autoSummary' in fix1Call.args) && !('autoTranslate' in fix1Call.args));
     /* 有数字 id 的路径不受影响 */
     S.invokeCalls.length = 0;
     await store.getState().addFeed('cat-2', 'https://example.com/b.xml', '', 'inherit', 'off', 'on', false);
@@ -265,7 +306,7 @@ export async function run(ctx) {
        「源A×article」的收藏列表覆盖进源B 视图并持久留存。 */
     await resetStore();
     store.setState({ activeViewFilter: 'starred', activeContentLayout: 'social', articlesCursor: {} });
-    S.backendRows = [mkRow({ id: 9001, feed_id: 20, is_starred: true }), mkRow({ id: 9002, feed_id: 11, is_starred: true })];
+    S.backendRows = [mkRow({ id: 9001, feedId: 20, isStarred: true }), mkRow({ id: 9002, feedId: 11, isStarred: true })];
     S.memberPlan = { mode: 'defer' };
     const fix4Late = store.getState().reloadFilteredEntries('starred'); // 发起时范围=all
     await nTick(0);
@@ -328,7 +369,7 @@ export async function run(ctx) {
 
       /* 前置 B（死分类红测）：分类默认开，但旧行仍是显式 off（旧 bool=false）
          ——旧语义下分类开关对「继承」无意义；此时有效值必须保持 false。 */
-      FOLDERS.find((f) => f.id === 1).summary_mode = 'on';
+      FOLDERS.find((f) => f.id === 1).summaryMode = 'on';
       await store.getState().reloadFromBackend();
       const c1 = selectFeedConfig(store.getState(), '10');
       checkNew('(opt011-dead-cat) 分类默认开对显式 off 的旧行无效（显式选择优先，不以 OR 合并）',
@@ -506,7 +547,7 @@ export async function run(ctx) {
        ============================================================ */
     {
       await bootFixture();
-      const { reconcileCategories } = await import('../../dist-test/store/internals.js');
+      const { reconcileCategories } = await import('../../dist-test/store/queryScope.js');
       const catBefore2 = JSON.stringify(FOLDERS.find((f) => f.id === 1));
       const prevInvoke = globalThis.__INVOKE__;
       const be = { pending: [] };
@@ -664,7 +705,7 @@ export async function run(ctx) {
         be.pending.length = 0;
 
         /* ---------- F：链不跨 reload 存活——外部真值变化后重置基线 ---------- */
-        FOLDERS.find((f) => f.id === 1).summary_mode = 'on';
+        FOLDERS.find((f) => f.id === 1).summaryMode = 'on';
         await store.getState().reloadFromBackend();
         checkNew('(opt011-r2) 前置：外部 reload 后分类默认 = true（新的可确认值）',
           catFlag()?.summaryMode === 'on');
@@ -728,7 +769,7 @@ export async function run(ctx) {
       const csent = () => be.pending.filter((p) => p.cmd === 'set_folder_ai_modes');
       try {
         /* ---------- R3-1：源 pending → 真实 bootstrapFromBackend → reject ---------- */
-        FEEDS.find((f) => f.id === 10).summary_mode = 'on';
+        FEEDS.find((f) => f.id === 10).summaryMode = 'on';
         await store.getState().bootstrapFromBackend();
         checkNew('(opt011-r3) 前置：真实 bootstrap 后源确认为 on',
           feedMode('10').summaryMode === 'on');
@@ -736,7 +777,7 @@ export async function run(ctx) {
         await nTick(20);
         checkNew('(opt011-r3) 前置：写 off 挂起（乐观可见，链基线为 on）',
           fsent().length === 1 && feedMode('10').summaryMode === 'off');
-        FEEDS.find((f) => f.id === 10).summary_mode = 'off'; // 后端真值已持久化为 off
+        FEEDS.find((f) => f.id === 10).summaryMode = 'off'; // 后端真值已持久化为 off
         await store.getState().bootstrapFromBackend();
         checkNew('(opt011-r3) 刷新不清空队列：bootstrap 后旧写仍在途原位（未重发/未并行）',
           fsent().length === 1);
@@ -751,14 +792,14 @@ export async function run(ctx) {
         be.pending.length = 0;
 
         /* ---------- R3-2：分类 pending → 真实 bootstrapFromBackend → reject ---------- */
-        FOLDERS.find((f) => f.id === 1).summary_mode = 'on';
+        FOLDERS.find((f) => f.id === 1).summaryMode = 'on';
         await store.getState().bootstrapFromBackend();
         checkNew('(opt011-r3) 前置：真实 bootstrap 后分类确认为 true', catFlag()?.summaryMode === 'on');
         store.getState().toggleCatSummary('cat-1', 'off');
         await nTick(20);
         checkNew('(opt011-r3) 前置：分类写 false 挂起（乐观可见）',
           csent().length === 1 && catFlag()?.summaryMode === 'off');
-        FOLDERS.find((f) => f.id === 1).summary_mode = 'off';
+        FOLDERS.find((f) => f.id === 1).summaryMode = 'off';
         await store.getState().bootstrapFromBackend();
         be.pending[0].reject({ message: '注入：分类挂起写在接受后失败' });
         await nTick(40);
@@ -767,11 +808,11 @@ export async function run(ctx) {
         be.pending.length = 0;
 
         /* ---------- R3-3：reload 路径 + 刷新窗口内新点击（守卫不破坏 wire 顺序） ---------- */
-        FEEDS.find((f) => f.id === 10).summary_mode = 'on';
+        FEEDS.find((f) => f.id === 10).summaryMode = 'on';
         await store.getState().reloadFromBackend();
         store.getState().toggleFeedSummary('cat-1', '10', 'off');   // A：挂起
         await nTick(20);
-        FEEDS.find((f) => f.id === 10).summary_mode = 'off';
+        FEEDS.find((f) => f.id === 10).summaryMode = 'off';
         await store.getState().reloadFromBackend();                  // 接受新后端 off
         checkNew('(opt011-r3) 前置：reload 接受新后端 off', feedMode('10').summaryMode === 'off');
         store.getState().toggleFeedSummary('cat-1', '10', 'on');     // B：刷新窗口内新点击
@@ -793,7 +834,7 @@ export async function run(ctx) {
         be.pending.length = 0;
 
         /* ---------- R3-4：实体缺失（脱链）→ reject 不重建；重建后旧回调不写回旧值 ---------- */
-        FEEDS.find((f) => f.id === 10).summary_mode = 'on';
+        FEEDS.find((f) => f.id === 10).summaryMode = 'on';
         await store.getState().reloadFromBackend();
         checkNew('(opt011-r3) 前置：重建场景起点确认为 on', feedMode('10').summaryMode === 'on');
         store.getState().toggleFeedSummary('cat-1', '10', 'off');   // A：挂起（base on）
@@ -810,14 +851,14 @@ export async function run(ctx) {
           && !store.getState().toasts.at(-1)?.text.includes('已恢复原值'));
         be.pending.length = 0;
 
-        removed.summary_mode = 'off';
+        removed.summaryMode = 'off';
         FEEDS.splice(fIdx, 0, removed);                              // 后端重建（off）
         await store.getState().reloadFromBackend();
         store.getState().toggleFeedSummary('cat-1', '10', 'on');     // B：挂起（base off）
         await nTick(20);
         FEEDS.splice(FEEDS.findIndex((f) => f.id === 10), 1);        // 再次移除
         await store.getState().reloadFromBackend();
-        removed.summary_mode = 'on';
+        removed.summaryMode = 'on';
         FEEDS.splice(fIdx, 0, removed);                              // 重建（on）
         await store.getState().reloadFromBackend();
         checkNew('(opt011-r3) 前置：重建接受后 store 确认为 on（实体已回归）',
@@ -874,8 +915,8 @@ export async function run(ctx) {
       const catFlag = () => store.getState().feedIndex.get('10')?.cat.summaryMode;
       const feedWrites = () => be.writes.filter((w) => w.cmd === 'set_feed_ai_modes');
       const flushNewest = (n) => { for (const r of be.reads.splice(-n)) r.resolve(r.snapshot); };
-      const commitFeed = (mode) => { P.feeds.find((x) => x.id === 10).summary_mode = mode; };
-      const commitCat = (v) => { P.folders.find((x) => x.id === 1).summary_mode = v ? 'on' : 'off'; };
+      const commitFeed = (mode) => { P.feeds.find((x) => x.id === 10).summaryMode = mode; };
+      const commitCat = (v) => { P.folders.find((x) => x.id === 1).summaryMode = v ? 'on' : 'off'; };
       const controlledReload = async () => {
         const p = store.getState().reloadFromBackend();
         await nTick(20);
@@ -1094,7 +1135,7 @@ export async function run(ctx) {
         await nTick(20);
       };
       try {
-        pFeed().summary_mode = 'on';
+        pFeed().summaryMode = 'on';
         await controlledReload();
         checkNew('(opt011-r5) 前置：源确认为 on', feedCfg().summaryMode === 'on');
 
@@ -1103,7 +1144,7 @@ export async function run(ctx) {
         await nTick(20);
         checkNew('(opt011-r5) 交错①前置：A 在途（提交与回应分离）',
           be.writes.length === 1 && be.writes[0].args.summaryMode === 'off');
-        pFeed().summary_mode = 'off';                                    // A 已提交（回包挂起）
+        pFeed().summaryMode = 'off';                                    // A 已提交（回包挂起）
         store.getState().toggleFeedSummary('cat-1', '10', 'on');         // B（排队）
         await nTick(20);
         checkNew('(opt011-r5) 交错①前置：B 排队未发出（同键串行）', be.writes.length === 1);
@@ -1116,16 +1157,16 @@ export async function run(ctx) {
         be.writes[0].resolve(null);                                      // A 成功回包
         await nTick(40);
         checkNew('(opt011-r5) 交错①前置：A 落定后 B 才发出（wire 顺序保持）', be.writes.length === 2);
-        pFeed().summary_mode = 'on';                                     // B 提交 on
+        pFeed().summaryMode = 'on';                                     // B 提交 on
         be.writes[1].resolve(null);                                      // B 成功回包
         await nTick(40);
         checkNew('(opt011-r5) 交错①前置：B 落定后编辑 C 才发出（完整 update_feed 一笔、mode=off）',
           be.updates.length === 1 && be.updates[0].args.summaryMode === 'off');
-        pFeed().summary_mode = 'off';                                    // C 提交 off（用户最后意图）
+        pFeed().summaryMode = 'off';                                    // C 提交 off（用户最后意图）
         be.updates[0].resolve(null);
         await nTick(40);
         checkNew('(opt011-r5) 交错①：最终后端与 UI/确认态都是用户最后意图 off（修前后端被旧排队 B 覆盖成 on）',
-          pFeed().summary_mode === 'off' && feedCfg().summaryMode === 'off' && feedCfg().autoSummary === false);
+          pFeed().summaryMode === 'off' && feedCfg().summaryMode === 'off' && feedCfg().autoSummary === false);
         checkNew('(opt011-r5) 交错①：编辑成功提示如实（订阅源已更新）',
           store.getState().toasts.some((t) => t.text === '订阅源已更新'));
         await settleReads();                                             // 编辑成功后的全量刷新
@@ -1133,12 +1174,12 @@ export async function run(ctx) {
         be.updates.length = 0;
 
         /* ---------- R5-2 交错②：A(on) 提交未回包 → 编辑 off；A 迟到成功不得改回 ---------- */
-        pFeed().summary_mode = 'off';
+        pFeed().summaryMode = 'off';
         await controlledReload();
         checkNew('(opt011-r5) 交错②前置：源确认为 off', feedCfg().summaryMode === 'off');
         store.getState().toggleFeedSummary('cat-1', '10', 'on');         // A(on)
         await nTick(20);
-        pFeed().summary_mode = 'on';                                     // A 已提交（回包挂起）
+        pFeed().summaryMode = 'on';                                     // A 已提交（回包挂起）
         store.getState().editFeed('10', { title: '', catId: 'cat-1', layout: 'inherit', summaryMode: 'off', translateMode: 'off' });
         await nTick(20);
         checkNew('(opt011-r5) 交错②：编辑 off 排在 A 之后未发出、乐观 off 当帧可见',
@@ -1147,18 +1188,18 @@ export async function run(ctx) {
         await nTick(40);
         checkNew('(opt011-r5) 交错②：编辑请求在 A 落定后发出（mode=off）',
           be.updates.length === 1 && be.updates[0].args.summaryMode === 'off');
-        pFeed().summary_mode = 'off';                                    // 编辑提交 off
+        pFeed().summaryMode = 'off';                                    // 编辑提交 off
         be.updates[0].resolve(null);
         await nTick(40);
         checkNew('(opt011-r5) 交错②：A 的迟到成功不得把编辑的 off 改回 on——UI/确认态/后端一致 off',
-          feedCfg().summaryMode === 'off' && pFeed().summary_mode === 'off');
+          feedCfg().summaryMode === 'off' && pFeed().summaryMode === 'off');
         await settleReads();
         be.writes.length = 0;
         be.updates.length = 0;
 
         /* ---------- R5-3 双 AI 字段编辑：一次原子 UI 更新、一笔原 API、元数据保持 ---------- */
-        pFeed().summary_mode = 'on';
-        pFeed().translate_mode = 'off';
+        pFeed().summaryMode = 'on';
+        pFeed().translateMode = 'off';
         await controlledReload();
         checkNew('(opt011-r5) 双字段编辑前置：摘要 on / 翻译 off',
           feedCfg().summaryMode === 'on' && feedCfg().translateMode === 'off');
@@ -1179,7 +1220,7 @@ export async function run(ctx) {
           && upd?.args.summaryMode === 'off' && upd?.args.translateMode === 'on');
         checkNew('(opt011-r5) 双字段编辑：未改变的 AI 字段不回显（无旧 bool 参数），分类未移动不带 folderId',
           upd?.args.autoSummary === undefined && upd?.args.autoTranslate === undefined && upd?.args.folderId === undefined);
-        pFeed().summary_mode = 'off'; pFeed().translate_mode = 'on';
+        pFeed().summaryMode = 'off'; pFeed().translateMode = 'on';
         pFeed().title = '新标题'; pFeed().layout = 'social';
         upd.resolve(null);
         await nTick(40);

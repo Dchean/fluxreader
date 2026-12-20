@@ -9,7 +9,7 @@ const { ReadingTab } = await import('../../src/components/settings/ReadingTab.ts
 const { FeedsTab } = await import('../../src/components/settings/FeedsTab.tsx');
 const { selectFeedConfig, selectAiCacheStatus } = await import('../../dist-test/store.js');
 const { resolveAiPolicy } = await import('../../dist-test/store/aiPolicy.js');
-const { buildFeedIndex, buildSourceIndex } = await import('../../dist-test/store/internals.js');
+const { buildFeedIndex, buildSourceIndex } = await import('../../dist-test/store/queryScope.js');
 const { invalidateContentRevision, markBodyLoading, applyBodyRow } = await import('../../dist-test/store/bodyCache.js');
 
 const aiTest = (name, body) => componentTest(name, async () => {
@@ -29,7 +29,7 @@ function setup(layout = 'article', rows) {
   // jsdom没有原生窗口前台状态；真实focus/blur事件仍驱动生产控制器。
   document.body.tabIndex = -1; document.body.focus();
   const feed = { article: 10, social: 11, notification: 14, image: 12, podcast: 13 }[layout];
-  rows ??= [mkRow({ id: 101, feed_id: feed, content_id: 301, content_revision: 1, content_html: '<p>Hello <b>world</b></p>' })];
+  rows ??= [mkRow({ id: 101, feedId: feed, contentId: 301, contentRevision: 1, contentHtml: '<p>Hello <b>world</b></p>' })];
   seedFromRows(rows, { layout });
   const categories = useAppStore.getState().categories.map(c => ({ ...c, summaryMode: 'inherit', translateMode: 'inherit', feeds: c.feeds.map(f => ({ ...f, summaryMode: 'inherit', translateMode: 'inherit' })) }));
   useAppStore.setState({ categories, feedIndex: buildFeedIndex(categories), sourceIndex: buildSourceIndex(categories) });
@@ -101,7 +101,7 @@ aiTest('AI Reader：实际打开才启动，失败不自动重试，手动重试
 });
 
 aiTest('AI Reader：隐藏/切篇/迟到正文不会把旧自动意图发送', async () => {
-  const rows = setup('article', [mkRow({ id: 101, content_html: '<p>A</p>' }), mkRow({ id: 102, content_html: '<p>B</p>' })]);
+  const rows = setup('article', [mkRow({ id: 101, contentHtml: '<p>A</p>' }), mkRow({ id: 102, contentHtml: '<p>B</p>' })]);
   const gate = deferred();
   setPlan({ get_article: (args) => String(args.id) === '101' ? gate.promise : Promise.resolve(rows[1]) });
   const mounted = await mount(createElement(Reader)); await focus();
@@ -192,7 +192,7 @@ aiTest('AI version：旧流delta/Done/回读不能覆盖新正文与配置，手
   await act(async () => useAppStore.getState().toggleReaderTranslation());
   await waitFor(() => held.length === 1);
   await act(async () => {
-    const row = { ...rows[0], content_revision: 2, content_html: '<p>new body</p>' };
+    const row = { ...rows[0], contentRevision: 2, contentHtml: '<p>new body</p>' };
     currentRows[0] = row;
     useAppStore.setState((s) => ({ entries: s.entries.map(e => ({ ...e, contentRevision: 2 })) }));
     invalidateContentRevision('101', 301, 2);
@@ -245,9 +245,9 @@ aiTest('AI manual capabilities：社交只翻译，画廊/播客零收费入口�
 
 aiTest('AI existing：旧签名/无签名/失败/partial均不因打开重烧，明确manual能恢复', async () => {
   for (const state of ['stale', 'unsigned', 'partial', 'failed']) {
-    const row = mkRow({ id: 101, content_html: '<p>body</p>',
-      translated_content: state === 'stale' || state === 'unsigned' ? '<p>旧产物</p>' : null,
-      translated_sig: state === 'stale' ? 'old-signature' : null });
+    const row = mkRow({ id: 101, contentHtml: '<p>body</p>',
+      translatedContent: state === 'stale' || state === 'unsigned' ? '<p>旧产物</p>' : null,
+      translatedSig: state === 'stale' ? 'old-signature' : null });
     setup('article', [row]);
     useAppStore.setState(s => ({ settings: { ...s.settings, articleAutoSummary: false },
       translateErrors: state === 'failed' ? { 101: '失败' } : {} }));
@@ -287,7 +287,7 @@ for (const firstKind of ['summary', 'translation']) aiTest(`AI dual：${firstKin
     ai_summarize: async args => { args.onChannel.onmessage({ type: 'delta', data: '摘要' }); args.onChannel.onmessage({ type: 'done' }); return ''; },
     ai_translate: async args => {
       args.onChannel.onmessage({ type: 'delta', data: '<script>bad()</script><p>raw</p>' });
-      currentRows[0] = { ...rows[0], translated_content: '<h2>标题</h2><ol start="3"><li><b>译文</b></li></ol>', translated_sig: 'current' };
+      currentRows[0] = { ...rows[0], translatedContent: '<h2>标题</h2><ol start="3"><li><b>译文</b></li></ol>', translatedSig: 'current' };
       args.onChannel.onmessage({ type: 'done' }); return '';
     },
   });
@@ -314,7 +314,7 @@ aiTest('AI hydration：手动请求先发，当前CID/rev普通水合不会丢�
   await act(async () => useAppStore.getState().selectArticle('101'));
   await act(async () => useAppStore.getState().toggleReaderTranslation());
   await waitFor(() => !!channel);
-  const clean = { ...rows[0], translated_content: '<p>late hydration safe</p>', translated_sig: 'current' };
+  const clean = { ...rows[0], translatedContent: '<p>late hydration safe</p>', translatedSig: 'current' };
   await act(async () => body.resolve(clean)); await flush(3);
   await act(async () => { channel.onmessage({ type: 'delta', data: 'raw delta' }); channel.onmessage({ type: 'done' }); request.resolve(''); });
   await flush(4);

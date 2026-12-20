@@ -7,7 +7,7 @@
 //!
 //! 运行：cargo test --test regression_e2e
 
-use app_lib::db;
+use common::v3_harness as db;
 use rusqlite::Connection;
 
 mod common;
@@ -44,16 +44,16 @@ fn feed_layout_persists_across_reopen() {
     )
     .unwrap();
 
-    /* 用户设置源独立布局为「画廊」——db::update_feed_layout 直写（对应前端 numericId 修复后的调用） */
-    db::update_feed_layout(&conn, feed, "gallery").unwrap();
-    assert_eq!(get_feed(&conn, feed).layout, "gallery");
+    /* 用户设置源独立布局为「图片」——db::update_feed_layout 直写（v3 规范布局名 image） */
+    db::update_feed_layout(&conn, feed, "image").unwrap();
+    assert_eq!(get_feed(&conn, feed).layout, "image");
 
     /* 重启：重建连接再读（模拟前端 reloadFromBackend 全量拉取） */
     drop(conn);
     let conn2 = db::open(&tmp).unwrap();
     let row = get_feed(&conn2, feed);
     assert_eq!(
-        row.layout, "gallery",
+        row.layout, "image",
         "独立布局在重启后必须保持（曾因前端 id 解析 NaN 写库失败回退 inherit）"
     );
     assert_eq!(get_feed(&conn2, feed).folder_id, cat);
@@ -93,18 +93,18 @@ fn ai_flags_default_off_for_new_feeds() {
     )
     .unwrap();
     let row = get_feed(&conn, feed);
-    assert!(!row.auto_summary, "摘要默认关闭");
-    assert!(!row.auto_translate, "翻译默认关闭");
+    assert_eq!(row.summary_mode, "inherit", "摘要默认继承");
+    assert_eq!(row.translate_mode, "inherit", "翻译默认继承");
 
-    /* schema 层：不带该列插入也应落到 DEFAULT 0（新建库的约束） */
-    let raw: i64 = conn
+    /* schema 层：v3 三态列默认落到 'inherit' */
+    let raw: String = conn
         .query_row(
-            "SELECT auto_summary FROM feeds WHERE id = ?1",
+            "SELECT summary_mode FROM feeds WHERE id = ?1",
             [feed],
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(raw, 0);
+    assert_eq!(raw, "inherit");
 }
 
 #[test]
@@ -129,12 +129,12 @@ fn ai_flags_toggle_persists() {
     drop(conn);
     let conn2 = db::open(&tmp).unwrap();
     let row = get_feed(&conn2, feed);
-    assert!(row.auto_summary);
-    assert!(!row.auto_translate);
+    assert_eq!(row.summary_mode, "on");
+    assert_eq!(row.translate_mode, "off");
 
     /* 再关回来 */
     db::set_feed_ai_flags(&conn2, feed, false, true).unwrap();
     let row2 = get_feed(&conn2, feed);
-    assert!(!row2.auto_summary);
-    assert!(row2.auto_translate);
+    assert_eq!(row2.summary_mode, "off");
+    assert_eq!(row2.translate_mode, "on");
 }

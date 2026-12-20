@@ -233,7 +233,7 @@ async fn subscription_write_after_token_wait_rechecks_account_generation() {
     );
 }
 
-use app_lib::db;
+use common::v3_harness as db;
 use rusqlite::Connection;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -663,14 +663,14 @@ async fn greader_stale_push_confirmation_stops_before_ack_or_next_batch() {
     let server_b = start_mock("push_b").await;
     let (conn, path) = fresh_db("stale_push");
 
-    // A：本地直连源已绑定远端 700 + 已读/收藏队列各一条
+    // A：本地直连源已绑定远端 feed/10（与 server_a 返回一致）+ 已读/收藏队列各一条
     seed_account(&conn, &server_a, "user-a", "pw-a");
     let (feed, aid) = seed_local_bound_article(&conn, &server_a);
-    db::set_feed_remote_id(&conn, feed, 700).unwrap();
+    db::set_feed_remote_id(&conn, feed, 10).unwrap();
     db::set_article_remote_id(&conn, aid, 700).unwrap();
     // Account A's earlier Content response established this exact origin. The
     // regression must reach edit-tag before switching accounts, not discovery.
-    assert!(db::confirm_article_remote_origin(&conn, aid, 700, 700).unwrap());
+    assert!(db::confirm_article_remote_origin(&conn, aid, 700, 10).unwrap());
     db::enqueue_sync(&conn, Some(aid), None, "read", None).unwrap();
     db::enqueue_sync(&conn, Some(aid), None, "star", None).unwrap();
 
@@ -704,9 +704,9 @@ async fn greader_stale_push_confirmation_stops_before_ack_or_next_batch() {
         )
         .unwrap();
         assert!(generation >= 1, "换号必须推进代际");
-        db::set_feed_remote_id(&conn, feed, 700).unwrap();
+        db::set_feed_remote_id(&conn, feed, 10).unwrap();
         db::set_article_remote_id(&conn, aid, 700).unwrap();
-        assert!(db::confirm_article_remote_origin(&conn, aid, 700, 700).unwrap());
+        assert!(db::confirm_article_remote_origin(&conn, aid, 700, 10).unwrap());
         db::enqueue_sync(&conn, Some(aid), None, "read", None).unwrap();
     }
     server_a.gate.release();

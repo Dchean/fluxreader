@@ -20,7 +20,7 @@ const ROWS = [
   mkRow({ id: 201, title: '文章 201', snippet: 's201' }),
   mkRow({ id: 202, title: '文章 202', snippet: 's202' }),
 ];
-const contentRow = (row, html) => ({ ...row, content_html: html });
+const contentRow = (row, html) => ({ ...row, contentHtml: html });
 
 componentTest('Reader 正文三态：loading 占位 / failed 内联重试 / missing 文案（与卡片同构）', { timeout: 40000 }, async () => {
   installBackend();

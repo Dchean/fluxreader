@@ -19,13 +19,13 @@ import { installBackend, seedFromRows, mkRow, setCurrentRows, setPlan, deferred,
 
 const ROW = (revision, html) => mkRow({
   id: 201,
-  feed_id: 11,
+  feedId: 11,
   title: '修订恢复 201',
   url: 'https://example.com/201',
-  content_id: 7000 + revision,
-  content_revision: revision,
+  contentId: 7000 + revision,
+  contentRevision: revision,
   snippet: `s201 revision ${revision}`,
-  content_html: html,
+  contentHtml: html,
 });
 
 const getArticlesCalls = () => invokeCalls.filter((c) => c.cmd === 'get_articles').length;

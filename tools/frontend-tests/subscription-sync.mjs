@@ -35,9 +35,9 @@ export async function run(ctx) {
     rejectNextReload: false,  // 下一次 reload 的 folders/feeds 拉取失败（仅一次）
   };
   const remoteRow = (id, name) => ({
-    id, folder_id: 1, feed_url: `https://remote.example/${id}.rss`, site_url: null,
-    title: name, favicon_url: null, layout: 'inherit', auto_summary: false, auto_translate: false,
-    fetch_failed: false, fetch_error: null, last_fetched_at: null,
+    id, folderId: 1, feedUrl: `https://remote.example/${id}.rss`, siteUrl: null,
+    title: name, faviconUrl: null, layout: 'inherit', autoSummary: false, autoTranslate: false,
+    fetchFailed: false, fetchError: null, lastFetchedAt: null,
   });
   const prevInvoke = globalThis.__INVOKE__;
   const restoreInvoke = overrideGlobal(globalThis, '__INVOKE__', (cmd, args) => {
@@ -58,9 +58,9 @@ export async function run(ctx) {
         const id = 90 + B.addCalls;
         B.lastAddedId = id;
         B.feeds.push({
-          id, folder_id: Number(args.folderId) || 1, feed_url: args.feedUrl, site_url: null,
-          title: args.title || args.feedUrl, favicon_url: null, layout: 'inherit',
-          auto_summary: false, auto_translate: false, fetch_failed: false, fetch_error: null, last_fetched_at: null,
+          id, folderId: Number(args.folderId) || 1, feedUrl: args.feedUrl, siteUrl: null,
+          title: args.title || args.feedUrl, faviconUrl: null, layout: 'inherit',
+          autoSummary: false, autoTranslate: false, fetchFailed: false, fetchError: null, lastFetchedAt: null,
         });
         return Promise.resolve(deepCopy(B.feeds.find((f) => f.id === id)));
       }

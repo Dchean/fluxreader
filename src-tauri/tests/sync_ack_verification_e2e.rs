@@ -8,8 +8,8 @@
 mod common;
 mod mock_greader;
 
-use app_lib::db;
 use app_lib::sync;
+use common::v3_harness as db;
 use mock_greader::MockGReader;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -65,10 +65,11 @@ fn seed_article_in(
     let guid = guid.as_ref();
     let url = url.as_ref();
     let url_norm = db::normalize_url(url);
+    let feed_url_norm = db::normalize_url(feed_url);
     conn.execute(
-        "INSERT OR IGNORE INTO feeds (feed_url, title)
-         VALUES (?1, 'ACK')",
-        [feed_url],
+        "INSERT OR IGNORE INTO feeds (feed_url, feed_url_norm, title, fetched_title, created_at_ms, updated_at_ms)
+         VALUES (?1, ?2, 'ACK', 'ACK', 1, 1)",
+        rusqlite::params![feed_url, feed_url_norm],
     )
     .unwrap();
     let feed_id: i64 = conn
@@ -79,8 +80,8 @@ fn seed_article_in(
         )
         .unwrap();
     conn.execute(
-        "INSERT INTO articles (feed_id, guid, title, url, url_norm)
-         VALUES (?1, ?2, 'ACK entry', ?3, ?4)",
+        "INSERT INTO articles (feed_id, source_guid, title, title_norm, url, url_norm, published_at_ms, published_at_source, first_seen_at_ms, fetched_at_ms)
+         VALUES (?1, ?2, 'ACK entry', 'ack entry', ?3, ?4, 1000, 'feed', 1000, 1000)",
         rusqlite::params![feed_id, guid, url, url_norm],
     )
     .unwrap();
@@ -98,10 +99,11 @@ fn seed_unbound_article(
     article_url: &str,
     remote_feed_id: i64,
 ) -> i64 {
+    let feed_url_norm = db::normalize_url(feed_url);
     conn.execute(
-        "INSERT OR IGNORE INTO feeds (feed_url, title)
-         VALUES (?1, 'Unbound')",
-        [feed_url],
+        "INSERT OR IGNORE INTO feeds (feed_url, feed_url_norm, title, fetched_title, created_at_ms, updated_at_ms)
+         VALUES (?1, ?2, 'Unbound', 'Unbound', 1, 1)",
+        rusqlite::params![feed_url, feed_url_norm],
     )
     .unwrap();
     let feed_id: i64 = conn
@@ -112,14 +114,16 @@ fn seed_unbound_article(
         )
         .unwrap();
     db::set_feed_remote_id(conn, feed_id, remote_feed_id).unwrap();
+    let now_ms = chrono::Utc::now().timestamp_millis();
     conn.execute(
-        "INSERT INTO articles (feed_id, guid, title, url, url_norm)
-         VALUES (?1, ?2, 'Unbound entry', ?3, ?4)",
+        "INSERT INTO articles (feed_id, source_guid, title, title_norm, url, url_norm, published_at_ms, published_at_source, first_seen_at_ms, fetched_at_ms)
+         VALUES (?1, ?2, 'Unbound entry', 'unbound entry', ?3, ?4, ?5, 'feed', ?5, ?5)",
         rusqlite::params![
             feed_id,
             format!("unbound-{article_url}"),
             article_url,
-            db::normalize_url(article_url)
+            db::normalize_url(article_url),
+            now_ms
         ],
     )
     .unwrap();
@@ -497,7 +501,7 @@ async fn unbound_queue_item_is_pushed_after_pull_binding_in_same_states_round() 
         .unwrap();
         db::set_read_with_enqueue(&conn, aid, true).unwrap();
         let (status, _class, _last_error) = queue_row(&conn).expect("queued before pull");
-        assert_eq!(status, "bindable_retry", "首轮推送前身份应未绑定");
+        assert_eq!(status, db::STATUS_BINDABLE_RETRY, "首轮推送前身份应未绑定");
     }
 
     sync::states_phase(&db, &http, true)

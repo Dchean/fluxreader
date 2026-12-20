@@ -2,7 +2,7 @@
 //! 覆盖：update_feed 一次性更新标题/分类/布局/AI 开关、空标题回退、
 //! rename_folder 落库。运行：cargo test --test feed_edit_e2e
 
-use app_lib::db;
+use common::v3_harness as db;
 use rusqlite::Connection;
 
 mod common;
@@ -62,8 +62,8 @@ fn update_feed_all_fields() {
     assert_eq!(row.title, "新名字");
     assert_eq!(row.folder_id, f2.id);
     assert_eq!(row.layout, "podcast");
-    assert!(!row.auto_summary);
-    assert!(row.auto_translate);
+    assert_eq!(row.summary_mode, "off");
+    assert_eq!(row.translate_mode, "on");
 }
 
 #[test]
@@ -77,12 +77,12 @@ fn update_feed_partial_and_empty_title_fallback() {
         .unwrap();
 
     // 只改布局：其余传 None 保持不变
-    db::update_feed(&conn, feed.id, None, None, Some("gallery"), None, None).unwrap();
+    db::update_feed(&conn, feed.id, None, None, Some("image"), None, None).unwrap();
     let row = get_feed(&conn, feed.id);
-    assert_eq!(row.layout, "gallery");
+    assert_eq!(row.layout, "image");
     assert_eq!(row.title, "源A");
     assert_eq!(row.folder_id, f1.id);
-    assert!(row.auto_summary);
+    assert_eq!(row.summary_mode, "on");
 
     // 空白标题 → 回退原名（不置空）
     db::update_feed(&conn, feed.id, Some("   "), None, None, None, None).unwrap();
@@ -111,9 +111,13 @@ fn rename_folder_updates_name() {
 fn feed_counts_counts_by_feed() {
     let (conn, _tmp) = seed();
     let feed = db::list_feeds(&conn).unwrap()[0].clone();
-    // feed_counts 是 GROUP BY 语义：只返回有文章的源（无文章的源不出行）
-    assert!(!db::feed_counts(&conn)
+    // v3 counts_snapshot_with_layout 为活跃源返回 0 计数行（不漏源）
+    let entry = db::feed_counts(&conn)
         .unwrap()
-        .iter()
-        .any(|c| c.feed_id == feed.id));
+        .into_iter()
+        .find(|c| c.feed_id == feed.id);
+    assert!(
+        entry.is_none_or(|c| c.total == 0 && c.unread == 0),
+        "无文章的源计数值必须为 0"
+    );
 }

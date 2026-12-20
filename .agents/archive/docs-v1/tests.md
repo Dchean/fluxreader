@@ -12,9 +12,9 @@
 
 ## 2. Rust 端到端（`src-tauri/tests/*_e2e.rs`）
 
-下表覆盖 `src-tauri/tests/` 下全部 `*_e2e.rs`，逐文件一行。「自动执行」列指 CI rust job 的 `cargo test --no-fail-fast`（见 [开发与门禁](development.md) 的对应表）。
+下表覆盖 `src-tauri/tests/` 下全部 **56 个** `*_e2e.rs`，逐文件一行。「自动执行」列指 CI rust job 的 `cargo test --no-fail-fast`（见 [开发与门禁](development.md) 的对应表）。
 
-`#[ignore]` 分布：`*_e2e.rs` 共 **9 处 / 4 个文件** —— `local_sync_e2e.rs` 2 处、`fever_live_e2e.rs` 3 处、`fever_sync_live_e2e.rs` 1 处、`greader_live_e2e.rs` 3 处。其余文件**没有任何 `#[ignore]` 属性**，随 CI 自动执行。
+`#[ignore]` 分布：`*_e2e.rs` 共 **7 处 / 3 个文件** —— `fever_live_e2e.rs` 3 处、`fever_sync_live_e2e.rs` 1 处、`greader_live_e2e.rs` 3 处。其余文件**没有任何 `#[ignore]` 属性**，随 CI 自动执行。
 
 | 文件 | 锁定的契约 | 自动执行 | 备注 |
 | --- | --- | --- | --- |
@@ -37,13 +37,13 @@
 | `greader_body_cap_e2e.rs` | 「同步协议边界（认证/分页/响应上限/退避）」 | CI 自动 | GR 读体 16 MiB 硬界的两形态（chunked 无 Content-Length、压缩膨胀）；裸 TCP mock，本机回环 |
 | `greader_compat_e2e.rs` | 「同步协议边界（认证/分页/响应上限/退避）」＋「同步冲突方向」 | CI 自动 | 该行锁定方式点名本文件；两套严格夹具（Miniflux 形态与 FreshRSS 形态）分别建模认证差异 |
 | `greader_live_e2e.rs` | 「同步协议边界（认证/分页/响应上限/退避）」 | 部分 `#[ignore]`（3 个用例） | 3 个用例需真实 Miniflux 测试账号 + 网络，本地 `cargo test -- --ignored` 手跑 |
-| `http_budget_e2e.rs` | 「同步对象与响应预算」 | CI 自动 | 该行锁定方式点名的两个 `s4b_d7_*` 用例在本文件；单目录 0/256/257、XML 响应长度与 EOF 两形态；另含 AI 收体预算 |
+| `http_budget_e2e.rs` | 无独立契约（回归护栏） | CI 自动 | mock HTTP 覆盖 AI 模型列表与流式响应的收体上限、错误正文截断及正常列表排序 |
 | `ingestion_e2e.rs` | 无独立契约（回归护栏） | CI 自动 | 直连抓取全链路：fetch → parse → upsert → 查询；自托管本地 feed 服务，绑 127.0.0.1 上的临时端口 |
-| `local_sync_e2e.rs` | 「本地同步协议与对象布局」＋「本地同步线格式与对象命名」 | 部分 `#[ignore]`（2 个用例） | 两个 ignored 用例需协调者授予的真实 WebDAV 时序窗口（保留的 WsgiDAV harness），本机与 CI 都不跑；非 ignored 用例随 CI 执行 |
 | `navigation_e2e.rs` | 「宿主安全边界」 | CI 自动 | 该行锁定方式点名的两个用例在本文件；锁**运行时配置**判定，不是静态 CSP 文本 |
 | `opt009_phaseb_e2e.rs` | 「订阅写回队列（outbox）」＋「订阅写回入队原子性」 | CI 自动 | loopback mock + 独立文件库，用真实 SQLite `RAISE(ABORT)` 注入绑定失败；断言对象是实际 HTTP 表单与持久队列状态 |
 | `opt009_phaseb3_e2e.rs` | 「订阅写回队列（outbox）」 | CI 自动 | 走生产账号生命周期（保存/断开/重连），覆盖回执按当前账号限定；能力矩阵与回执没有独立契约行 |
 | `outbox_identity_e2e.rs` | 无独立契约（回归护栏） | CI 自动 | 锁 `sync_queue` 操作 id 不复用（`AUTOINCREMENT`）与「旧计划确认不得误删新意图」；表形状本身归「数据库格式与结构」行 |
+| `portable_v5_e2e.rs` | 「便携备份格式」 | CI 自动 | v5 往返与连接建议、敏感数据排除、本机设置保留、摘要变更与损坏拒绝、旧 v4 魔数拒绝 |
 | `pull_cursor_e2e.rs` | 「同步协议边界（认证/分页/响应上限/退避）」 | CI 自动 | 分块失败不推进 `last_sync_ts`；`item_ids` 分页上限 200/201 边界 |
 | `pull_field_versions_e2e.rs` | 「同步冲突方向」 | CI 自动 | 字段版本屏障时序：响应在途期间执行生产写入，不靠 sleep 碰运气 |
 | `pull_window_e2e.rs` | 「同步协议边界（认证/分页/响应上限/退避）」 | CI 自动 | 增量游标在 id 列举开始前取；窗口过滤列是 `published_at`（严格大于） |
@@ -58,6 +58,7 @@
 | `session_cache_e2e.rs` | 「同步会话缓存与认证失败重试」 | CI 自动 | 该行锁定方式只点名 `sync/session.rs` 的模块单测，本文件是同一契约的端到端形态：命中零网络、认证失败只重试一次、代际失配即 miss |
 | `source_lifecycle_revision_e2e.rs` | 「新订阅 AI 三态与恢复」＋「条目身份与去重键」 | CI 自动 | 该行锁定方式点名本文件（复活保留已存值）；另覆盖远端修订与弱身份重放 |
 | `staged_refresh_e2e.rs` | 无独立契约（回归护栏） | CI 自动 | 三段式刷新：HTTP 在数据库锁外真正重叠、304 保留条件头、写入失败原子回滚 |
+| `storage_v3_e2e.rs` | 「数据库格式与结构」＋「便携备份格式」 | CI 自动 | 18 项覆盖旧库只读拒绝、损坏页拒绝、软退订收藏保留、FTS 与 AI 产物隔离、跨连接 FIFO、标题纯文本与 `title_norm`、来源代际递增与抓取策略归一，以及 12 表 + FTS 恢复中途失败时整笔事务回滚 |
 | `star_reconcile_truncation_e2e.rs` | 「同步协议边界（认证/分页/响应上限/退避）」 | CI 自动 | starred 权威集合分页截断必须 fail-closed，不把截断集合当权威 |
 | `state_lane_e2e.rs` | 无独立契约（回归护栏） | CI 自动 | state lane 与慢 content pull 互不阻塞、真实 ACK 后状态快照不回滚本地操作、代际切换拒绝旧账号快照；**不**锁「即时状态推送（防抖/合批/退避）」行的 800 ms 防抖与退避参数（该行锁定方式为无自动检查） |
 | `sync_ack_verification_e2e.rs` | 「同步协议边界（认证/分页/响应上限/退避）」 | CI 自动 | 该行锁定方式点名本文件：ACK 必须读回目标存在且目标态一致 |
@@ -73,9 +74,8 @@
 | `time_identity_e2e.rs` | 「条目身份与去重键」 | CI 自动 | 发布时间来源状态机（只取一次、只升不降、未来源日期夹取并标 `feed_clamped`）的正文出处是 [架构](architecture.md) 的列级语义段，不在契约表单列 |
 | `unread_diff_e2e.rs` | 「同步冲突方向」 | CI 自动 | 未读差分单向落地；未读集合请求失败时整轮跳过（fail-closed），恢复后收敛 |
 | `url_identity_e2e.rs` | 「条目身份与去重键」 | CI 自动 | 该行锁定方式点名本文件；墓碑失败关闭与 readd 清理两个命名空间。URL 非 UTF-8 边界归「URL 归一化的非 UTF-8 边界」行的 `url_norm` 单测 |
-| `webdav_library_e2e.rs` | 「本地同步线格式与对象命名」＋「同步对象与响应预算」 | CI 自动 | 「本地同步线格式与对象命名」行锁定方式点名的 `lost_immutable_put_response_retries_exact_bytes_without_new_put` 在本文件；同文件另有 XML 256 KiB 的 length 与 EOF 两形态 |
 
-**说明**：带「部分 `#[ignore]`」的四个文件里，ignored 之外的用例仍随 CI 执行；其中 `local_sync_e2e.rs` 的 ignored 用例需要外部 WsgiDAV harness 与协调者授予的时序窗口，其余三个 live 文件需要真实服务端凭据与网络——这四项**不**由 CI 承担。
+**说明**：三个带「部分 `#[ignore]`」的 live 文件各需真实 Miniflux 测试账号与网络，这 7 个用例不由 CI 承担。
 
 ## 3. Rust 支撑文件与模块单测
 
@@ -91,14 +91,11 @@
 | `fixtures/row_fixture.json` | 数据件 | 「行契约（Rust 序列化 ↔ TS 镜像）」的检入 fixture，Rust 侧与 `ui-contracts` 域共读 |
 | `fixtures/local_feed.xml` | 数据件 | 无契约：本地 feed 抓取用例的固定载荷 |
 
-`src-tauri/src/` 的 `#[cfg(test)]` 模块（按模块名，下列不表示穷尽）：`db/writer_tests`、`db/body_retention_tests`、`db/dedup_tests`、`db/commands_extraction_tests`、`db/sync_extraction_tests`、`local_sync/database_tests`、`local_sync/fast_network_tests`、`local_sync/alias_model_tests`、`local_sync/group_dependency_tests`、`local_sync/perf_boundary_tests`、`local_sync/review_segment1_tests`、`local_sync/segment2_tests`、`local_sync/session_tests`、`sync/state_lane_tests`。契约表「锁定方式」列点名到模块级的正是这一层（如 `writer_tests`、`database_tests`、`fast_network_tests`、`body_retention_tests`）。
+`src-tauri/src/` 的 `#[cfg(test)]` 模块（按模块名，下列不表示穷尽）：`db/writer_tests`、`db/body_retention_tests`、`db/dedup_tests`、`db/commands_extraction_tests`、`db/sync_extraction_tests`、`sync/state_lane_tests`。契约表「锁定方式」列点名到模块级的正是这一层。
 
-这一层另有 **4 处** `#[ignore]`，**不属于**上面那 56 个 e2e 文件集，所以上表的「9 处 / 4 个文件」不含它们：
+这一层另有 **1 处** `#[ignore]`，**不属于**上面那 56 个 e2e 文件集：
 
 - `db/writer_tests.rs` 的 `writer_windows_symlink_alias_resolves_actual_file_identity`——需 Windows 符号链接权限，在保留的身份探针里跑。
-- `local_sync/database_tests.rs` 的 `portable_fifty_thousand_four_kib_bodies_capacity`——显式 50k 正文容量测量。
-- `local_sync/database_tests.rs` 的 `body_archive_ten_thousand_distinct_four_kib_capacity_and_foreground_latency`——显式 10k distinct-body 磁盘/延迟测量（50k 容量仍未验）。
-- `local_sync/segment2_tests.rs` 的 `segment2_profile_129_phases_and_product_sqlite_plans`——需协调者授予的小盘写入/`EXPLAIN` profiling 窗口。
 
 ## 4. 前端三通道
 
@@ -111,6 +108,8 @@
 - **C 布局/交互真实浏览器回归**（`npm run test:ui-layout`）：`tools/ui-layout-regression.mjs`，真实 Edge headless + CDP。核心是两张用例表的笛卡尔展开——`LAYOUT_CASES` = `VIEWPORTS` × `MOTION_MODES`，`KEYBOARD_CASES` = `KEYBOARD_VIEWPORTS` × `MOTION_MODES`；`MOTION_MODES` 显式覆盖 `no-preference` 与 `reduce`，避免本机 OS 动效设置决定实际门禁分支。`UI_LAYOUT_VIEWPORTS` 与 `UI_LAYOUT_CHECK_GROUP` 可裁剪子集，其余环境变量族见 [开发与门禁](development.md) 的本地环境节。
 
 ## 5. 组件回归表
+
+`tools/component-tests/ui-primitives.test.mjs` 验证 CSS Modules / 普通 CSS 的 Node 加载、`src/ui/` 原子控件的 ARIA 与测试属性、按钮/开关/滑杆交互、分段控件方向键、模态焦点循环及恢复、菜单方向键与视口夹取；另检查显式 `data-virtual-item="timeline|gallery"` 的 jsdom 行高替身。用例由 `tools/component-regression.mjs` 的 business 组登记。
 
 `tools/component-tests/modal-focus.test.mjs`（真实挂载生产组件，非 jsdom 伪造焦点）锁五条：
 
@@ -132,7 +131,6 @@
 - `tools/frontend-tests/reading-session.test.mjs`：`node:test` 文件但**没有任何 runner 登记**，只能手跑。注意 `tools/component-tests/reading-session.test.mjs` 是同名的**另一份**、已由 `tools/component-regression.mjs` 登记——两者不是同一文件。
 - `node --test tools/release/release.test.mjs`：发布脚本自身回归。它在 CI 的 Lint/build job 里执行，但**不是** npm scripts 门禁，本地在改 `tools/release/` 时按需跑。
 - `tools/ai-lifecycle-regression.mjs`、`tools/ai-policy-regression.mjs`、`tools/gallery-media-regression.mjs`：单文件人工回归入口，未接入 npm scripts 与 CI。
-- `src-tauri/tests/local_sync_e2e.rs` 的两个 ignored 用例：需要保留的 WsgiDAV harness 与协调者授予的时序窗口。
 
 ## 7. 维护规则
 
@@ -142,3 +140,7 @@
 - 本页**不写行号**（`npm run docs:check` 硬拦），也不引归档笔记。表内路径一律「目录 + 文件名」。
 - 本页出现的两个计数只在改动测试时重算，不按轮次回填：`*_e2e.rs` 文件数与 `#[ignore]` 处数分别用 `(Get-ChildItem src-tauri\tests -Filter *_e2e.rs).Count` 与 `Select-String -Path src-tauri\tests\*_e2e.rs -Pattern '^\s*#\[ignore'` 复核（后者必须锚行首，否则会连文件头注一起命中）。
 - 新增 `#[ignore]` 必须写原因，并在本页「自动执行」列标出；不得为变绿加 `#[ignore]`（红线见根 `AGENTS.md`）。
+
+## 8. 文档治理回归
+
+`node --test tools/docs-check.test.mjs` 直接调用 `checkDocs({ rootDir })`，在 `fs.mkdtempSync` 创建的临时最小仓库中覆盖必需文件、根与活跃台账 Markdown 白名单、递归文档索引、四张台账 Schema、行号禁令、源码路径存在与越界、目标标记的单 token 豁免、相对链接与锚点。该回归由本地 `npm run check:quick` 与 CI 的独立步骤执行。

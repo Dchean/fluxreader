@@ -10,7 +10,7 @@ export async function run(ctx) {
   const { S, store, checkNew, nTick, resetStore, entityFixture, overrideGlobal, mkRow, BASE_ROWS, nSel, bodyOf, bodyOfT122, getBodyEntryT122, markBodyLoadingT122, dropBodyEntryT122 } = ctx;
   await ctx.useMainBackend();
   // 正文缓存域所有基线条目明确属于社交源，避免旧跨分区8行假列表。
-  const BODY_ROWS = BASE_ROWS.map(row => ({ ...row, feed_id: 11 }));
+  const BODY_ROWS = BASE_ROWS.map(row => ({ ...row, feedId: 11 }));
   const socialFixture = async () => {
     await resetStore({ activeContentLayout: 'social' });
     S.backendRows = BODY_ROWS.map(row => ({ ...row }));
@@ -91,7 +91,7 @@ export async function run(ctx) {
     && lTypedRej.toasts[0]?.text.startsWith('摘要失败：文章正文 90000 字节'));
 
   await entityFixture();
-  S.detailImpl = (id) => mkRow({ id, content_html: '<p>详情</p>', translated_content: '<p>已消毒译文</p>' });
+  S.detailImpl = (id) => mkRow({ id, contentHtml: '<p>详情</p>', translatedContent: '<p>已消毒译文</p>' });
   S.aiTr = { deltas: [], error: null, reject: null, finish: true, holdIds: [201] };
   S.invokeCalls.length = 0;
   store.getState().translateEntry('201');
@@ -120,7 +120,7 @@ export async function run(ctx) {
 
   /* ---------- (l2) TASK-065 N11：rawTranslatedIds 消毒时序（渲染契约 store 侧锚点） ---------- */
   await entityFixture();
-  S.detailImpl = (id) => mkRow({ id, content_html: '<p>详情</p>', translated_content: '<p>已消毒译文</p>' });
+  S.detailImpl = (id) => mkRow({ id, contentHtml: '<p>详情</p>', translatedContent: '<p>已消毒译文</p>' });
   S.aiTr = { deltas: [], error: null, reject: null, finish: true, holdIds: [201] };
   store.getState().translateEntry('201');
   await nTick(5);
@@ -152,7 +152,7 @@ export async function run(ctx) {
     && store.getState().toasts.some((t) => t.text === '译文回读失败'));
 
   await entityFixture();
-  S.detailImpl = (id) => mkRow({ id, content_html: '<p>详情</p>', translated_content: '<p>已消毒译文</p>' });
+  S.detailImpl = (id) => mkRow({ id, contentHtml: '<p>详情</p>', translatedContent: '<p>已消毒译文</p>' });
   S.aiTr = { deltas: [], reject: null, finish: true, holdIds: [], deferIds: [201] };
   store.getState().translateEntry('201');
   await nTick(5);
@@ -169,7 +169,7 @@ export async function run(ctx) {
      留着会让后续水合写回的 DB 消毒译文走纯文本分支（卡片字面显示 <p>…</p>，
      即 P2-9 的标记粘连）；两条一起才锁定「标记只在有未消毒产物时才保留」。 */
   await entityFixture();
-  S.detailImpl = (id) => mkRow({ id, content_html: '<p>详情</p>', translated_content: '<p>已消毒译文</p>' });
+  S.detailImpl = (id) => mkRow({ id, contentHtml: '<p>详情</p>', translatedContent: '<p>已消毒译文</p>' });
   S.aiTr = { deltas: [], error: null, reject: { message: 'down' }, finish: true, holdIds: [] };
   store.getState().translateEntry('201');
   await nTick(20);
@@ -179,7 +179,7 @@ export async function run(ctx) {
     && store.getState().translateErrors['201'] === 'AI 服务未配置或不可达');
 
   await entityFixture();
-  S.detailImpl = (id) => mkRow({ id, content_html: '<p>详情</p>', translated_content: '<p>已消毒译文</p>' });
+  S.detailImpl = (id) => mkRow({ id, contentHtml: '<p>详情</p>', translatedContent: '<p>已消毒译文</p>' });
   S.aiTr = { deltas: [], error: null, reject: { code: 'aiNotConfigured', message: '请先在设置中配置 AI 服务' }, finish: true, holdIds: [] };
   store.getState().translateEntry('201');
   await nTick(20);
@@ -271,9 +271,9 @@ export async function run(ctx) {
   await entityFixture();
   S.detailImpl = (id) => mkRow({
     id,
-    content_html: `<p>正文 ${id}</p>`,
+    contentHtml: `<p>正文 ${id}</p>`,
     url: `https://retry.example/${id}`,
-    translated_content: null,
+    translatedContent: null,
   });
   store.setState({ activeArticleId: '101', showFulltext: false });
   store.getState().ensureArticleContent('101', { extractFulltext: true });
@@ -330,9 +330,9 @@ export async function run(ctx) {
   await entityFixture();
   S.detailImpl = (id) => mkRow({
     id,
-    content_html: '<p>这里只有摘要，查看全文</p>',
+    contentHtml: '<p>这里只有摘要，查看全文</p>',
     url: `https://auto-fulltext.example/${id}`,
-    translated_content: null,
+    translatedContent: null,
   });
   S.extractResult = 'reject';
   store.setState({
@@ -366,10 +366,10 @@ export async function run(ctx) {
   S.rejectWhen = (cmd) => cmd === 'get_article' && ++opt020ContentRejects <= 2;
   S.detailImpl = (id) => mkRow({
     id,
-    feed_id: 10,
-    content_html: `<p>正文重取 ${id}</p>`,
+    feedId: 10,
+    contentHtml: `<p>正文重取 ${id}</p>`,
     url: `https://content-retry.example/${id}`,
-    translated_content: null,
+    translatedContent: null,
   });
   store.getState().ensureArticleContent('101', { extractFulltext: true });
   await nTick(20);
@@ -393,10 +393,10 @@ export async function run(ctx) {
     ? null
     : mkRow({
         id,
-        feed_id: 10,
-        content_html: `<p>正文重取 ${id}</p>`,
+        feedId: 10,
+        contentHtml: `<p>正文重取 ${id}</p>`,
         url: `https://content-retry.example/${id}`,
-        translated_content: null,
+        translatedContent: null,
       });
   S.invokeCalls.length = 0;
   store.getState().retryError?.(opt020ContentError101?.id);
@@ -535,8 +535,8 @@ export async function run(ctx) {
   await entityFixture();
   S.detailImpl = (id) => mkRow({
     id,
-    content_html: '<p>当前文章正文</p>',
-    translated_content: '<p>当前文章成功译文</p>',
+    contentHtml: '<p>当前文章正文</p>',
+    translatedContent: '<p>当前文章成功译文</p>',
   });
   store.setState({
     toasts: [],
@@ -570,8 +570,8 @@ export async function run(ctx) {
   await entityFixture();
   S.detailImpl = (id) => mkRow({
     id,
-    content_html: '<p>并发正文</p>',
-    translated_content: id === 104 ? '<p>B 并发译文</p>' : '<p>A 并发译文</p>',
+    contentHtml: '<p>并发正文</p>',
+    translatedContent: id === 104 ? '<p>B 并发译文</p>' : '<p>A 并发译文</p>',
   });
   store.setState({ activeArticleId: '101', translating: false, isShowingTranslatedProse: false });
   S.aiTr = { deltas: [], error: null, reject: null, finish: false, holdIds: [], deferIds: [101] };
@@ -609,8 +609,8 @@ export async function run(ctx) {
   await entityFixture();
   S.detailImpl = (id) => mkRow({
     id,
-    content_html: '<p>并发正文</p>',
-    translated_content: id === 104 ? '<p>B reject 后译文</p>' : '<p>A 译文</p>',
+    contentHtml: '<p>并发正文</p>',
+    translatedContent: id === 104 ? '<p>B reject 后译文</p>' : '<p>A 译文</p>',
   });
   const realInvokeForReaderReject = globalThis.__INVOKE__;
   let rejectReaderA = null;
@@ -652,8 +652,8 @@ export async function run(ctx) {
   await entityFixture();
   S.detailImpl = (id) => mkRow({
     id,
-    content_html: '<p>并发正文</p>',
-    translated_content: id === 104 ? '<p>B 迟到成功对照译文</p>' : '<p>A 迟到成功译文</p>',
+    contentHtml: '<p>并发正文</p>',
+    translatedContent: id === 104 ? '<p>B 迟到成功对照译文</p>' : '<p>A 迟到成功译文</p>',
   });
   store.setState({ activeArticleId: '101', translating: false, isShowingTranslatedProse: false });
   S.aiTr = { deltas: [], error: null, reject: null, finish: false, holdIds: [], deferIds: [101] };
@@ -750,12 +750,12 @@ export async function run(ctx) {
        模块级 bodyById（真值源迁移），必须与 store 同一模块图才能看到记录
        （原 src/*.ts 原始转译会得到第二份模块状态）。 */
     const { entryNeedsHydration: NEED } = nSel;
-    const socialRow = (o) => mkRow({ feed_id: 11, ...o });
+    const socialRow = (o) => mkRow({ feedId: 11, ...o });
     /* store.entries 侧的条目形状（id 为字符串、content/content_html 分离）——
        与首段 S-2 的 socialEntry 同构；getArticlesPlan 返回的才是后端行形状 */
     const t103Entry = (id, extra = {}) => ({
       id: String(id), feedId: '11', title: 't103 帖', publishedAt: Date.now(), isRead: false,
-      isStarred: false, tags: [], source: 'direct', snippet: '摘要', author: 'a',
+      isStarred: false, tags: [], snippet: '摘要', author: 'a',
       content: '', rawContent: '', translatedContent: '', aiSummary: '',
       ...extra,
     });
@@ -772,9 +772,9 @@ export async function run(ctx) {
     await socialFixture();
     // 经真实水合链路建立记录：101 有正文+url；102 空正文终态；103 全量（译文/摘要/全文标记）
     S.getArticlesPlan = { rows: [
-      socialRow({ id: 101, content_html: '<p>101 正文</p>', url: 'https://example.com/101' }),
-      socialRow({ id: 102, content_html: null }),
-      socialRow({ id: 103, content_html: '<p>103 正文</p>', translated_content: '<p>103 译文</p>', ai_summary: '103 摘要', fulltext_extracted: true, url: 'https://example.com/103' }),
+      socialRow({ id: 101, contentHtml: '<p>101 正文</p>', url: 'https://example.com/101' }),
+      socialRow({ id: 102, contentHtml: null }),
+      socialRow({ id: 103, contentHtml: '<p>103 正文</p>', translatedContent: '<p>103 译文</p>', aiSummary: '103 摘要', fulltextExtracted: true, url: 'https://example.com/103' }),
     ] };
     store.getState().hydrateArticleContent(['101', '102', '103']);
     await nTick(20);
@@ -782,7 +782,7 @@ export async function run(ctx) {
     /* 列表行与水合行同源（同一 DB 真值）：103 的 AI 列在两处一致——不一致时
        reconcile 以**更新的行真值**对齐（清理失效语义），那由 t122 专属用例覆盖 */
     S.backendRows = BODY_ROWS.map((r) => (r.id === 103
-      ? { ...r, translated_content: '<p>103 译文</p>', ai_summary: '103 摘要', fulltext_extracted: true }
+      ? { ...r, translatedContent: '<p>103 译文</p>', aiSummary: '103 摘要', fulltextExtracted: true }
       : r));
     const t103BaseCalls = t103GetArticlesCount();
     await store.getState().reloadFromBackend();
@@ -808,7 +808,7 @@ export async function run(ctx) {
        false），列表行从不携带正文，视图行也已瘦身不存 content——「行 vs 行」的
        正文优先级问题在结构上消失。改为锁定等价保护：快照行即使带 content_html
        也不写 bodyById/视图行（正文只经水合链路进入记录），url 轻字段照常取行。 */
-    S.backendRows = BODY_ROWS.map((r) => (r.id === 104 ? { ...r, content_html: '<p>新104</p>', url: 'https://example.com/104' } : r));
+    S.backendRows = BODY_ROWS.map((r) => (r.id === 104 ? { ...r, contentHtml: '<p>新104</p>', url: 'https://example.com/104' } : r));
     await store.getState().reloadFromBackend();
     checkNew('(t103-snapshot-preserves-hydration) 快照行携带的 content_html 不再进视图行/记录（正文只经水合链路落 bodyById），url 轻字段照常取行',
       t103State().entries.find((a) => a.id === '104')?.url === 'https://example.com/104'
@@ -817,7 +817,7 @@ export async function run(ctx) {
       && NEED(t103State(), '104') === true);
     S.backendRows = BODY_ROWS;
     // 收口契约的另一侧：范围切换（缓存恢复 + 后台刷新）不触碰记录，正文不丢
-    S.getArticlesPlan = { rows: [mkRow({ id: 201, feed_id: 11, content_html: '<p>201 正文</p>' })] };
+    S.getArticlesPlan = { rows: [mkRow({ id: 201, feedId: 11, contentHtml: '<p>201 正文</p>' })] };
     store.getState().hydrateArticleContent(['201']);
     await nTick(20);
     S.getArticlesPlan = null;
@@ -829,7 +829,7 @@ export async function run(ctx) {
 
     /* ---------- t103-stale-card-rehydrates：审计探针场景（同 ID 刷新）---------- */
     await socialFixture();
-    S.getArticlesPlan = { rows: [socialRow({ id: 101, content_html: '<p>101 正文</p>' })] };
+    S.getArticlesPlan = { rows: [socialRow({ id: 101, contentHtml: '<p>101 正文</p>' })] };
     store.getState().hydrateArticleContent(['101']);
     await nTick(20);
     S.getArticlesPlan = null;
@@ -859,8 +859,8 @@ export async function run(ctx) {
     // 源码形态断言（手法沿用本文件既有 readFileSync 写法）：锁定方案 A ——
     // effect 消费 entryNeedsHydration 布尔值并以 [id, needsHydration] 为依赖
     const fs103 = await import('node:fs');
-    const tl103Src = fs103.readFileSync(new URL('../../src/components/Timeline.tsx', import.meta.url), 'utf8');
-    const hook103 = tl103Src.slice(tl103Src.indexOf('function useLazyHydrate'), tl103Src.indexOf('/* ---------- 文章卡片'));
+    const tl103Src = fs103.readFileSync(new URL('../../src/components/timeline/cardHelpers.ts', import.meta.url), 'utf8');
+    const hook103 = tl103Src.slice(tl103Src.indexOf('export function useLazyHydrate'));
     checkNew('(t103-stale-card-rehydrates) useLazyHydrate 不再只依赖 [id]：按 id 订阅 entryNeedsHydration，条件重新成立即重新入队',
       hook103.includes('useAppStore((s) => entryNeedsHydration(s, id))')
       && hook103.includes('if (!needsHydration) return;')
@@ -885,7 +885,7 @@ export async function run(ctx) {
       && NEED(t103State(), '311') === false);
     // （2）部分缺行：322 无对应返回行 → missing「文章不存在」终态
     store.setState({ entries: [t103Entry(321), t103Entry(322)] });
-    S.getArticlesPlan = { rows: [socialRow({ id: 321, content_html: '<p>321</p>' })] };
+    S.getArticlesPlan = { rows: [socialRow({ id: 321, contentHtml: '<p>321</p>' })] };
     store.getState().hydrateArticleContent(['321', '322']);
     await nTick(20);
     checkNew('(t103-hydration-terminals) 响应缺行 → 该 id 进 missing「文章不存在」终态（不静默留加载占位），命中行照常填充',
@@ -908,7 +908,7 @@ export async function run(ctx) {
     await nTick(20);
     checkNew('(t103-hydration-terminals) 请求失败 → failed 终态保留原错误信息（内联重试入口可用）',
       getBodyEntryT122('341')?.state === 'failed' && bodyOfT122(t103State(), '341').message === 'IPC 超时');
-    S.getArticlesPlan = { rows: [socialRow({ id: 341, content_html: '<p>341 重试成功</p>' })] };
+    S.getArticlesPlan = { rows: [socialRow({ id: 341, contentHtml: '<p>341 重试成功</p>' })] };
     store.getState().retryHydration('341');
     await nTick(20);
     checkNew('(t103-hydration-terminals) retryHydration 后正文填充、failed 态清除、ready 终态落位',
@@ -931,7 +931,7 @@ export async function run(ctx) {
     checkNew('(t103-race-and-dedup) 同 id 在途重复入队不重复 IPC（仅首批一次、含两个 id）',
       S.pendingGetArticles.length === 1 && t103DedupCalls.length === 1
       && t103DedupCalls[0]?.args.ids.join(',') === '351,352');
-    S.pendingGetArticles[0].resolve([socialRow({ id: 351, content_html: '<p>351 正文</p>' }), socialRow({ id: 352 })]);
+    S.pendingGetArticles[0].resolve([socialRow({ id: 351, contentHtml: '<p>351 正文</p>' }), socialRow({ id: 352 })]);
     await nTick(10);
     checkNew('(t103-race-and-dedup) 在途去重不丢结果：351 填充正文、352 空正文 ready 终态（TASK-122：真值在 bodyById）',
       bodyOfT122(t103State(), '351').content === '<p>351 正文</p>'
@@ -943,18 +943,18 @@ export async function run(ctx) {
     S.invokeCalls.length = 0;
     store.getState().hydrateArticleContent(['361']);
     await nTick(0);
-    S.detailImpl = (id) => socialRow({ id, content_html: '<p>详情路径正文</p>', url: 'https://example.com/361' });
+    S.detailImpl = (id) => socialRow({ id, contentHtml: '<p>详情路径正文</p>', url: 'https://example.com/361' });
     store.getState().selectArticle('361'); // 详情路径先落地
     await nTick(10);
     const t103DetailContent = bodyOfT122(t103State(), '361').content;
-    S.pendingGetArticles[0].resolve([socialRow({ id: 361, content_html: '<p>旧批次正文</p>' })]);
+    S.pendingGetArticles[0].resolve([socialRow({ id: 361, contentHtml: '<p>旧批次正文</p>' })]);
     await nTick(10);
     checkNew('(t103-race-and-dedup) 旧响应不覆盖新状态：他路（详情）已水合的正文不被迟到批次改写，ready 终态保持（TASK-122：记录状态守卫）',
       t103DetailContent === '<p>详情路径正文</p>'
       && bodyOfT122(t103State(), '361').content === '<p>详情路径正文</p>'
       && getBodyEntryT122('361')?.state === 'ready');
     S.getArticlesPlan = null;
-    S.detailImpl = (id) => mkRow({ id, content_html: '<p>详情</p>', translated_content: null });
+    S.detailImpl = (id) => mkRow({ id, contentHtml: '<p>详情</p>', translatedContent: null });
     // 过期防护另一侧：在途期间条目被快照替换移除 → 迟到响应不写视图行
     /* 【TASK-103 → TASK-122 改动理由】旧断言锁「不写滞留 hydratedIds」——平行
        Map 的滞留标记会让条目重现时被误判已水合而正文为空（死区）。TASK-122 起
@@ -969,7 +969,7 @@ export async function run(ctx) {
     store.getState().hydrateArticleContent(['371']);
     await nTick(0);
     store.setState({ entries: [t103Entry(372)] }); // 快照替换：371 不在新快照
-    S.pendingGetArticles[0].resolve([socialRow({ id: 371, content_html: '<p>迟到正文</p>' })]);
+    S.pendingGetArticles[0].resolve([socialRow({ id: 371, contentHtml: '<p>迟到正文</p>' })]);
     await nTick(10);
     checkNew('(t103-race-and-dedup) 在途期间条目被快照替换移除：视图行不复活；迟到行真值落实体缓存（ready），条目重现即命中正文无需重拉（TASK-122 实体缓存语义）',
       !t103State().entries.some((a) => a.id === '371')
@@ -1000,10 +1000,10 @@ export async function run(ctx) {
       markBodyLoading: markLoading122, applyBodyRow: applyRow122, applyAiProduct: applyAi122,
     } = await import('../../dist-test/store/bodyCache.js');
     const NEED122 = nSel.entryNeedsHydration;
-    const socialRow122 = (o) => mkRow({ feed_id: 11, ...o });
+    const socialRow122 = (o) => mkRow({ feedId: 11, ...o });
     const t122Entry = (id, extra = {}) => ({
       id: String(id), feedId: '11', title: 't122 帖', publishedAt: Date.now(), isRead: false,
-      isStarred: false, tags: [], source: 'direct', snippet: 's', author: 'a',
+      isStarred: false, tags: [], snippet: 's', author: 'a',
       translatedContent: '', aiSummary: '',
       ...extra,
     });
@@ -1011,10 +1011,10 @@ export async function run(ctx) {
     /* ---------- (t122-1) 清理 AI 缓存 → UI 空/已清空而非旧值（探针 P3 本体） ---------- */
     await socialFixture();
     S.backendRows = BODY_ROWS.map((r) => (r.id === 103
-      ? { ...r, ai_summary: '旧摘要', translated_content: '<p>旧译文</p>' }
+      ? { ...r, aiSummary: '旧摘要', translatedContent: '<p>旧译文</p>' }
       : r));
     await store.getState().reloadFromBackend(); // 行带旧产物（与 DB 一致的起点）
-    S.getArticlesPlan = { rows: [socialRow122({ id: 103, content_html: '<p>103 正文</p>', ai_summary: '旧摘要', translated_content: '<p>旧译文</p>' })] };
+    S.getArticlesPlan = { rows: [socialRow122({ id: 103, contentHtml: '<p>103 正文</p>', aiSummary: '旧摘要', translatedContent: '<p>旧译文</p>' })] };
     store.getState().hydrateArticleContent(['103']);
     await nTick(20);
     S.getArticlesPlan = null;
@@ -1024,7 +1024,7 @@ export async function run(ctx) {
       && bodyOfT122(store.getState(), '103').aiSummary === '旧摘要'
       && bodyOfT122(store.getState(), '103').translatedContent === '<p>旧译文</p>');
     /* 清理 AI 缓存链路：后端置 NULL → 清理动作完成后的 reload 带回 NULL 行 */
-    S.backendRows = BODY_ROWS.map((r) => (r.id === 103 ? { ...r, ai_summary: null, translated_content: null } : r));
+    S.backendRows = BODY_ROWS.map((r) => (r.id === 103 ? { ...r, aiSummary: null, translatedContent: null } : r));
     await store.getState().reloadFromBackend();
     const t122c1 = store.getState();
     checkNew('(t122-1) 清理 AI 缓存 → 记录置 cleared + bump contentRevision（正文保留），AI 产物呈现空而非旧值（探针 P3 修复本体）',
@@ -1040,13 +1040,13 @@ export async function run(ctx) {
     checkNew('(t122-1) cleared 态不被后续 reload 复活（行 NULL → 保持 cleared）',
       REC('103')?.state === 'cleared' && bodyOfT122(store.getState(), '103').aiSummary === '');
     S.backendRows = BODY_ROWS.map((r) => (r.id === 103
-      ? { ...r, ai_summary: '旧摘要', translated_content: '<p>旧译文</p>' }
+      ? { ...r, aiSummary: '旧摘要', translatedContent: '<p>旧译文</p>' }
       : r));
     await store.getState().reloadFromBackend(); // 模拟「清理前抓取的在途 reload」迟到落地
     checkNew('(t122-1) 清理前的旧行迟到落地也不复活 cleared（显式态只能被再次生成解除）',
       REC('103')?.state === 'cleared' && bodyOfT122(store.getState(), '103').aiSummary === '');
     /* 再次生成（AI slice 落账路径）是唯一解除路径；社交只支持翻译。 */
-    S.detailImpl = () => socialRow122({ id: 103, content_html: '<p>103 正文</p>', translated_content: '<p>新</p>' });
+    S.detailImpl = () => socialRow122({ id: 103, contentHtml: '<p>103 正文</p>', translatedContent: '<p>新</p>' });
     S.aiTr = { deltas: ['新'], error: null, reject: null, finish: true, holdIds: [] };
     store.getState().translateEntry('103');
     await nTick(20);
@@ -1058,7 +1058,7 @@ export async function run(ctx) {
 
     /* ---------- (t122-2) snippet 更新 → 正文重取（探针 P4 本体） ---------- */
     await socialFixture();
-    S.getArticlesPlan = { rows: [socialRow122({ id: 104, content_html: '<p>旧正文</p>', snippet: '旧摘要行' })] };
+    S.getArticlesPlan = { rows: [socialRow122({ id: 104, contentHtml: '<p>旧正文</p>', snippet: '旧摘要行' })] };
     store.getState().hydrateArticleContent(['104']);
     await nTick(20);
     S.getArticlesPlan = null;
@@ -1071,7 +1071,7 @@ export async function run(ctx) {
     checkNew('(t122-2) 行 snippet 变化 → cleared保留戳且清空正文，懒水合判定重新成立（探针 P4：正文不再陈旧）',
       REC('104')?.state === 'cleared' && REC('104')?.content === '' && NEED122(store.getState(), '104') === true
       && store.getState().entries.find((a) => a.id === '104')?.snippet === '新摘要行');
-    S.getArticlesPlan = { rows: [socialRow122({ id: 104, content_html: '<p>新正文</p>', snippet: '新摘要行' })] };
+    S.getArticlesPlan = { rows: [socialRow122({ id: 104, contentHtml: '<p>新正文</p>', snippet: '新摘要行' })] };
     store.getState().hydrateArticleContent(['104']);
     await nTick(20);
     S.getArticlesPlan = null;
@@ -1082,19 +1082,19 @@ export async function run(ctx) {
     /* ---------- (t122-3) '' vs cleared 语义区分 ---------- */
     await socialFixture();
     S.backendRows = [...BODY_ROWS,
-      mkRow({ id: 111, feed_id: 11, ai_summary: '待清理摘要' }),
-      mkRow({ id: 112, feed_id: 11 })];
+      mkRow({ id: 111, feedId: 11, aiSummary: '待清理摘要' }),
+      mkRow({ id: 112, feedId: 11 })];
     await reopenBodyScope(); // 111/112 进当前视图（水合前提：条目在册）
     S.getArticlesPlan = { rows: [
-      socialRow122({ id: 111, content_html: '<p>111 正文</p>', ai_summary: '待清理摘要' }),
-      socialRow122({ id: 112, content_html: '<p>112 正文</p>' }),
+      socialRow122({ id: 111, contentHtml: '<p>111 正文</p>', aiSummary: '待清理摘要' }),
+      socialRow122({ id: 112, contentHtml: '<p>112 正文</p>' }),
     ] };
     store.getState().hydrateArticleContent(['111', '112']);
     await nTick(20);
     S.getArticlesPlan = null;
     S.backendRows = [...BODY_ROWS,
-      mkRow({ id: 111, feed_id: 11, ai_summary: null }),
-      mkRow({ id: 112, feed_id: 11 })];
+      mkRow({ id: 111, feedId: 11, aiSummary: null }),
+      mkRow({ id: 112, feedId: 11 })];
     await reopenBodyScope(); // 111 的摘要被清理；112 本就没有摘要
     const t122b111 = bodyOfT122(store.getState(), '111');
     const t122b112 = bodyOfT122(store.getState(), '112');
@@ -1114,7 +1114,7 @@ export async function run(ctx) {
     checkNew('(t122-4) 预算常量：BODY_CACHE_MAX = 2000（模块头注「内存预算」的锁定值）',
       BODY_CACHE_MAX === 2000);
     resetBodyCacheForTests();
-    const t122evictRow = { content_html: '<p>预算</p>' };
+    const t122evictRow = { contentHtml: '<p>预算</p>' };
     const t122evBase = 900000;
     for (let i = 0; i < BODY_CACHE_MAX; i += 1) {
       const eid = String(t122evBase + i);
@@ -1133,7 +1133,7 @@ export async function run(ctx) {
     store.setState({ entries: [t122Entry(t122evBase)] });
     checkNew('(t122-4) 被淘汰条目回未请求态：懒水合判定为真（淘汰无正确性影响，只付一次 IPC）',
       NEED122(store.getState(), String(t122evBase)) === true);
-    S.getArticlesPlan = { rows: [socialRow122({ id: t122evBase, content_html: '<p>重取正文</p>' })] };
+    S.getArticlesPlan = { rows: [socialRow122({ id: t122evBase, contentHtml: '<p>重取正文</p>' })] };
     store.getState().hydrateArticleContent([String(t122evBase)]);
     await nTick(20);
     S.getArticlesPlan = null;
@@ -1144,9 +1144,9 @@ export async function run(ctx) {
 
     /* ---------- (t122-5) 快照替换 bodyById 引用稳定（正文随实体，不随快照行） ---------- */
     await socialFixture();
-    S.backendRows = [...BODY_ROWS, mkRow({ id: 121, feed_id: 11, ai_summary: '121 摘要' })];
+    S.backendRows = [...BODY_ROWS, mkRow({ id: 121, feedId: 11, aiSummary: '121 摘要' })];
     await reopenBodyScope(); // 121 进当前视图
-    S.getArticlesPlan = { rows: [socialRow122({ id: 121, content_html: '<p>121 正文</p>', ai_summary: '121 摘要' })] };
+    S.getArticlesPlan = { rows: [socialRow122({ id: 121, contentHtml: '<p>121 正文</p>', aiSummary: '121 摘要' })] };
     store.getState().hydrateArticleContent(['121']);
     await nTick(20);
     S.getArticlesPlan = null;
@@ -1162,7 +1162,7 @@ export async function run(ctx) {
 
     /* ---------- (t122-6) 水合死区回归（审计探针场景）：不存在「正文缺失 + 无记录 + 无请求」组合 ---------- */
     await socialFixture();
-    S.backendRows = [...BODY_ROWS, mkRow({ id: 131, feed_id: 11 })];
+    S.backendRows = [...BODY_ROWS, mkRow({ id: 131, feedId: 11 })];
     await reopenBodyScope(); // 131 进当前视图
     S.getArticlesPlan = { mode: 'defer' };
     store.getState().hydrateArticleContent(['131']);
@@ -1170,7 +1170,7 @@ export async function run(ctx) {
     const t122deadLoading = NEED122(store.getState(), '131');
     checkNew('(t122-6) 在途 = loading 记录可见：水合判定为假（重复入队被状态拦下），卡片有「请求在途」可依赖',
       REC('131')?.state === 'loading' && t122deadLoading === false);
-    S.pendingGetArticles.at(-1)?.resolve([socialRow122({ id: 131, content_html: '<p>131 正文</p>' })]);
+    S.pendingGetArticles.at(-1)?.resolve([socialRow122({ id: 131, contentHtml: '<p>131 正文</p>' })]);
     await nTick(10);
     S.getArticlesPlan = null;
     await store.getState().reloadFromBackend(); // 同 ID 快照替换（审计死区场景：刷新后不再有请求也不再重触发）
@@ -1184,24 +1184,24 @@ export async function run(ctx) {
 
     /* ---------- (t122-7) 失效戳守卫：显式写入后，携带旧戳的响应整体丢弃 ---------- */
     await socialFixture();
-    S.backendRows = [...BODY_ROWS, mkRow({ id: 141, feed_id: 11, ai_summary: 'DB 旧摘要' })];
+    S.backendRows = [...BODY_ROWS, mkRow({ id: 141, feedId: 11, aiSummary: 'DB 旧摘要' })];
     await reopenBodyScope(); // 141 进当前视图
-    S.getArticlesPlan = { rows: [socialRow122({ id: 141, content_html: '<p>141 正文</p>', ai_summary: 'DB 旧摘要' })] };
+    S.getArticlesPlan = { rows: [socialRow122({ id: 141, contentHtml: '<p>141 正文</p>', aiSummary: 'DB 旧摘要' })] };
     store.getState().hydrateArticleContent(['141']);
     await nTick(20);
     S.getArticlesPlan = null;
     /* 用户重新生成摘要（applyAiProduct bump revision）——期间一次携带旧戳的
        详情/批量响应迟到：整体丢弃，不覆盖新产物 */
     applyAi122('141', 'aiSummary', '新生成摘要');
-    applyRow122('141', { content_html: '<p>141 正文</p>', ai_summary: 'DB 旧摘要' }, 0, { aiSummary: '', translatedContent: '' });
+    applyRow122('141', { contentHtml: '<p>141 正文</p>', aiSummary: 'DB 旧摘要' }, 0, { aiSummary: '', translatedContent: '' });
     checkNew('(t122-7) 旧戳响应丢弃：生成落账后迟到的旧行不覆盖新产物（revision 守卫）',
       REC('141')?.state === 'ready'
       && bodyOfT122(store.getState(), '141').aiSummary === '新生成摘要'
       && (REC('141')?.contentRevision ?? 0) >= 1);
     /* 清理失效（cleared，revision bump）后，旧戳响应同样丢弃 */
-    S.backendRows = [...BODY_ROWS, mkRow({ id: 141, feed_id: 11, ai_summary: null })];
+    S.backendRows = [...BODY_ROWS, mkRow({ id: 141, feedId: 11, aiSummary: null })];
     await reopenBodyScope(); // cleared + bump
-    applyRow122('141', { content_html: '<p>141 正文</p>', ai_summary: 'DB 旧摘要' }, 0, { aiSummary: '', translatedContent: '' });
+    applyRow122('141', { contentHtml: '<p>141 正文</p>', aiSummary: 'DB 旧摘要' }, 0, { aiSummary: '', translatedContent: '' });
     checkNew('(t122-7) cleared 后旧戳响应丢弃：cleared 不被在途响应复活（清理后并发水合的复活窗口被 stamp 比对关死）',
       REC('141')?.state === 'cleared' && bodyOfT122(store.getState(), '141').aiSummary === '');
     S.backendRows = BODY_ROWS;
@@ -1322,13 +1322,13 @@ export async function run(ctx) {
     const { getBodyEntry: REC008, resetBodyCacheForTests } = await import('../../dist-test/store/bodyCache.js');
     const NEED008 = nSel.entryNeedsHydration;
     const body008 = (id) => bodyOfT122(store.getState(), id);
-    const row008 = (o) => mkRow({ feed_id: 11, ...o });
+    const row008 = (o) => mkRow({ feedId: 11, ...o });
 
     /* ---------- (t008b-1) 同 contentId、revision 推进（snippet 未变）→ 失效重取 ---------- */
     await socialFixture();
-    S.backendRows = [...BODY_ROWS, mkRow({ id: 151, feed_id: 11, content_id: 9001, content_revision: 1 })];
+    S.backendRows = [...BODY_ROWS, mkRow({ id: 151, feedId: 11, contentId: 9001, contentRevision: 1 })];
     await reopenBodyScope();
-    S.getArticlesPlan = { rows: [row008({ id: 151, content_id: 9001, content_revision: 1, content_html: '<p>151 v1</p>' })] };
+    S.getArticlesPlan = { rows: [row008({ id: 151, contentId: 9001, contentRevision: 1, contentHtml: '<p>151 v1</p>' })] };
     store.getState().hydrateArticleContent(['151']);
     await nTick(20);
     S.getArticlesPlan = null;
@@ -1336,12 +1336,12 @@ export async function run(ctx) {
       REC008('151')?.state === 'ready' && REC008('151')?.contentId === 9001
       && REC008('151')?.contentRev === 1 && body008('151').content === '<p>151 v1</p>');
     /* 正文后半段更新：snippet 不变、revision 推进 → 行修订变化必须失效 */
-    S.backendRows = [...BODY_ROWS, mkRow({ id: 151, feed_id: 11, content_id: 9001, content_revision: 2 })];
+    S.backendRows = [...BODY_ROWS, mkRow({ id: 151, feedId: 11, contentId: 9001, contentRevision: 2 })];
     await reopenBodyScope();
     checkNew('(t008b-1) snippet 未变但 revision 推进 → 记录 cleared（正文清空），懒水合判定重新成立（后半段变更不再留旧正文）',
       REC008('151')?.state === 'cleared' && REC008('151')?.contentRev === 2
       && body008('151').content === '' && NEED008(store.getState(), '151') === true);
-    S.getArticlesPlan = { rows: [row008({ id: 151, content_id: 9001, content_revision: 2, content_html: '<p>151 v2 后半段</p>' })] };
+    S.getArticlesPlan = { rows: [row008({ id: 151, contentId: 9001, contentRevision: 2, contentHtml: '<p>151 v2 后半段</p>' })] };
     store.getState().hydrateArticleContent(['151']);
     await nTick(20);
     S.getArticlesPlan = null;
@@ -1353,12 +1353,12 @@ export async function run(ctx) {
     /* ---------- (t008b-2) 共享兄弟内容变更：同一 contentId 的修订对每个引用条目都失效 ---------- */
     await socialFixture();
     S.backendRows = [...BODY_ROWS,
-      mkRow({ id: 152, feed_id: 11, content_id: 9100, content_revision: 1 }),
-      mkRow({ id: 153, feed_id: 20, content_id: 9100, content_revision: 1 })];
+      mkRow({ id: 152, feedId: 11, contentId: 9100, contentRevision: 1 }),
+      mkRow({ id: 153, feedId: 20, contentId: 9100, contentRevision: 1 })];
     await reopenBodyScope();
     S.getArticlesPlan = { rows: [
-      row008({ id: 152, content_id: 9100, content_revision: 1, content_html: '<p>共享 v1</p>' }),
-      row008({ id: 153, feed_id: 20, content_id: 9100, content_revision: 1, content_html: '<p>共享 v1</p>' }),
+      row008({ id: 152, contentId: 9100, contentRevision: 1, contentHtml: '<p>共享 v1</p>' }),
+      row008({ id: 153, feedId: 20, contentId: 9100, contentRevision: 1, contentHtml: '<p>共享 v1</p>' }),
     ] };
     store.getState().hydrateArticleContent(['152', '153']);
     await nTick(20);
@@ -1367,8 +1367,8 @@ export async function run(ctx) {
       REC008('152')?.contentId === 9100 && REC008('153')?.contentId === 9100
       && body008('152').content === '<p>共享 v1</p>' && body008('153').content === '<p>共享 v1</p>');
     S.backendRows = [...BODY_ROWS,
-      mkRow({ id: 152, feed_id: 11, content_id: 9100, content_revision: 2 }),
-      mkRow({ id: 153, feed_id: 20, content_id: 9100, content_revision: 2 })];
+      mkRow({ id: 152, feedId: 11, contentId: 9100, contentRevision: 2 }),
+      mkRow({ id: 153, feedId: 20, contentId: 9100, contentRevision: 2 })];
     await reopenBodyScope();
     checkNew('(t008b-2) 共享兄弟内容变更（同一 contentId 新 revision）→ 每个引用条目的记录都失效，不只代表行',
       REC008('152')?.state === 'cleared' && REC008('153')?.state === 'cleared'
@@ -1377,28 +1377,28 @@ export async function run(ctx) {
 
     /* ---------- (t008b-3) 修订失效后，在途旧戳水合响应被丢弃（时序守卫不退化） ---------- */
     await socialFixture();
-    S.backendRows = [...BODY_ROWS, mkRow({ id: 154, feed_id: 11, content_id: 9200, content_revision: 1 })];
+    S.backendRows = [...BODY_ROWS, mkRow({ id: 154, feedId: 11, contentId: 9200, contentRevision: 1 })];
     await reopenBodyScope();
-    S.getArticlesPlan = { rows: [row008({ id: 154, content_id: 9200, content_revision: 1, content_html: '<p>154 v1</p>' })] };
+    S.getArticlesPlan = { rows: [row008({ id: 154, contentId: 9200, contentRevision: 1, contentHtml: '<p>154 v1</p>' })] };
     store.getState().hydrateArticleContent(['154']);
     await nTick(20);
     S.getArticlesPlan = { mode: 'defer' };
     store.getState().retryHydration('154'); // 记录删档 → loading，请求挂起（在途）
     await nTick(0);
-    S.backendRows = [...BODY_ROWS, mkRow({ id: 154, feed_id: 11, content_id: 9200, content_revision: 2 })];
+    S.backendRows = [...BODY_ROWS, mkRow({ id: 154, feedId: 11, contentId: 9200, contentRevision: 2 })];
     await reopenBodyScope(); // 在途期间修订推进 → 失效（bump 显式失效计数）
     checkNew('(t008b-3) 在途水合期间修订推进 → 记录置 cleared 并 bump（旧响应戳已过期）',
       REC008('154')?.state === 'cleared' && NEED008(store.getState(), '154') === true);
-    S.pendingGetArticles.at(-1)?.resolve([row008({ id: 154, content_id: 9200, content_revision: 1, content_html: '<p>154 v1 迟到</p>' })]);
+    S.pendingGetArticles.at(-1)?.resolve([row008({ id: 154, contentId: 9200, contentRevision: 1, contentHtml: '<p>154 v1 迟到</p>' })]);
     await nTick(10);
     S.getArticlesPlan = null;
     checkNew('(t008b-3) 携带旧戳的在途响应被整体丢弃：cleared 不被旧正文复活（请求代次保护不退化）',
       REC008('154')?.state === 'cleared' && body008('154').content === '');
     /* ---------- (t008b-4) 提取成功回写提交身份：下一次 reload 不再清空重取 ---------- */
     await socialFixture();
-    S.backendRows = [...BODY_ROWS, mkRow({ id: 155, feed_id: 11, content_id: 9400, content_revision: 1, url: 'https://example.com/155' })];
+    S.backendRows = [...BODY_ROWS, mkRow({ id: 155, feedId: 11, contentId: 9400, contentRevision: 1, url: 'https://example.com/155' })];
     await reopenBodyScope();
-    S.getArticlesPlan = { rows: [row008({ id: 155, content_id: 9400, content_revision: 1, content_html: '<p>155 RSS 摘要</p>', url: 'https://example.com/155' })] };
+    S.getArticlesPlan = { rows: [row008({ id: 155, contentId: 9400, contentRevision: 1, contentHtml: '<p>155 RSS 摘要</p>', url: 'https://example.com/155' })] };
     store.getState().hydrateArticleContent(['155']);
     await nTick(20);
     S.getArticlesPlan = null;
@@ -1412,7 +1412,7 @@ export async function run(ctx) {
       && body008('155').content === '<p>155 提取全文</p>');
     /* DB 行已重指 readability 行（9401,1）——下一次 reload 对值相等：不得清空/重取 */
     const t008b4Calls = S.invokeCalls.filter((c) => c.cmd === 'get_articles' || c.cmd === 'get_article').length;
-    S.backendRows = [...BODY_ROWS, mkRow({ id: 155, feed_id: 11, content_id: 9401, content_revision: 1, url: 'https://example.com/155' })];
+    S.backendRows = [...BODY_ROWS, mkRow({ id: 155, feedId: 11, contentId: 9401, contentRevision: 1, url: 'https://example.com/155' })];
     await reopenBodyScope();
     checkNew('(t008b-4) 提取成功后的下一次 reload 不把刚提取的正文按“修订变化”清空重取（记录仍 ready/正文保留/无新详情请求）',
       REC008('155')?.state === 'ready' && body008('155').content === '<p>155 提取全文</p>'
@@ -1421,9 +1421,9 @@ export async function run(ctx) {
 
     /* ---------- (t008b-5) 条目快照缺失后以同 id 重新出现：对值巧合必须失效（锚守卫） ---------- */
     await socialFixture();
-    S.backendRows = [...BODY_ROWS, mkRow({ id: 156, feed_id: 11, title: '旧文章 156', content_id: 9500, content_revision: 1 })];
+    S.backendRows = [...BODY_ROWS, mkRow({ id: 156, feedId: 11, title: '旧文章 156', contentId: 9500, contentRevision: 1 })];
     await reopenBodyScope();
-    S.getArticlesPlan = { rows: [row008({ id: 156, title: '旧文章 156', content_id: 9500, content_revision: 1, content_html: '<p>156 旧正文</p>' })] };
+    S.getArticlesPlan = { rows: [row008({ id: 156, title: '旧文章 156', contentId: 9500, contentRevision: 1, contentHtml: '<p>156 旧正文</p>' })] };
     store.getState().hydrateArticleContent(['156']);
     await nTick(20);
     S.getArticlesPlan = null;
@@ -1433,22 +1433,22 @@ export async function run(ctx) {
     S.backendRows = BODY_ROWS;
     await store.getState().reloadFromBackend();
     /* 同 id 重新出现，但已是另一条目；content_id/revision 巧合相等 */
-    S.backendRows = [...BODY_ROWS, mkRow({ id: 156, feed_id: 11, title: '重建的另一篇文章 156', content_id: 9500, content_revision: 1 })];
+    S.backendRows = [...BODY_ROWS, mkRow({ id: 156, feedId: 11, title: '重建的另一篇文章 156', contentId: 9500, contentRevision: 1 })];
     await reopenBodyScope();
     checkNew('(t008b-5) 快照缺失后同 id 重现（对值巧合相等但锚不符 = 另一条目）→ 记录失效清空，不继续旧正文（文章删除重建复用 id 的缓存边界）',
       REC008('156')?.state === 'cleared' && body008('156').content === '');
     /* 对照组：同锚重入（同 feedId+title 的正常返回窗口）不因对值相等被误失效 */
     S.backendRows = [...BODY_ROWS,
-      mkRow({ id: 156, feed_id: 11, title: '重建的另一篇文章 156', content_id: 9500, content_revision: 1 }),
-      mkRow({ id: 157, feed_id: 11, title: '157 文章', content_id: 9600, content_revision: 1 })];
+      mkRow({ id: 156, feedId: 11, title: '重建的另一篇文章 156', contentId: 9500, contentRevision: 1 }),
+      mkRow({ id: 157, feedId: 11, title: '157 文章', contentId: 9600, contentRevision: 1 })];
     await reopenBodyScope();
-    S.getArticlesPlan = { rows: [row008({ id: 157, title: '157 文章', content_id: 9600, content_revision: 1, content_html: '<p>157 正文</p>' })] };
+    S.getArticlesPlan = { rows: [row008({ id: 157, title: '157 文章', contentId: 9600, contentRevision: 1, contentHtml: '<p>157 正文</p>' })] };
     store.getState().hydrateArticleContent(['157']);
     await nTick(20);
     S.getArticlesPlan = null;
     store.getState().selectFeed('10');
     await ctx.waitUntil(() => store.getState().backendReloadsInFlight === 0); // 正常离开窗口，未删除实体。
-    S.backendRows = [...BODY_ROWS, mkRow({ id: 157, feed_id: 11, title: '157 文章', content_id: 9600, content_revision: 1 })];
+    S.backendRows = [...BODY_ROWS, mkRow({ id: 157, feedId: 11, title: '157 文章', contentId: 9600, contentRevision: 1 })];
     store.setState({ activeFeedFilter: 'all' });
     await reopenBodyScope(); // 同锚同对重入
     checkNew('(t008b-5) 对照：同一锚（同 feedId+title）重入窗口 + 对值相等 → 记录保持 ready、正文不丢（锚守卫不误伤正常重现）',

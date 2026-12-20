@@ -3,7 +3,8 @@
 mod common;
 mod mock_greader;
 
-use app_lib::{db, sync};
+use app_lib::sync;
+use common::v3_harness as db;
 use mock_greader::MockGReader;
 use rusqlite::Connection;
 use std::sync::atomic::Ordering;
@@ -31,9 +32,10 @@ async fn cold_setup(
     db::set_setting(&conn, "greader_username", "test").unwrap();
     db::set_setting(&conn, "greader_password", "test-token").unwrap();
     conn.execute_batch(
-        "INSERT INTO feeds(id,feed_url,title,remote_id) VALUES(1,'http://127.0.0.1:8765/local_feed.xml','Origin',10);
-         INSERT INTO articles(id,feed_id,guid,title,url,remote_id,is_read)
-         VALUES(1,1,'origin','Origin','https://origin.example/501',501,1);"
+        "INSERT INTO feeds(id,feed_url,feed_url_norm,title,fetched_title,remote_id,created_at_ms,updated_at_ms)
+         VALUES(1,'http://127.0.0.1:8765/local_feed.xml','http://127.0.0.1:8765/local_feed.xml','Origin','Origin',10,1,1);
+         INSERT INTO articles(id,feed_id,source_guid,title,title_norm,url,url_norm,remote_id,is_read,published_at_ms,published_at_source,first_seen_at_ms,fetched_at_ms)
+         VALUES(1,1,'origin','Origin','origin','https://origin.example/501','https://origin.example/501',501,1,1000,'feed',1000,1000);"
     ).unwrap();
     let http = reqwest::Client::builder()
         .no_proxy()
@@ -84,7 +86,7 @@ async fn cold_identity_cannot_receive_or_push_until_actual_content_proves_origin
     {
         let conn = database.lock().await;
         let proof = db::verified_remote_binding(&conn, 1).unwrap().unwrap();
-        assert_eq!((proof.remote_id, proof.origin_feed_id), (501, 10));
+        assert_eq!((proof.remote_id, proof.remote_origin_feed_id), (501, 10));
         assert!(db::take_sync_queue(&conn).unwrap().is_empty());
         assert_eq!(flags(&conn), (true, true));
     }
@@ -171,8 +173,13 @@ fn proof_is_invalidated_by_identity_and_source_changes_but_not_same_value_writes
     let path = common::unique_db_path("origin_invalidation");
     let _guard = common::TempDbGuard::new(path.clone());
     let conn = db::open(&path).unwrap();
-    conn.execute_batch("INSERT INTO feeds(id,feed_url,title,remote_id) VALUES(1,'https://origin.example/feed','Origin',10),(2,'https://origin.example/other','Other',10);
-        INSERT INTO articles(id,feed_id,guid,title,remote_id) VALUES(1,1,'origin','Origin',501);").unwrap();
+    conn.execute_batch(
+        "INSERT INTO feeds(id,feed_url,feed_url_norm,title,fetched_title,remote_id,created_at_ms,updated_at_ms)
+         VALUES(1,'https://origin.example/feed','https://origin.example/feed','Origin','Origin',10,1,1),
+               (2,'https://origin.example/other','https://origin.example/other','Other','Other',30,1,1);
+         INSERT INTO articles(id,feed_id,source_guid,title,title_norm,remote_id,published_at_ms,published_at_source,first_seen_at_ms,fetched_at_ms)
+         VALUES(1,1,'origin','Origin','origin',501,1000,'feed',1000,1000);"
+    ).unwrap();
     assert!(
         !db::confirm_article_remote_origin(&conn, 1, 501, 20).unwrap(),
         "a conflicting observed origin cannot prove a dirty binding"
@@ -195,7 +202,6 @@ fn proof_is_invalidated_by_identity_and_source_changes_but_not_same_value_writes
         "UPDATE articles SET remote_id=502 WHERE id=1",
         "UPDATE articles SET feed_id=2 WHERE id=1",
         "UPDATE feeds SET remote_id=20 WHERE id=1",
-        "UPDATE feeds SET sync_id='new-origin-source' WHERE id=1",
         "UPDATE feeds SET lifecycle_version=lifecycle_version+1 WHERE id=1",
         "UPDATE feeds SET active=0 WHERE id=1",
     ] {
@@ -313,12 +319,12 @@ async fn cold_origin_budget_rotates_and_proven_bulk_star_changes_need_no_origin_
     }
     {
         let conn = database.lock().await;
-        conn.execute("INSERT INTO contents(identity,content_html,body_text) VALUES('origin-budget','<p>existing</p>','existing')", []).unwrap();
+        conn.execute("INSERT INTO contents(identity,extraction_source,content_html,body_text,created_at_ms,updated_at_ms) VALUES('origin-budget','rss','<p>existing</p>','existing',1,1)", []).unwrap();
         let content = conn.last_insert_rowid();
         conn.execute("UPDATE articles SET content_id=?1 WHERE id=1", [content])
             .unwrap();
         for id in 502..=2501 {
-            conn.execute("INSERT INTO articles(feed_id,guid,title,remote_id,is_read,content_id) VALUES(1,?1,'Origin',?2,1,?3)", rusqlite::params![format!("cold-{id}"), id, content]).unwrap();
+            conn.execute("INSERT INTO articles(feed_id,source_guid,title,title_norm,remote_id,is_read,content_id,published_at_ms,published_at_source,first_seen_at_ms,fetched_at_ms) VALUES(1,?1,'Origin','origin',?2,1,?3,1000,'feed',1000,1000)", rusqlite::params![format!("cold-{id}"), id, content]).unwrap();
         }
         db::set_last_sync_ts(&conn, chrono::Utc::now().timestamp()).unwrap();
     }

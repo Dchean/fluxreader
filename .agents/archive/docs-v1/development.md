@@ -6,7 +6,7 @@
 
 - Windows x64；Node 版本由 `.node-version` 固定（当前 24），CI 用 `actions/setup-node@v4` 的 `node-version-file` 读取同一文件。不要用与 `.node-version` 不同的 Node 大版本直接判定门禁结果。
 - TypeScript `6.0.3` 由 lockfile 固定，`tsconfig.json`、`tsconfig.app.json`、`tsconfig.node.json` 与 `tsconfig.test.json` 显式设 `strict: true`；该选项固定现行严格默认值，不额外打开其它检查选项。
-- 安装依赖与脚本：`npm ci`（或 `npm install`）后使用 `package.json` 中的 `lint`、`build`、`test:frontend`、`test:components`、`test:ui-layout`。`test:ui-layout` 需要已装好的依赖：`node_modules` 为空时报「缺少 Vite 入口」，先跑 `npm ci`。
+- 安装依赖与脚本：`npm ci`（或 `npm install`）后使用 `package.json` 中的 `check:quick`、`docs:check`、`lint`、`build`、`test:frontend`、`test:components`、`test:ui-layout`、`check:contrast` 与 `check:design:baseline`。`test:ui-layout` 需要已装好的依赖：`node_modules` 为空时报「缺少 Vite 入口」，先跑 `npm ci`。
 - Edge/Chrome headless 由 `npm run test:ui-layout` 自动查找（`tools/ui-layout-regression.mjs` 的 `findBrowser` 内置常见安装位置，可用 `EDGE_PATH` 或 `CHROME_PATH` 覆盖）；找不到时报「未找到 Edge/Chrome」。
 - Rust 隔离环境在工作区 `tmp/rust-env/`（rustc/cargo `1.98.1` + clang-cl/lld-link），仓库内**没有**版本化激活脚本；用时手动前置 `PATH`、`CARGO_NET_OFFLINE=true`、`RC`。它只服务当前工作区，不外推到其他机器。
 - 隔离环境里跑 Cargo 时通常前置 `C:\Users\<user>\.cargo\bin` 到 `PATH`，并设 `CARGO_NET_OFFLINE=true`；不要在没有授权时联网更新依赖。
@@ -19,18 +19,22 @@
 
 | 检查 | 命令 | 运行位置 | 对应 CI job（`ci.yml`） |
 | --- | --- | --- | --- |
+| 快速门禁组合 | `npm run check:quick` | 本地 | 文档 / 文档回归 / 对比度 / IPC 基线 / lint 各独立步骤 |
 | 前端静态检查 | `npm run lint`（oxlint） | 本地与 CI | Lint, build & frontend regressions |
 | 构建 | `npm run build`（tsc + vite） | 本地与 CI | Lint, build & frontend regressions |
 | 前端状态回归 | `npm run test:frontend` | 本地与 CI | Lint, build & frontend regressions |
 | 组件真实挂载回归 | `npm run test:components` | 本地与 CI | Lint, build & frontend regressions |
+| 主题 WCAG 2.1 对比度 | `npm run check:contrast` | 本地与 CI | Theme contrast check |
+| 文档门禁夹具回归 | `node --test tools/docs-check.test.mjs` | 本地与 CI | Documentation checker regression |
 | 发布脚本回归 | `node --test tools/release/release.test.mjs` | CI；本地在改 `tools/release/` 时按需跑 | Lint, build & frontend regressions |
 | 发布脚本本体 | `node tools/release/release-lib.mjs preflight`／`validate-checkout`／`validate-artifacts`／`publish` | 仅 Release 工作流（tag ref）；**不是 npm 门禁** | `release.yml` 的 `preflight` 与 `build` 两 job；自身回归是 `node --test tools/release/release.test.mjs` |
 | 布局/交互真实浏览器 | `npm run test:ui-layout` | 本地与 CI（windows-latest） | UI layout & social hydration (Edge CDP) |
-| 文档结构（索引/链接/锚点/行号禁令） | `npm run docs:check` | 本地与 CI | Lint, build & frontend regressions |
+| 文档、活卡与源码路径门禁 | `npm run docs:check` | 本地与 CI | Documentation governance |
+| 设计与 IPC 契约（裸色/层级/路标/命令） | 严格 `npm run check:design`；迁移期报告 `npm run check:design:baseline` | 严格模式本地按需；基线模式本地与 CI | Design contract baseline；S08 清除基线后 CI 切严格模式 |
 | Rust 格式 | `cargo fmt --all -- --check`（`src-tauri/`） | 本地与 CI | Check & test Rust (src-tauri) |
 | Rust 全量 | `cargo clippy --all-targets -- -D warnings`、`cargo test --no-fail-fast`、`cargo check --all-targets` | CI（windows-latest）；本地可用隔离环境 | Check & test Rust (src-tauri) |
 
-- `ci.yml` 对 `dev`/`main` push、面向 `main` 的 PR 及 `workflow_call` 触发；`release.yml` 在 tag 上调用同一提交的 `ci.yml`，不另起一套检查。
+- `ci.yml` 对 `dev`/`main` push、面向 `main` 的 PR 及 `workflow_call` 触发；`release.yml` 在 tag 上调用同一提交的 `ci.yml`，不另起一套检查。前端 job 的文档治理、夹具回归、对比度和设计基线各自使用 `(success() || failure())` 条件，前一步失败后其余独立门禁仍会运行。
 - 每个检查必须有承担者：本地不跑 Rust 全量时，由 CI 的 Rust job 承担；不能出现“本地不跑、CI 也不跑”。
 - `#[ignore]` 的容量与真实服务端测试需在具体任务里单独约定读写边界后执行，不作为统一门禁；不得为变绿加 `#[ignore]` 或删测试。
 - 本机结果只代表本机与当前源码；发布前的最终跨环境结论以固定 SHA 的 CI 为准。
@@ -44,13 +48,14 @@
 - **组件回归**（`tools/component-regression.mjs` + `tools/component-tests/`）：真实 React 挂载、真实 DOM 事件与焦点；分 `business` 与 `selfcheck` 两个子进程，任一失败整体非 0。`selfcheck` 用黑盒探针验证 runner 的看门狗、清理与错误账本本身。
 - **布局/交互回归**（`tools/ui-layout-regression.mjs`）：真实 Edge headless + CDP，覆盖五布局、社交流式正文、画廊两视口、J/K 与 Tab/Space、模态焦点、窄窗与 reduced-motion；失败证据由 CI artifact 上传。
 - **Rust 单元与集成**：`src-tauri/src/` 内的 `#[cfg(test)]` 模块与 `src-tauri/tests/` 的端到端/受控 HTTP 测试；运行 `cargo test --no-fail-fast` 覆盖全部未忽略目标。
+- **文档门禁回归**：`tools/docs-check.test.mjs` 使用临时仓库覆盖必需文件、Markdown 白名单、台账 Schema、行号、源码路径及逃逸、链接锚点和紧邻目标标记豁免。
 - **单文件人工回归入口**：`tools/ai-lifecycle-regression.mjs`、`tools/ai-policy-regression.mjs`、`tools/gallery-media-regression.mjs` 未接入 npm scripts 与 CI，按需人工运行，不作为统一门禁。
 - **人工桩与无登记的手跑用例**：`tools/mock_ai_server.py` 是本地 AI 桩（默认端口 8123，提供 `/v1/models` 与 `/v1/chat/completions` 的 SSE），不在任何 npm 门禁或 CI 内，没有真实 Key 时手跑；`tools/frontend-tests/reading-session.test.mjs` 是 `node:test` 文件但没有任何 runner 登记（`tools/component-tests/reading-session.test.mjs` 是同名的另一份、由 `tools/component-regression.mjs` 注册），只能手跑。
-- **容量与真实服务端**：`#[ignore]` 的 10k distinct-body、50k 正文容量与 live 服务端测试按任务单独运行；50k 状态初始分片是普通 `#[test]`，随 CI 全量执行。当前规模验证标准见 [performance.md](performance.md)。
+- **容量与真实服务端**：现存 live 服务端测试按任务单独运行。旧 WebDAV 的 10k/50k 容量测试已随功能退役，2.0 存储的新容量与时延基线计划在 S08 测量。现存 50k 文章分组查询是普通 `#[test]`，随 CI 全量执行，覆盖范围见 [tests.md](tests.md)。
 
 ### 测试运行器的装载与别名契约
 
-- 装载链：`tools/test-loader.mjs` 把 `@tauri-apps/api/core` 与 `@tauri-apps/plugin-opener` 换成 mock，`CORE_MOCK` 里 `invoke` 直接调 `globalThis.__INVOKE__`、`isTauri()` 恒真、`Channel` 是桩，并给**无扩展名的相对 import 强加 `.js`**（它面向 `dist-test` 产物）。因此驱动脚本必须先设好 `__INVOKE__` 再 import store：没设时任何 IPC 调用当场 `TypeError`。
+- 装载链：`tools/test-loader.mjs` 把 `@tauri-apps/api/core` 与 `@tauri-apps/plugin-opener` 换成 mock，`CORE_MOCK` 里 `invoke` 直接调 `globalThis.__INVOKE__`、`isTauri()` 恒真、`Channel` 是桩，并给**无扩展名的相对 import 强加 `.js`**（它面向 `dist-test` 产物）。`tools/ui-loader.mjs` 将 `*.module.css` 加载成由属性名映射的代理对象、将普通 CSS 加载成空模块，并转译前端 TS/TSX。因此驱动脚本必须先设好 `__INVOKE__` 再 import store：没设时任何 IPC 调用当场 `TypeError`。
 - 别名：`tools/ui-loader.mjs::STORE_ALIAS` 的 6 项（`store.ts`、`lib/api.ts`、`lib/imageProxy.ts`、`lib/coverImage.ts`、`lib/readingPosition.ts`、`components/settings/aiConfig.ts`）把源码路径指向 `dist-test` 的同名产物，且**必须先于链上其它 loader 解析**。漏一项不会报错——组件与断言各持一份实例、回归照样绿，所以新增「组件与 store 必须共享单例」的模块时要同步收进这张表。
 - 编译面：`tsconfig.test.json` 的 `include` 列 12 条入口、`outDir` 为 `dist-test`、`rootDir` 为 `src`；`test:frontend` 与 `test:components` 都先跑 `tsc -p tsconfig.test.json`。
 - 假后端与断言记账：`tools/frontend-tests/harness.mjs` 提供 `installSmokeBackend`／`installMainBackend`（阶段一冒烟域用前者，主域入口先 `await useMainBackend()`）与 `resetStore`／`overrideGlobal`；`ctx.S` 是全部跨用例可变状态的唯一拥有者，域模块只经 `ctx` 读写；断言一律记在 `ctx.check`（既有）／`ctx.checkNew`（新增）两个账本上。

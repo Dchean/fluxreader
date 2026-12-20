@@ -102,7 +102,7 @@ export async function run(ctx) {
      判定与实参」，不证明运行期 DOM 点击路径；后者需 CDP e2e（本项目暂未建）。 */
   {
     const fsT = await import('node:fs');
-    const tlSrc2 = fsT.readFileSync(new URL('../../src/components/Timeline.tsx', import.meta.url), 'utf8');
+    const tlSrc2 = fsT.readFileSync(new URL('../../src/components/timeline/PodcastCard.tsx', import.meta.url), 'utf8');
     const playStart = tlSrc2.indexOf('const play = () => {');
     const playBlock = playStart < 0 ? '' : tlSrc2.slice(playStart, tlSrc2.indexOf('return (', playStart));
     /* 实参逐个钉死：任何一处被替换（如 cur.audioUrl → ''）都必须失败 */
@@ -235,7 +235,7 @@ export async function run(ctx) {
     /* overlayOpen 必须由 anyOverlayOpen 求值（而非退回内联并集）。
        内联写法下「少判一个浮层」无法被断言——见上面清单断言的说明。 */
     checkNew('(P3[F2]) App.tsx 的 overlayOpen 必须由 anyOverlayOpen 求值（退回内联并集即失败）',
-      /const\s+overlayOpen\s*=\s*anyOverlayOpen\(/.test(appSrc));
+      /const\s+overlayOpen\s*=\s*(?:hasOpenOverlay\(\)\s*\|\|\s*)?anyOverlayOpen\(/.test(appSrc));
     /* OPT-012 接线：查询实参必须带 closeAskVisible（清单登记但调用点不传 = 漏判依旧）。
        Esc 链对 closeAskVisible 的专门处理由 t100-u7 锁定，此处不动其语义。 */
     checkNew('(P3[F2]/OPT-012) App.tsx 的浮层查询实参传入 closeAskVisible（清单已登记但调用点漏传即失败）',

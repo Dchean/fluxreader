@@ -23,16 +23,16 @@ function keyboardRows() {
   ];
   return feeds.flatMap(({ feed, layout, prefix }) => Array.from({ length: 3 }, (_, index) => mkRow({
     id: Number(`${feed}01`) + index,
-    feed_id: feed,
+    feedId: feed,
     title: `${prefix}${index + 1} ${layout} 键盘条目`,
     snippet: `${prefix}${index + 1} 摘要`,
-    published_at: new Date(base - index * 60_000).toISOString(),
-    is_starred: true,
-    image_url: layout === 'image' ? `https://img.example/${prefix}${index}.png` : null,
-    enclosure_url: layout === 'podcast' ? `https://audio.example/${prefix}${index}.mp3` : null,
-    enclosure_mime: layout === 'podcast' ? 'audio/mpeg' : null,
-    duration_sec: layout === 'podcast' ? 600 + index : null,
-    content_html: layout === 'social' ? `<p>${prefix}${index + 1} 正文</p>` : null,
+    publishedAt: new Date(base - index * 60_000).toISOString(),
+    isStarred: true,
+    imageUrl: layout === 'image' ? `https://img.example/${prefix}${index}.png` : null,
+    enclosureUrl: layout === 'podcast' ? `https://audio.example/${prefix}${index}.mp3` : null,
+    enclosureMime: layout === 'podcast' ? 'audio/mpeg' : null,
+    durationSec: layout === 'podcast' ? 600 + index : null,
+    contentHtml: layout === 'social' ? `<p>${prefix}${index + 1} 正文</p>` : null,
   })));
 }
 
@@ -121,7 +121,7 @@ componentTest('键盘与焦点：J/K 在五布局同步 activeArticleId、DOM fo
 componentTest('收藏会话取消收藏：当前卡与焦点原地保留，live region 宣告状态变化', { timeout: 40000 }, async () => {
   installBackend();
   resetStore();
-  seedFromRows(keyboardRows().filter((row) => Number(row.feed_id) === 11), { layout: 'social' });
+  seedFromRows(keyboardRows().filter((row) => Number(row.feedId) === 11), { layout: 'social' });
   useAppStore.setState({ activeViewFilter: 'starred', timelineFilter: 'all' });
   await useAppStore.getState().reloadFromBackend();
 
@@ -153,7 +153,7 @@ componentTest('收藏会话取消收藏：当前卡与焦点原地保留，live 
 componentTest('画廊收藏会话取消收藏：跨 lane 的当前焦点与成员保持', { timeout: 40000 }, async () => {
   installBackend();
   resetStore();
-  seedFromRows(keyboardRows().filter((row) => Number(row.feed_id) === 12), { layout: 'image' });
+  seedFromRows(keyboardRows().filter((row) => Number(row.feedId) === 12), { layout: 'image' });
   useAppStore.setState({ activeViewFilter: 'starred', timelineFilter: 'all' });
   await useAppStore.getState().reloadFromBackend();
 
@@ -242,7 +242,7 @@ componentTest('Sidebar：源行主选择与刷新/编辑为同级 button，activ
 componentTest('收藏会话末项取消收藏：末项焦点保留，live region 保持 polite/atomic', { timeout: 40000 }, async () => {
   installBackend();
   resetStore();
-  seedFromRows(keyboardRows().filter((row) => Number(row.feed_id) === 11), { layout: 'social' });
+  seedFromRows(keyboardRows().filter((row) => Number(row.feedId) === 11), { layout: 'social' });
   useAppStore.setState({ activeViewFilter: 'starred', timelineFilter: 'all' });
   await useAppStore.getState().reloadFromBackend();
 
@@ -273,7 +273,7 @@ componentTest('收藏会话末项取消收藏：末项焦点保留，live region
 componentTest('收藏会话最后一项取消收藏：当前列表不空、不移动焦点', { timeout: 40000 }, async () => {
   installBackend();
   resetStore();
-  seedFromRows(keyboardRows().filter((row) => Number(row.feed_id) === 11).slice(0, 1), { layout: 'social' });
+  seedFromRows(keyboardRows().filter((row) => Number(row.feedId) === 11).slice(0, 1), { layout: 'social' });
   useAppStore.setState({ activeViewFilter: 'starred', timelineFilter: 'all' });
   await useAppStore.getState().reloadFromBackend();
 
@@ -302,7 +302,7 @@ componentTest('收藏会话最后一项取消收藏：当前列表不空、不�
 componentTest('焦点迁移：焦点在筛选器时不抢走焦点', { timeout: 40000 }, async () => {
   installBackend();
   resetStore();
-  seedFromRows(keyboardRows().filter((row) => Number(row.feed_id) === 11), { layout: 'social' });
+  seedFromRows(keyboardRows().filter((row) => Number(row.feedId) === 11), { layout: 'social' });
   useAppStore.setState({ activeViewFilter: 'starred', timelineFilter: 'all' });
   await useAppStore.getState().reloadFromBackend();
 
@@ -332,7 +332,7 @@ componentTest('焦点迁移：焦点在筛选器时不抢走焦点', { timeout: 
 componentTest('焦点迁移：焦点在侧栏时不抢走焦点', { timeout: 50000 }, async () => {
   installBackend();
   resetStore();
-  seedFromRows(keyboardRows().filter((row) => Number(row.feed_id) === 11), { layout: 'social' });
+  seedFromRows(keyboardRows().filter((row) => Number(row.feedId) === 11), { layout: 'social' });
   useAppStore.setState({ activeViewFilter: 'starred', timelineFilter: 'all' });
   await useAppStore.getState().reloadFromBackend();
 
@@ -384,7 +384,7 @@ componentTest('Space 让路清单覆盖原生交互控件，排除卡片容器 r
 componentTest('播放器激活时 Space 让路真实按钮，但卡片仍切换播放', { timeout: 40000 }, async () => {
   installBackend();
   resetStore();
-  seedFromRows(keyboardRows().filter((row) => Number(row.feed_id) === 10), { layout: 'article' });
+  seedFromRows(keyboardRows().filter((row) => Number(row.feedId) === 10), { layout: 'article' });
 
   const { createElement, act } = await import('react');
   const { default: App } = await import('../../src/App.tsx');
@@ -471,7 +471,7 @@ componentTest('设置页表单可访问名：checkbox/slider/textbox/combobox �
 
   const { createElement, act } = await import('react');
   const { SettingsModal } = await import('../../src/components/SettingsModal.tsx');
-  const entry = await mount(createElement(SettingsModal));
+  await mount(createElement(SettingsModal));
   await act(async () => { useAppStore.getState().openSettings(); });
   await flush(2);
 
@@ -488,7 +488,7 @@ componentTest('设置页表单可访问名：checkbox/slider/textbox/combobox �
   };
   const currentValueOf = (el) => {
     if (el.getAttribute('role') === 'combobox') {
-      return el.querySelector('.flux-dropdown-label')?.textContent?.trim()
+      return el.querySelector('[data-dropdown-label], .flux-dropdown-label')?.textContent?.trim()
         ?? el.textContent?.trim()
         ?? '';
     }
@@ -496,12 +496,12 @@ componentTest('设置页表单可访问名：checkbox/slider/textbox/combobox �
     return el.textContent?.trim() ?? '';
   };
 
-  for (const tab of ['general', 'appearance', 'reading', 'feeds', 'ai', 'sync', 'shortcuts', 'about']) {
+  for (const tab of ['general', 'reading', 'feeds', 'sync', 'ai', 'about']) {
     await act(async () => { useAppStore.getState().switchSettingsTab(tab); });
     await flush(2);
-    const pane = entry.container.querySelector('.settings-content-pane');
+    const pane = document.body.querySelector('.settings-content-pane');
     assert.ok(pane, `${tab}: 设置内容区应存在`);
-    const controls = [...pane.querySelectorAll('input:not([type="hidden"]):not([type="file"]), textarea, [role="combobox"]')];
+    const controls = [...pane.querySelectorAll('input:not([type="hidden"]):not([type="file"]), textarea, [role="combobox"], [role="switch"]')];
     for (const control of controls) {
       const name = nameOf(control);
       assert.ok(name, `${tab}: 控件 ${control.tagName.toLowerCase()} ${control.getAttribute('type') ?? ''} 应有可访问名（class=${control.className}）`);

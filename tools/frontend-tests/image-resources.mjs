@@ -1,4 +1,4 @@
-// Shared with ui-contracts; this isolated domain does not need the unfinished localSync Rust contract.
+// Shared with ui-contracts for isolated image-resource checks.
 export const id = 'image-resources';
 export async function run(ctx) {
   const { store, checkNew } = ctx;

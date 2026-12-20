@@ -3,12 +3,14 @@
 export const id='scroll-position-restore';
 export async function run(ctx) {
   const {S,store,checkNew,nTick,resetStore,waitUntil,mkRow,NOW,iso,viewEntriesCache}=ctx;ctx.useMainBackend();
-  const {VIEW_ENTRIES_CACHE_ENTRY_BUDGET,ARTICLES_PAGE_SIZE,flipEntryFlag}=await import('../../dist-test/store/internals.js');
+  const { VIEW_ENTRIES_CACHE_ENTRY_BUDGET } = await import('../../dist-test/store/viewCache.js');
+  const { ARTICLES_PAGE_SIZE } = await import('../../dist-test/store/queryScope.js');
+  const { flipEntryFlag } = await import('../../dist-test/store/optimisticArticleState.js');
   const ta=await import('../../src/lib/readingPosition.ts');
   const fs=await import('node:fs');const read=p=>fs.readFileSync(new URL(p,import.meta.url),'utf8');
   const key=()=>{const s=store.getState();return `${s.activeContentLayout}|${s.activeViewFilter}|${s.activeFeedFilter}|${s.timelineFilter}|${s.timelineSort}`;};
   const items=()=>ctx.selectVisibleEntries(store.getState());
-  const rows=(n,start=3000)=>Array.from({length:n},(_,i)=>mkRow({id:start+i,is_starred:true,published_at:iso(NOW-i*1000)}));
+  const rows=(n,start=3000)=>Array.from({length:n},(_,i)=>mkRow({id:start+i,isStarred:true,publishedAt:iso(NOW-i*1000)}));
   const ready=()=>waitUntil(()=>store.getState().readingSession?.ready&&store.getState().backendReloadsInFlight===0);
   const nav=async fn=>{fn();await ready();};
   const setup=async data=>{await resetStore();ta.clearTopAnchor();S.backendRows=data;await store.getState().reloadFromBackend();};
@@ -29,13 +31,13 @@ export async function run(ctx) {
 
   await setup(rows(1250,1000));await store.getState().loadMoreArticles();const captured=items().map(e=>e.id);const t0=NOW+1000000;const originalKey=key();
   checkNew('(t111-4) 节流首次写锚生效，窗口内采样不覆盖',ta.recordTopAnchor('1749',originalKey,t0,137)&&!ta.recordTopAnchor('1750',originalKey,t0+100,0)&&ta.peekTopAnchor()?.id==='1749');
-  const n0=store.getState().positionRestoreNonce;S.backendRows.unshift(mkRow({id:90000,published_at:iso(NOW+1)}));
+  const n0=store.getState().positionRestoreNonce;S.backendRows.unshift(mkRow({id:90000,publishedAt:iso(NOW+1)}));
   await store.getState().reloadFromBackend({keepReadingPosition:true});
   checkNew('(t111-4/t123-1) 后台插入只回读旧1000成员，不缩窗不插头部',items().map(e=>e.id).join(',')===captured.join(',')&&store.getState().readingSession.loadedCount===1000&&!store.getState().articlesExhausted);
   checkNew('(t111-4/t123-1) 深锚id/偏移137原样、索引749不动，刷新信号+1',ta.peekTopAnchor()?.offsetPx===137&&ta.anchorRestoreIndex(ta.peekTopAnchor(),key(),items())===749&&store.getState().positionRestoreNonce===n0+1);
   const refreshN=store.getState().positionRestoreNonce;await nav(()=>store.getState().selectView('starred'));
   checkNew('(t111-4) 显式视图导航不借用后台刷新信号',store.getState().positionRestoreNonce===refreshN);
-  const starIds=items().map(e=>e.id).join(',');const starN=store.getState().positionRestoreNonce;S.backendRows.unshift(mkRow({id:90001,is_starred:true,published_at:iso(NOW+2)}));
+  const starIds=items().map(e=>e.id).join(',');const starN=store.getState().positionRestoreNonce;S.backendRows.unshift(mkRow({id:90001,isStarred:true,publishedAt:iso(NOW+2)}));
   await store.getState().reloadFilteredEntries('starred',{keepReadingPosition:true});
   checkNew('(t111-4 filtered) 筛选会话刷新保成员而更新属性信号',items().map(e=>e.id).join(',')===starIds&&store.getState().positionRestoreNonce===starN+1);
 
@@ -50,7 +52,7 @@ export async function run(ctx) {
   // 真实存档/新成员落地信号，恢复不在同步缓存回放里发生。
   await setup(rows(1000,4000));await store.getState().loadMoreArticles();const returnKey=key();ta.recordTopAnchor('4749',returnKey,t0+40000,60);ta.stashTopAnchorForReturn();ta.clearTopAnchor();
   await nav(()=>store.getState().selectFeed('12'));const returnN=store.getState().switchRestoreNonce;const refreshBeforeReturn=store.getState().positionRestoreNonce;
-  S.backendRows.unshift(mkRow({id:91000,published_at:iso(NOW+100)}));await nav(()=>store.getState().selectFeed('all'));
+  S.backendRows.unshift(mkRow({id:91000,publishedAt:iso(NOW+100)}));await nav(()=>store.getState().selectFeed('all'));
   checkNew('(t115-x1/t123-2) 显式返回新成员重筛且恢复1000深度，存档锚仍能找到',items().length===1000&&items()[0].id==='91000'&&ta.anchorRestoreIndex(ta.peekReturnAnchor(returnKey),key(),items())===750&&ta.peekReturnAnchor(returnKey)?.offsetPx===60);
   checkNew('(t115-x3a) 返回信号+1且不借后台信号',store.getState().switchRestoreNonce===returnN+1&&store.getState().positionRestoreNonce===refreshBeforeReturn);
   const oldReturn=store.getState().switchRestoreNonce;const oldRefresh=store.getState().positionRestoreNonce;await store.getState().reloadFromBackend({keepReadingPosition:true});
@@ -70,7 +72,7 @@ export async function run(ctx) {
     JSON.stringify({before:repeatReturn,after:store.getState().switchRestoreNonce,live:ta.peekTopAnchor(),archived:ta.peekReturnAnchor(returnKey)}));
   // 当前锚靠近已加载窗口末端时，头部插入不得把仍有效的锚挤到未加载区。
   ta.commitTopAnchor('4998',returnKey,t0+41000,23);
-  S.backendRows.unshift(...rows(20,92000).map((row,i)=>({...row,published_at:iso(NOW+1000+i)})));
+  S.backendRows.unshift(...rows(20,92000).map((row,i)=>({...row,publishedAt:iso(NOW+1000+i)})));
   const edgePosition=store.getState().positionRestoreNonce;
   await nav(()=>store.getState().selectFeed('all'));
   checkNew('(t115-x3c window edge) 重筛有头部插入仍覆盖先前已加载尾部，当前活锚不被挤出',

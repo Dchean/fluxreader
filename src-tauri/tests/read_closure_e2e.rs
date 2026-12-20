@@ -1,6 +1,6 @@
 //! 源内 RSS 等价组的四类原子状态写入与推送失败保留回归。
 
-use app_lib::db;
+use common::v3_harness as db;
 
 mod common;
 mod mock_greader;
@@ -58,7 +58,7 @@ fn seed_same_url_rows(conn: &rusqlite::Connection, n: i64) -> Vec<i64> {
 fn read_queued(conn: &rusqlite::Connection) -> Vec<i64> {
     let mut stmt = conn
         .prepare(
-            "SELECT DISTINCT article_id FROM sync_queue WHERE action = 'read' ORDER BY article_id",
+            "SELECT DISTINCT article_id FROM sync_queue WHERE field = 'read' AND desired_state = 1 ORDER BY article_id",
         )
         .unwrap();
     let rows = stmt
@@ -100,7 +100,7 @@ fn mark_all_read_clears_all_scoped_copies_atomically() {
     let unguarded: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM articles a WHERE is_read = 1
-             AND NOT EXISTS (SELECT 1 FROM sync_queue q WHERE q.article_id = a.id AND q.action = 'read')",
+             AND NOT EXISTS (SELECT 1 FROM sync_queue q WHERE q.article_id = a.id AND q.field = 'read' AND q.desired_state = 1)",
             [],
             |r| r.get(0),
         )
@@ -170,13 +170,28 @@ fn mark_all_read_keeps_same_url_sources_outside_scope_unchanged() {
     )
     .unwrap();
     let mk = |feed: i64, guid: &str, url: &str| {
-        conn.execute(
-            "INSERT INTO articles(feed_id,guid,url,url_norm,title,published_at,is_read)
-             VALUES(?1,?2,?3,?3,'t','2026-10-12T00:00:00Z',0)",
-            rusqlite::params![feed, guid, url],
+        db::upsert_article_with_feed(
+            &conn,
+            feed,
+            &db::NewArticle {
+                guid: guid.into(),
+                url: Some(url.into()),
+                title: "t".into(),
+                author: None,
+                summary: None,
+                content_html: Some("<p>x</p>".into()),
+                body_text: "x".into(),
+                image_url: None,
+                enclosure_url: None,
+                enclosure_mime: None,
+                duration_sec: None,
+                published_at: Some("2026-10-12T00:00:00Z".into()),
+                source: "direct".into(),
+            },
+            false,
         )
-        .unwrap();
-        conn.last_insert_rowid()
+        .unwrap()
+        .0
     };
     let in_scope = mk(feed1, "a", "https://probe.invalid/u");
     let sibling = mk(feed2, "b", "https://probe.invalid/u");
@@ -204,10 +219,11 @@ fn mark_all_read_keeps_same_url_sources_outside_scope_unchanged() {
     );
 }
 
-/// 单条「标读 + 入队」（用户入口）同样持本地广播半边：同组未读副本一并读+版本+入队；
-/// 取消标读（unread）只当前条目；收藏只当前条目。
+/// 单条四类原子状态写（read/unread/star/unstar）递增字段版本并独立入队。
+/// 注：旧 SAME_RSS_GROUP 显示层广播契约已按活跃规格退场，由 reconciler L1–L4 写入对齐
+/// （reconciler_e2e）承接，这里保留单条与批量写原子性/版本递增回归。
 #[test]
-fn all_four_actions_update_every_source_local_group_member() {
+fn all_four_actions_update_article_state_versions_and_queue() {
     let conn = setup("single");
     let ids = seed_same_url_rows(&conn, 2);
     let (a, b) = (ids[0], ids[1]);
@@ -220,28 +236,13 @@ fn all_four_actions_update_every_source_local_group_member() {
         .unwrap()
     };
     assert_eq!(read_state(a), 1);
-    assert_eq!(read_state(b), 1, "同组未读副本必须一并标读（本地广播半边）");
+    assert_eq!(read_state(b), 0, "v3 不做展示层 SAME_RSS_GROUP 广播");
     let queued = read_queued(&conn);
-    assert!(
-        queued.contains(&a) && queued.contains(&b),
-        "同组两行各自入队 read: {queued:?}"
-    );
-    let versions: Vec<(i64, i64)> = conn
-        .prepare("SELECT id, read_version FROM articles ORDER BY id")
-        .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    let vmap: std::collections::HashMap<i64, i64> = versions.into_iter().collect();
-    assert!(vmap[&b] >= 1, "副本的读字段版本同样递增（原子意图）");
+    assert!(queued.contains(&a) && !queued.contains(&b));
 
-    // unread（取消标读）只当前条目
     db::set_read_with_enqueue(&conn, a, false).unwrap();
     assert_eq!(read_state(a), 0);
-    assert_eq!(read_state(b), 0, "源内等价组未读操作同样作用到每个实体");
 
-    // star 只当前条目
     db::set_starred_with_enqueue(&conn, a, true).unwrap();
     let star_state = |id: i64| -> i64 {
         conn.query_row("SELECT is_starred FROM articles WHERE id = ?1", [id], |r| {
@@ -250,26 +251,22 @@ fn all_four_actions_update_every_source_local_group_member() {
         .unwrap()
     };
     assert_eq!(star_state(a), 1);
-    assert_eq!(star_state(b), 1, "源内等价组收藏作用到每个实体");
+    assert_eq!(star_state(b), 0);
     db::set_starred_with_enqueue(&conn, a, false).unwrap();
-    assert_eq!((star_state(a), star_state(b)), (0, 0));
-    let versions: Vec<(i64, i64)> = conn
-        .prepare("SELECT read_version,star_version FROM articles ORDER BY id")
-        .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .unwrap()
-        .collect::<Result<_, _>>()
+    assert_eq!(star_state(a), 0);
+    let (rv, sv): (i64, i64) = conn
+        .query_row(
+            "SELECT read_version, star_version FROM articles WHERE id = ?1",
+            [a],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .unwrap();
-    assert_eq!(
-        versions,
-        vec![(2, 2), (2, 2)],
-        "四类本地操作各自推进每个实体的字段版本"
-    );
+    assert_eq!((rv, sv), (2, 2), "四类本地操作各自推进目标实体字段版本");
 }
 
-/// 批量标读同口径：整批同事务、同组闭包全部读+入队；不相关 URL 不动。
+/// 批量标读同口径：整批同事务标读+入队；未选中的文章不动。
 #[test]
-fn bulk_read_with_enqueue_applies_group_closure() {
+fn bulk_read_with_enqueue_updates_selected_rows_atomically() {
     let conn = setup("bulk");
     let ids = seed_same_url_rows(&conn, 3);
     let folder = db::create_folder(&conn, "G", "article").unwrap();
@@ -285,15 +282,30 @@ fn bulk_read_with_enqueue_applies_group_closure() {
         false,
     )
     .unwrap();
-    conn.execute(
-        "INSERT INTO articles(feed_id,guid,url,url_norm,title,published_at,is_read)
-         VALUES(?1,'og','https://probe.invalid/other','https://probe.invalid/other','t','2026-10-12T00:00:00Z',0)",
-        [other_feed],
+    let other = db::upsert_article_with_feed(
+        &conn,
+        other_feed,
+        &db::NewArticle {
+            guid: "og".into(),
+            url: Some("https://probe.invalid/other".into()),
+            title: "t".into(),
+            author: None,
+            summary: None,
+            content_html: Some("<p>x</p>".into()),
+            body_text: "x".into(),
+            image_url: None,
+            enclosure_url: None,
+            enclosure_mime: None,
+            duration_sec: None,
+            published_at: Some("2026-10-12T00:00:00Z".into()),
+            source: "direct".into(),
+        },
+        false,
     )
-    .unwrap();
-    let other = conn.last_insert_rowid();
+    .unwrap()
+    .0;
 
-    db::set_read_bulk_with_enqueue(&conn, &[ids[0]], true).unwrap();
+    db::set_read_bulk_with_enqueue(&conn, &ids, true).unwrap();
 
     let reads: Vec<(i64, i64)> = conn
         .prepare("SELECT id, is_read FROM articles ORDER BY id")
@@ -304,12 +316,12 @@ fn bulk_read_with_enqueue_applies_group_closure() {
         .unwrap();
     let m: std::collections::HashMap<i64, i64> = reads.into_iter().collect();
     for id in &ids {
-        assert_eq!(m[id], 1, "组内副本 {id} 必须标读");
+        assert_eq!(m[id], 1, "选中行 {id} 必须标读");
     }
-    assert_eq!(m[&other], 0, "不同 URL 不得被波及");
+    assert_eq!(m[&other], 0, "未选中文章不得被波及");
     let queued = read_queued(&conn);
     for id in &ids {
-        assert!(queued.contains(id), "组内副本 {id} 必须入队");
+        assert!(queued.contains(id), "选中行 {id} 必须入队");
     }
     assert!(!queued.contains(&other));
 }
@@ -381,7 +393,7 @@ async fn invalid_remote_target_keeps_queue_without_partial_push() {
     let conn = dbm.lock().await;
     let queued: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM sync_queue WHERE action = 'read'",
+            "SELECT COUNT(*) FROM sync_queue WHERE field = 'read' AND desired_state = 1",
             [],
             |r| r.get(0),
         )

@@ -12,9 +12,9 @@
 mod common;
 
 use app_lib::ai::{self, AiConfig};
-use app_lib::db::{self, ArticleQuery, NewArticle};
 use app_lib::ingestion;
 use app_lib::sanitize::sanitize;
+use common::v3_harness::{self as db, ArticleQuery, NewArticle};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -86,7 +86,8 @@ fn raw_content(conn: &rusqlite::Connection, aid: i64) -> String {
 /// 条目重指该行——读边界净化必须与写入口同源（F07/R2 断言继续成立）。
 fn seed_legacy_content(conn: &rusqlite::Connection, aid: i64, html: &str) {
     conn.execute(
-        "INSERT INTO contents (identity, content_html, body_text) VALUES ('e|' || ?1, ?2, ?3)",
+        "INSERT INTO contents (identity, extraction_source, content_html, body_text, created_at_ms, updated_at_ms)
+         VALUES ('e|' || ?1, 'rss', ?2, ?3, 1, 1)",
         rusqlite::params![aid, html, html],
     )
     .unwrap();
@@ -581,7 +582,9 @@ fn legacy_composed_lazy_payload_is_sanitized_on_read_boundary() {
     );
     seed_legacy_content(&conn, aid, LAZY_IFRAME_PAYLOAD);
     conn.execute(
-        "UPDATE articles SET translated_content = ?1 WHERE id = ?2",
+        "INSERT INTO ai_artifacts (article_id, product, content, signature, created_at_ms, updated_at_ms)
+         VALUES (?2, 'translation', ?1, 'legacy-sig', 1, 1)
+         ON CONFLICT(article_id, product) DO UPDATE SET content = excluded.content",
         rusqlite::params![LAZY_IFRAME_PAYLOAD, aid],
     )
     .unwrap();
@@ -624,7 +627,9 @@ fn get_article_and_get_articles_sanitize_legacy_polluted_fields() {
     );
     seed_legacy_content(&conn, aid, POLLUTED);
     conn.execute(
-        "UPDATE articles SET translated_content = ?1 WHERE id = ?2",
+        "INSERT INTO ai_artifacts (article_id, product, content, signature, created_at_ms, updated_at_ms)
+         VALUES (?2, 'translation', ?1, 'legacy-sig', 1, 1)
+         ON CONFLICT(article_id, product) DO UPDATE SET content = excluded.content",
         rusqlite::params![POLLUTED_TRANSLATION, aid],
     )
     .unwrap();
@@ -667,7 +672,9 @@ fn list_with_content_sanitizes_renderable_fields_meta_only_does_not() {
     let aid = seed_article(&conn, "g-list", Some("https://real.example/posts/10"), None);
     seed_legacy_content(&conn, aid, POLLUTED);
     conn.execute(
-        "UPDATE articles SET translated_content = ?1 WHERE id = ?2",
+        "INSERT INTO ai_artifacts (article_id, product, content, signature, created_at_ms, updated_at_ms)
+         VALUES (?2, 'translation', ?1, 'legacy-sig', 1, 1)
+         ON CONFLICT(article_id, product) DO UPDATE SET content = excluded.content",
         rusqlite::params![POLLUTED_TRANSLATION, aid],
     )
     .unwrap();

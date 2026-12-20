@@ -7,14 +7,12 @@ import { installBackend, seedFromRows, mkRow, setPlan, resetPlan, invokeCount, i
 const { act, createElement } = await import('react');
 const { Lightbox } = await import('../../src/components/Overlays.tsx');
 const { api, awaitLocalFlagWriteFrontier } = await import('../../dist-test/lib/api.js');
-const anchors = await import('../../dist-test/lib/readingPosition.js');
 const state = () => useAppStore.getState();
-const info = { path: 'D:/tests/gallery-restore.flxb', size_bytes: 100, digest: 'c'.repeat(64), sources: 1, articles: 1, starred: 0, missing_bodies: 0 };
-const localStatus = { connected: false, endpoint: null, username: null, mode: 'scheduled', interval_minutes: 15, generation: 1, library_id: 'restored', pending_operations: 0, pending_bodies: 0, pending_publications: 0, last_state_sync: 0, last_body_sync: 0, next_retry_at: 0, last_error: null };
+const info = { path: 'D:/tests/gallery-restore.flxb', sizeBytes: 100, digest: 'c'.repeat(64), sources: 1, articles: 1, starred: 0, missingBodies: 0 };
 const imageRow = (id, images, extra = {}) => mkRow({
-  id, feed_id: 12, title: `画廊条目 ${id}`, url: `https://gallery.example/${id}`,
-  image_url: images[0] ?? null, gallery_first_image_url: images[0] ?? null,
-  image_count: images.length, images, ...extra,
+  id, feedId: 12, title: `画廊条目 ${id}`, url: `https://gallery.example/${id}`,
+  imageUrl: images[0] ?? null, galleryFirstImageUrl: images[0] ?? null,
+  imageCount: images.length, images, ...extra,
 });
 const restoredRow = () => imageRow(99001, ['https://img.example/new-1.png', 'https://img.example/new-2.png']);
 
@@ -49,7 +47,6 @@ async function setup(rows, overrides = {}, { timeline = false, markReadOnOpen = 
   useAppStore.setState((s) => ({ timelineFilter: 'all', settings: { ...s.settings, markReadOnOpen },
     portableBackup: { busy: null, preview: { path: info.path, info: { digest: info.digest } }, result: null, error: null, refreshFailed: false } }));
   setPlan({
-    local_sync_status: () => Promise.resolve(localStatus),
     restore_portable_backup: () => { setCurrentRows([restoredRow()]); return Promise.resolve(info); },
     ...overrides,
   });
@@ -67,11 +64,11 @@ async function setup(rows, overrides = {}, { timeline = false, markReadOnOpen = 
   };
 }
 
-function assertClosed(view) {
+function assertClosed() {
   assert.equal(state().lightboxGallery, null);
   assert.equal(state().lightboxUrl, null);
   assert.equal(state().lightboxEntryId, null);
-  assert.equal(view.container.querySelector('.lightbox-overlay').classList.contains('open'), false);
+  assert.equal(document.body.querySelector('.lightbox-overlay'), null);
 }
 
 async function assertCommitted(task) {
@@ -129,7 +126,7 @@ galleryRestoreTest('恢复画廊：已打开图片立即关闭，既有标读完
   assert.equal(invokeCount('restore_portable_backup'), 0, '不能清空旧标读前沿来恢复');
   await act(async () => { detail.resolve(old); }); await flush(2);
   assertClosed(view);
-  await act(async () => { read.resolve([{ id: old.id, feed_id: old.feed_id }]); });
+  await act(async () => { read.resolve([{ id: old.id, feedId: old.feedId }]); });
   await assertCommitted(task);
   setPlan({ get_article: () => Promise.resolve(restoredRow()), set_read: () => Promise.resolve(null) });
   await view.open(99001);
@@ -149,7 +146,7 @@ for (const outcome of ['success', 'empty', 'reject']) galleryRestoreTest(`恢复
   setPlan({ get_article: () => Promise.resolve(restoredRow()) });
   await view.open(99001);
   const gallery = state().lightboxGallery;
-  const next = view.container.querySelector('.lightbox-next');
+  const next = document.body.querySelector('.lightbox-next');
   assert.ok(gallery.requestId > previousRequest);
   next.focus();
   const reads = invokeCount('set_read');
@@ -220,15 +217,15 @@ galleryRestoreTest('恢复画廊：成功reset本身调用真实关闭动作，�
 
 galleryRestoreTest('恢复画廊：提交后刷新重试先失效新请求，只刷新不重复恢复或推进库代际', async ({ defer, track }) => {
   const view = await setup([imageRow(8451, [])], {
-    get_setting: ({ key }) => key === 'app_settings' ? Promise.reject(new Error('恢复后设置回读失败')) : Promise.resolve(null),
+    get_app_settings: () => Promise.reject(new Error('恢复后设置回读失败')),
   });
   await act(async () => { await state().restorePortableBackup(); }); await flush(3);
   assert.equal(state().portableBackup.result?.kind, 'restore');
   assert.equal(state().portableBackup.refreshFailed, true);
   assert.equal(state().libraryGeneration, 1);
-  const detail = defer(), settings = defer('{}');
+  const detail = defer(), settings = defer({});
   setPlan({ get_article: () => detail.promise,
-    get_setting: ({ key }) => key === 'app_settings' ? settings.promise : Promise.resolve(null) });
+    get_app_settings: () => settings.promise });
   await view.open(99001);
   assert.ok(state().lightboxGallery);
   let retry;
@@ -239,7 +236,7 @@ galleryRestoreTest('恢复画廊：提交后刷新重试先失效新请求，只
   });
   await act(async () => { detail.resolve(restoredRow()); }); await flush(3);
   assertClosed(view);
-  await act(async () => { settings.resolve('{}'); await retry; }); await flush(3);
+  await act(async () => { settings.resolve({}); await retry; }); await flush(3);
   assert.equal(state().portableBackup.refreshFailed, false, state().portableBackup.error ?? '');
   assert.equal(state().libraryRestoreBusy, false);
   assert.equal(state().libraryGeneration, 1);
@@ -247,35 +244,3 @@ galleryRestoreTest('恢复画廊：提交后刷新重试先失效新请求，只
   assertClosed(view);
 });
 
-galleryRestoreTest('恢复画廊：普通WebDAV状态/属性回读保固定成员、滚动位置与当前切图', async () => {
-  const old = imageRow(8501, ['https://img.example/sync-1.png', 'https://img.example/sync-2.png']);
-  const view = await setup([old], {}, { timeline: true, markReadOnOpen: false });
-  await act(async () => { await state().reloadFromBackend(); }); await flush(3);
-  await view.open(old.id);
-  const session = state().readingSession;
-  const requestId = state().lightboxGallery.requestId;
-  const scroller = view.container.querySelector('#timelineContentScroll');
-  scroller.scrollTop = 173;
-  const filterKey = 'image|all|all|all|newest';
-  anchors.rearmTopAnchor(String(old.id), filterKey, performance.now(), 13);
-  anchors.stashTopAnchorForReturn();
-  const anchor = anchors.peekReturnAnchor(filterKey);
-  const membersBefore = invokeCount('list_article_member_ids');
-  const connected = { ...localStatus, connected: true, last_state_sync: 1234 };
-  setPlan({ local_sync_run: () => Promise.resolve(connected), local_sync_status: () => Promise.resolve(connected) });
-  setCurrentRows([{ ...old, is_starred: true }, imageRow(8502, ['https://img.example/new-member.png'])]);
-  await act(async () => { await state().runLocalSync(); await state().reloadFromBackend({ keepReadingPosition: true }); });
-  await flush(3);
-  assert.equal(invokeCount('local_sync_run'), 1);
-  assert.equal(state().libraryGeneration, 0);
-  assert.equal(state().readingSession.generation, session.generation);
-  assert.deepEqual(state().readingSession.memberIds, session.memberIds);
-  assert.equal(invokeCount('list_article_member_ids'), membersBefore);
-  assert.equal(state().entries[0].isStarred, true);
-  assert.equal(state().activeArticleId, String(old.id));
-  assert.equal(state().lightboxGallery.requestId, requestId);
-  assert.equal(scroller.scrollTop, 173);
-  assert.deepEqual(anchors.peekReturnAnchor(filterKey), anchor);
-  await act(async () => { view.container.querySelector('.lightbox-next').click(); });
-  assert.equal(state().lightboxUrl, old.images[1]);
-});

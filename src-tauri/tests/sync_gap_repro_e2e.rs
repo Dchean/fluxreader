@@ -2,16 +2,15 @@
 //!
 //! 约定：修复完成的场景去掉 #[ignore] 并断言期望行为（默认 `cargo test` 即覆盖）；
 //! 尚未修复的场景保留 #[ignore] 与原因标注（复现旧缺陷，修复后转正）。
-//! 缺口定位与修复设计见 .agents/notes/implemented/architecture/2026-11-13-同步写回与状态一致性.md
-//! 与 .agents/notes/implemented/architecture/2026-11-13-同步写回与状态一致性.md。
+//! 缺口定位与修复设计见 .agents/decisions.md。
 //!
 //! 运行：cargo test --test sync_gap_repro_e2e（默认集含全部已转正场景）
 
 mod common;
 mod mock_greader;
 
-use app_lib::db;
 use app_lib::sync;
+use common::v3_harness as db;
 use mock_greader::{subscription_edit_actions, MockGReader};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -537,7 +536,7 @@ async fn pull_entry_insert_failure_must_be_reported() {
     let entry_id = server.add_entry_ret(10, entry_url, "Will Fail", false, false);
 
     // 注入确定性失败：插该 guid 的文章时 RAISE(ABORT)
-    let guid = db::remote_identity_guid(&entry_id.to_string());
+    let guid = db::remote_identity_guid(entry_id);
     {
         let conn = db.lock().await;
         conn.execute_batch(&format!(
@@ -651,7 +650,6 @@ async fn feed_rename_and_move_push_edit_subscription() {
             None,
             None,
             None,
-            None,
         )
         .expect("record edit")
     };
@@ -691,7 +689,6 @@ async fn feed_rename_and_move_push_edit_subscription() {
             feed_id,
             None,
             Some(target_folder),
-            None,
             None,
             None,
             None,
@@ -816,18 +813,18 @@ async fn offline_mark_all_read_queued_and_pushed_after_connect() {
     .await;
     let (a1, a2) = (aids[0], aids[1]);
 
-    // 命令层真实逻辑（mark_all_read 的范围标读 + 入队）；此处显式前置断言
-    // "未配置"以证明测试确实覆盖离线分支
+    // 命令层真实逻辑（2.0 前端全读统一经 set_read_bulk → apply_read_bulk 批量标读 + 入队）；
+    // 此处显式前置断言 "未配置" 以证明测试确实覆盖离线分支
     let (n, scoped) = {
         let conn = db.lock().await;
         assert!(
             matches!(sync::read_credentials(&conn), Ok(None)),
             "前置条件：离线阶段必须未配置同步凭据"
         );
-        let ids = db::list_unread_ids_scoped(&conn, None, None, false, None, None).unwrap();
-        let n = app_lib::commands::apply_mark_all_read(&conn, None, None, false, None, None)
-            .expect("mark_all_read (offline)");
-        (n, ids)
+        let ids = db::list_unread_ids_scoped(&conn, None, None, false, None).unwrap();
+        let receipts =
+            app_lib::commands::apply_read_bulk(&conn, &ids, true).expect("set_read_bulk (offline)");
+        (receipts.len(), ids)
     };
     assert_eq!(n, 2, "离线「全部已读」应标读两篇未读文章");
     assert_eq!(scoped.len(), 2, "前置条件：入队集合应含两篇未读文章");
@@ -836,7 +833,7 @@ async fn offline_mark_all_read_queued_and_pushed_after_connect() {
     let queued: Vec<(Option<i64>, String)> = {
         let conn = db.lock().await;
         let mut stmt = conn
-            .prepare("SELECT article_id, action FROM sync_queue ORDER BY id")
+            .prepare("SELECT article_id, CASE WHEN field='read' AND desired_state=1 THEN 'read' WHEN field='read' THEN 'unread' WHEN desired_state=1 THEN 'star' ELSE 'unstar' END FROM sync_queue ORDER BY id")
             .unwrap();
         let rows = stmt
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -932,7 +929,7 @@ async fn offline_star_change_pushed_after_connect() {
     let queued: Vec<(Option<i64>, String)> = {
         let conn = db.lock().await;
         let mut stmt = conn
-            .prepare("SELECT article_id, action FROM sync_queue ORDER BY id")
+            .prepare("SELECT article_id, CASE WHEN field='read' AND desired_state=1 THEN 'read' WHEN field='read' THEN 'unread' WHEN desired_state=1 THEN 'star' ELSE 'unstar' END FROM sync_queue ORDER BY id")
             .unwrap();
         let rows = stmt
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -1129,7 +1126,6 @@ async fn feed_edit_without_backend_stays_local() {
             None,
             None,
             None,
-            None,
         )
         .expect("record edit (local only)")
     };
@@ -1164,13 +1160,17 @@ async fn add_feed_pushes_folder_membership() {
             &conn, url, None, "New Feed", None, fid, "inherit", true, false,
         )
         .unwrap();
-        // 命令层等价入队：payload 携带目标分类 id
-        db::enqueue_sync(
+        // 命令层等价入队：v3 经 subscription_outbox 携带目标分类
+        let ctx = sync::current_account(&conn)
+            .unwrap()
+            .expect("configured account");
+        db::enqueue_subscribe(
             &conn,
-            None,
-            Some(url),
-            "add_feed",
-            Some(&serde_json::json!({ "folder_id": fid }).to_string()),
+            ctx.generation,
+            &ctx.key,
+            url,
+            Some("New Feed"),
+            Some("目标分类"),
         )
         .unwrap();
         fid
@@ -1220,43 +1220,27 @@ async fn add_feed_pushes_folder_membership() {
     assert_eq!(bound, Some(101), "本地订阅应绑定 quick_add 返回的远端 id");
 }
 
-/// 空 URL 的 legacy add_feed 不得进入 quick_add：trim 后为空即在计划阶段跳过，
-/// 队列行保留并维持 local_only/no_feed_url，不向服务端发送无效订阅请求。
+/// 空 URL 不得进入 quick_add：v3 订阅 outbox 在入队边界即拒绝空白 URL，不向服务端发请求。
 #[tokio::test]
 async fn whitespace_only_add_feed_url_does_not_enter_quick_add() {
     let (db, http, server) = setup("gap_empty_add_feed_url").await;
     {
         let conn = db.lock().await;
-        db::enqueue_sync(&conn, None, Some(" \t\n "), "add_feed", None).unwrap();
+        let ctx = sync::current_account(&conn)
+            .unwrap()
+            .expect("configured account");
+        assert!(
+            db::enqueue_subscribe(&conn, ctx.generation, &ctx.key, " \t\n ", None, None).is_err(),
+            "空白 URL 必须在入队边界被显式拒绝"
+        );
     }
 
     sync::feeds_phase(&db, &http).await.expect("feeds phase");
 
     assert!(
         server.subscribed_urls.lock().unwrap().is_empty(),
-        "trim 后为空的 add_feed 不得进入 quick_add"
+        "trim 后为空的订阅请求不得进入 quick_add"
     );
-
-    let conn = db.lock().await;
-    let count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM sync_queue WHERE action = 'add_feed'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(count, 1, "空 URL 队项必须保留，不得静默删除");
-    let (status, reason, last_error_class): (String, Option<String>, Option<String>) = conn
-        .query_row(
-            "SELECT status, unbound_reason, last_error_class
-               FROM sync_queue WHERE action = 'add_feed'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .unwrap();
-    assert_eq!(status, db::SYNC_QUEUE_STATUS_LOCAL_ONLY);
-    assert_eq!(reason.as_deref(), Some("no_feed_url"));
-    assert_eq!(last_error_class.as_deref(), Some("unbound"));
 }
 
 /// A-4：分类改名后，远端旧 label 不再被 pull 复活成重复空目录。
@@ -1459,10 +1443,8 @@ async fn stale_unbound_queue_items_expire_without_losing_local_state() {
         let conn = db.lock().await;
         app_lib::commands::record_read_state(&conn, aid, true).expect("enqueue read");
         // 回填入队时间为 40 天前（超过 30 天保留期）
-        let old = (chrono::Utc::now() - chrono::Duration::days(40))
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string();
-        conn.execute("UPDATE sync_queue SET created_at = ?1", [old])
+        let old_ms = (chrono::Utc::now() - chrono::Duration::days(40)).timestamp_millis();
+        conn.execute("UPDATE sync_queue SET created_at_ms = ?1", [old_ms])
             .unwrap();
     }
 
@@ -1482,7 +1464,7 @@ async fn stale_unbound_queue_items_expire_without_losing_local_state() {
         .unwrap()
     };
     assert_eq!(left, 1, "陈旧意图必须保留，不得物理删除");
-    assert_eq!(status, "expired_unconfirmed");
+    assert_eq!(status, "expired");
     assert_eq!(is_read, 1, "本地已读状态不得因队列老化回滚");
     assert!(
         report.errors.iter().any(|e| e.contains("队列老化")),
@@ -1544,4 +1526,318 @@ async fn fresh_queue_items_survive_aging() {
             .unwrap()
     };
     assert_eq!(left, 1, "保留期内的队列项应保留（等待绑定后补推）");
+}
+
+/// R5b 回归：expired 过期意图须持续保护本地读藏不被远端覆盖，手动重试须按当前文章
+/// 读藏状态建立全新操作 ID（含 bound_pending / bindable_retry / local_only / remaining_expired
+/// 四桶准确分类），且用户再次切换读藏须刷新 created_at_ms 避免次轮秒过期。
+#[tokio::test]
+async fn expired_intents_protect_local_flags_refresh_desired_state_on_retry_and_reset_created_on_retoggle(
+) {
+    use app_lib::storage::repo::sync_state;
+
+    let (db, http, server) = setup("gap_expired_lifecycle").await;
+    let url = "http://example.com/expired-then-bound";
+    // 远端存在同 URL 条目且状态为未读 + 未收藏（与本地已读 + 已收藏相反）
+    let remote_eid = server.add_entry_ret(10, url, "Expired Bound Entry", false, false);
+
+    let (bound_aid, bindable_aid, local_only_aid, inactive_aid, retoggle_aid) = {
+        let conn = db.lock().await;
+        let folder_id = db::create_folder(&conn, "测试分类", "article").unwrap();
+        let feed_bound = db::insert_feed(
+            &conn,
+            "http://127.0.0.1:8765/local_feed.xml", // 与 mock feed 10 同 URL
+            None,
+            "Bound Feed",
+            None,
+            folder_id,
+            "inherit",
+            true,
+            false,
+        )
+        .unwrap();
+        let feed_local = db::insert_feed(
+            &conn,
+            "http://example.com/pure-local-only.xml",
+            None,
+            "Pure Local Feed",
+            None,
+            folder_id,
+            "inherit",
+            true,
+            false,
+        )
+        .unwrap();
+        let feed_inactive = db::insert_feed(
+            &conn,
+            "http://example.com/inactive-feed.xml",
+            None,
+            "Inactive Feed",
+            None,
+            folder_id,
+            "inherit",
+            true,
+            false,
+        )
+        .unwrap();
+
+        let mk_article = |guid: &str, link: &str, title: &str| db::NewArticle {
+            guid: guid.into(),
+            url: Some(link.into()),
+            title: title.into(),
+            author: None,
+            summary: None,
+            content_html: Some("<p>Mock fetched content</p>".into()),
+            body_text: "Mock fetched content".into(),
+            image_url: None,
+            enclosure_url: None,
+            enclosure_mime: None,
+            duration_sec: None,
+            published_at: Some(chrono::Utc::now().to_rfc3339()),
+            source: "direct".into(),
+        };
+
+        let bound_aid = db::upsert_article_with_feed(
+            &conn,
+            feed_bound,
+            &mk_article("guid-exp-bound", url, "Expired Bound Entry"),
+            false,
+        )
+        .unwrap()
+        .0;
+        let bindable_aid = db::upsert_article_with_feed(
+            &conn,
+            feed_bound,
+            &mk_article(
+                "guid-exp-bindable",
+                "http://example.com/not-on-remote-yet",
+                "Still Unbound Article",
+            ),
+            false,
+        )
+        .unwrap()
+        .0;
+        let local_only_aid = db::upsert_article_with_feed(
+            &conn,
+            feed_local,
+            &mk_article(
+                "guid-exp-local",
+                "http://example.com/pure-local-post",
+                "Pure Local Article",
+            ),
+            false,
+        )
+        .unwrap()
+        .0;
+        let inactive_aid = db::upsert_article_with_feed(
+            &conn,
+            feed_inactive,
+            &mk_article(
+                "guid-exp-inactive",
+                "http://example.com/inactive-post",
+                "Inactive Feed Article",
+            ),
+            false,
+        )
+        .unwrap()
+        .0;
+        let retoggle_aid = db::upsert_article_with_feed(
+            &conn,
+            feed_local,
+            &mk_article(
+                "guid-exp-retoggle",
+                "http://example.com/retoggle-post",
+                "Retoggle Article",
+            ),
+            false,
+        )
+        .unwrap()
+        .0;
+
+        // 本地全部标为已读/收藏，并回填 40 天前的 created_at_ms
+        app_lib::commands::record_read_state(&conn, bound_aid, true).unwrap();
+        app_lib::commands::record_star_state(&conn, bound_aid, true).unwrap();
+        app_lib::commands::record_read_state(&conn, bindable_aid, true).unwrap();
+        app_lib::commands::record_read_state(&conn, local_only_aid, true).unwrap();
+        app_lib::commands::record_read_state(&conn, inactive_aid, true).unwrap();
+        app_lib::commands::record_read_state(&conn, retoggle_aid, true).unwrap();
+        conn.execute("UPDATE feeds SET active = 0 WHERE id = ?1", [feed_inactive])
+            .unwrap();
+
+        let old_ms = (chrono::Utc::now() - chrono::Duration::days(40)).timestamp_millis();
+        conn.execute("UPDATE sync_queue SET created_at_ms = ?1", [old_ms])
+            .unwrap();
+
+        (
+            bound_aid,
+            bindable_aid,
+            local_only_aid,
+            inactive_aid,
+            retoggle_aid,
+        )
+    };
+
+    // 1) 首轮 states_phase 触发老化：全部转为 expired，本地已读/收藏保留
+    let _ = sync::states_phase(&db, &http, false)
+        .await
+        .expect("initial states phase ages stale rows");
+    {
+        let conn = db.lock().await;
+        let expired_cnt: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sync_queue WHERE status = 'expired'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(expired_cnt, 6, "6 条超期意图均应转为 expired");
+    }
+
+    // 2) 后续同步绑定 feed 10 并拉取远端未读/未收藏条目：
+    //    expired 必须保护本地 is_read=1 / is_starred=1 不被远端覆盖，且不自动升格推送
+    let _ = sync::feeds_phase(&db, &http).await.expect("feeds phase");
+    let _ = sync::states_phase(&db, &http, false)
+        .await
+        .expect("states phase after feed bind");
+    let (old_read_qid, old_star_qid): (i64, i64) = {
+        let conn = db.lock().await;
+        let (is_read, is_starred, rid, origin_fid): (bool, bool, Option<i64>, Option<i64>) = conn
+            .query_row(
+                "SELECT is_read, is_starred, remote_id, remote_origin_feed_id FROM articles WHERE id = ?1",
+                [bound_aid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(rid, Some(remote_eid), "文章应完成远端身份绑定");
+        assert_eq!(origin_fid, Some(10), "文章应具备远端来源证明");
+        assert!(is_read, "expired 意图必须保护本地已读状态不被远端未读覆写");
+        assert!(
+            is_starred,
+            "expired 意图必须保护本地收藏状态不被远端未收藏覆写"
+        );
+        let (read_id, read_status): (i64, String) = conn
+            .query_row(
+                "SELECT id, status FROM sync_queue WHERE article_id = ?1 AND field = 'read'",
+                [bound_aid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let (star_id, star_status): (i64, String) = conn
+            .query_row(
+                "SELECT id, status FROM sync_queue WHERE article_id = ?1 AND field = 'star'",
+                [bound_aid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(read_status, "expired", "expired 不得静默自动推送");
+        assert_eq!(star_status, "expired", "expired 不得静默自动推送");
+        (read_id, star_id)
+    };
+
+    // 3) 校验用户在过期项上再次切换读态会刷新 created_at_ms，不会在次轮秒过期
+    {
+        let conn = db.lock().await;
+        app_lib::commands::record_read_state(&conn, retoggle_aid, false).unwrap();
+    }
+    let _ = sync::states_phase(&db, &http, false)
+        .await
+        .expect("states phase after retoggle");
+    {
+        let conn = db.lock().await;
+        let retoggle_status: String = conn
+            .query_row(
+                "SELECT status FROM sync_queue WHERE article_id = ?1 AND field = 'read'",
+                [retoggle_aid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            retoggle_status, "awaiting_binding",
+            "重新操作过期项必须刷新 created_at_ms，避免立即二次老化"
+        );
+    }
+
+    // 4) 模拟重试前文章当前状态与过期队项旧 desired_state 出现偏差（star 当前已为 false），
+    //    手动 retry_expired_detailed 须按当前文章目标建立新操作 ID 并准确分类 4 个桶
+    let retry_result = {
+        let conn = db.lock().await;
+        conn.execute(
+            "UPDATE articles SET is_starred = 0 WHERE id = ?1",
+            [bound_aid],
+        )
+        .unwrap();
+        let gen = sync_state::sync_generation(&conn).unwrap();
+        sync_state::retry_expired_detailed(&conn, chrono::Utc::now().timestamp_millis(), gen)
+            .unwrap()
+    };
+    assert_eq!(
+        retry_result.bound_pending, 2,
+        "已验证绑定的 read+star 进待推送"
+    );
+    assert_eq!(retry_result.bindable_retry, 1, "已绑源未绑文进等待身份");
+    assert_eq!(retry_result.local_only, 1, "纯本地活跃源进仅本机");
+    assert_eq!(retry_result.requeued, 4, "requeued = 2 + 1 + 1");
+    assert_eq!(retry_result.remaining_expired, 1, "停用源条目保留 expired");
+
+    {
+        let conn = db.lock().await;
+        let (new_read_id, new_read_desired, new_read_status): (i64, bool, String) = conn
+            .query_row(
+                "SELECT id, desired_state, status FROM sync_queue WHERE article_id = ?1 AND field = 'read'",
+                [bound_aid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        let (new_star_id, new_star_desired, new_star_status): (i64, bool, String) = conn
+            .query_row(
+                "SELECT id, desired_state, status FROM sync_queue WHERE article_id = ?1 AND field = 'star'",
+                [bound_aid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert!(new_read_id > old_read_qid, "重试必须生成全新操作 ID");
+        assert!(new_star_id > old_star_qid, "重试必须生成全新操作 ID");
+        assert_eq!(new_read_status, "pending");
+        assert_eq!(new_star_status, "pending");
+        assert!(new_read_desired, "read 目标态应与当前文章 is_read=1 一致");
+        assert!(
+            !new_star_desired,
+            "star 目标态必须刷新为当前文章 is_starred=0，不得推送过期旧目标 1"
+        );
+        let inactive_status: String = conn
+            .query_row(
+                "SELECT status FROM sync_queue WHERE article_id = ?1 AND field = 'read'",
+                [inactive_aid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(inactive_status, "expired");
+        let _ = (bindable_aid, local_only_aid);
+    }
+
+    // 5) 下一轮 states_phase 推送重试后的 bound_pending 并读回确认清空
+    let _ = sync::states_phase(&db, &http, false)
+        .await
+        .expect("push retried intents");
+    {
+        let conn = db.lock().await;
+        let bound_left: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sync_queue WHERE article_id = ?1",
+                [bound_aid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(bound_left, 0, "重试后的已绑定意图应完成推送并确认出队");
+    }
+    let entries = server.entries.lock().unwrap();
+    let remote_entry = entries
+        .iter()
+        .find(|e| e.id == remote_eid)
+        .expect("远端条目应存在");
+    assert!(remote_entry.read, "远端条目应按当前目标被标为已读");
+    assert!(
+        !remote_entry.starred,
+        "远端条目应保持未收藏（不得被过期旧 desired_state=true 误标收藏）"
+    );
 }

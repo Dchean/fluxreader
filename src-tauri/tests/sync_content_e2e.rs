@@ -9,8 +9,8 @@
 mod common;
 mod mock_greader;
 
-use app_lib::db;
 use app_lib::sync;
+use common::v3_harness as db;
 use mock_greader::{MockEnclosure, MockGReader};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -81,12 +81,12 @@ async fn miniflux_origin_feed_pulls_new_entries_in_light_sync() {
         );
         let source: String = conn
             .query_row(
-                "SELECT source FROM articles WHERE url = 'http://example.com/remote-only/post/new-1'",
+                "SELECT first_source FROM articles WHERE url = 'http://example.com/remote-only/post/new-1'",
                 [],
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(source, "miniflux");
+        assert_eq!(source, "remote");
     }
 }
 
@@ -169,7 +169,7 @@ async fn pending_local_read_wins_over_stale_remote_in_upsert() {
     // 队列必须还在（推送确实失败了，本地变更仍待推）——pending 是本测试的前提
     let queued: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM sync_queue WHERE action = 'read'",
+            "SELECT COUNT(*) FROM sync_queue WHERE field = 'read' AND desired_state = 1",
             [],
             |r| r.get(0),
         )
@@ -336,6 +336,7 @@ fn normalized_url_match_maps_same_article() {
         false,
     )
     .unwrap();
+    db::set_feed_remote_id(&conn, feed, 10).unwrap();
     let a = db::NewArticle {
         guid: "g-norm".into(),
         url: Some("https://example.com/story/".into()),
@@ -353,9 +354,9 @@ fn normalized_url_match_maps_same_article() {
     };
     let (aid, _) = db::upsert_article_with_feed(&conn, feed, &a, false).unwrap();
 
-    // 规范化URL仅缩小候选；本夹具标题、正文与附件全部相同，允许首绑。
+    // 规范化URL仅缩小候选；远端无 source_guid（如 Fever）时按 URL 归一化首绑。
     let mut remote = a;
-    remote.guid = "remote-100".into();
+    remote.guid = String::new();
     remote.source = "miniflux".into();
     remote.url = Some("http://example.com/story".into());
     let bound = db::upsert_remote_article(&conn, feed, &remote, Some(100)).unwrap();
@@ -431,7 +432,7 @@ async fn miniflux_entry_published_before_cursor_stays_out_of_light_window() {
         let conn = db.lock().await;
         let (count, is_read, source): (i64, bool, String) = conn
             .query_row(
-                "SELECT COUNT(*), COALESCE(MAX(is_read), 0), COALESCE(MAX(source), '')
+                "SELECT COUNT(*), COALESCE(MAX(is_read), 0), COALESCE(MAX(first_source), '')
                  FROM articles WHERE url = 'http://example.com/remote-only/post/history-1'",
                 [],
                 |r| {
@@ -444,7 +445,7 @@ async fn miniflux_entry_published_before_cursor_stays_out_of_light_window() {
             )
             .unwrap();
         assert_eq!(count, 1, "手动全量（ot=0）必须拉入历史文章");
-        assert_eq!(source, "miniflux");
+        assert_eq!(source, "remote");
         assert!(
             is_read,
             "read 历史文章经全量拉入后按远端已读落地（合并状态）"

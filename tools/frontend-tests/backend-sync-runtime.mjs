@@ -1,7 +1,7 @@
 export const id = 'backend-sync-runtime';
 
 function report(errors = []) {
-  return { pushed_states: 0, pushed_feeds: 0, pulled_feeds: 0, pulled_entries: 0, merged_states: 0, errors };
+  return { pushedStates: 0, pushedFeeds: 0, pulledFeeds: 0, pulledEntries: 0, mergedStates: 0, errors };
 }
 
 export async function run(ctx) {
@@ -69,13 +69,13 @@ export async function run(ctx) {
   const originalReload = store.getState().reloadFromBackend;
   store.setState({ reloadFromBackend: async () => {}, toasts: [], errors: [] });
   const calls = [];
-  let result = { activity_id: ++backendId, feeds: null, states: null,
+  let result = { activityId: ++backendId, feeds: null, states: null,
     error: { stage: 'feeds', code: 'auth', message: '认证失败，未连接到该账户' } };
   const restore = overrideGlobal(globalThis, '__INVOKE__', async (cmd, args) => {
     calls.push({ cmd, args });
     if (cmd === 'sync_run') return result;
     if (cmd === 'sync_phase') return report();
-    if (cmd === 'refresh_all_feeds') return { new_articles: 0, failed_feeds: 0 };
+    if (cmd === 'refresh_all_feeds') return { newArticles: 0, failedFeeds: 0 };
     return null;
   });
   try {
@@ -85,30 +85,28 @@ export async function run(ctx) {
       && store.getState().syncFailure?.message.includes('认证失败')
       && calls.filter((call) => call.cmd === 'sync_run').length === 1
       && !calls.some((call) => call.cmd === 'sync_phase'));
-    result = { activity_id: ++backendId, feeds: report(['feeds partial']), states: report(['states partial']), error: null };
+    result = { activityId: ++backendId, feeds: report(['feeds partial']), states: report(['states partial']), error: null };
     await store.getState().triggerManualSync();
     checkNew('(runtime-8) 单IPC两阶段报告都消费，feeds部分失败不吞states错误',
       store.getState().syncFailure?.message.includes('feeds partial')
       && store.getState().syncFailure?.message.includes('states partial'));
-    result = { activity_id: ++backendId, feeds: report(), states: null,
+    result = { activityId: ++backendId, feeds: report(), states: null,
       error: { stage: 'states', code: 'network', message: '状态拉取超时' } };
     await store.getState().triggerManualSync();
     checkNew('(runtime-9) states Err保留已经成功的feeds并按真实阶段显示失败',
       store.getState().syncFailure?.stage === 'states'
       && store.getState().syncFailure?.message === '状态拉取超时');
-    result = { activity_id: ++backendId, feeds: null, states: null,
+    result = { activityId: ++backendId, feeds: null, states: null,
       error: { stage: 'feeds', code: 'notConnected', message: '未配置同步服务' } };
     await store.getState().triggerManualSync();
     checkNew('(runtime-10) 明确NotConfigured仍可纯直连刷新成功', store.getState().syncStatus === 'synced');
     const { api } = await import('../../src/lib/api.ts');
-    await api.syncPhase('states', true);
-    checkNew('(runtime-11) 旧sync_phase API仍以原参数可调用',
-      calls.at(-1)?.cmd === 'sync_phase' && calls.at(-1)?.args.which === 'states'
-      && calls.at(-1)?.args.full === true);
+    checkNew('(runtime-11) 2.0 已退役旧 sync_phase IPC，手动与后台同步统一收口 sync_run',
+      !('syncPhase' in api) && typeof api.syncRun === 'function');
     const failedId = ++backendId;
     emit(failedId, 'started');
     emit(failedId, 'finished', { outcome: 'error', message: '后台端点失败' });
-    result = { activity_id: ++backendId, feeds: report(), states: report(), error: null };
+    result = { activityId: ++backendId, feeds: report(), states: report(), error: null };
     const before = calls.filter((call) => call.cmd === 'sync_run').length;
     const retry = store.getState().errors.find((error) => error.key === 'sync:backend');
     retry.action.run();

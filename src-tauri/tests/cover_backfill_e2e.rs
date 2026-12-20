@@ -18,8 +18,8 @@
 //!
 //! 运行：cargo test --test cover_backfill_e2e
 
-use app_lib::db::{self, NewArticle};
 use app_lib::scheduler::{cover_backfill_round, CoverBackfillState, ShutdownToken};
+use common::v3_harness::{self as db, NewArticle};
 use mock_greader::MockGReader;
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -197,17 +197,6 @@ fn article(
     url: &str,
     image_url: Option<&str>,
 ) -> i64 {
-    article_with_source(conn, feed_id, index, url, image_url, "direct")
-}
-
-fn article_with_source(
-    conn: &rusqlite::Connection,
-    feed_id: i64,
-    index: i64,
-    url: &str,
-    image_url: Option<&str>,
-    source: &str,
-) -> i64 {
     let a = NewArticle {
         guid: format!("cover-{feed_id}-{index}"),
         url: Some(url.to_string()),
@@ -221,7 +210,7 @@ fn article_with_source(
         enclosure_mime: None,
         duration_sec: None,
         published_at: Some((chrono::Utc::now() - chrono::Duration::minutes(index)).to_rfc3339()),
-        source: source.into(),
+        source: "direct".into(),
     };
     db::upsert_article_with_feed(conn, feed_id, &a, false)
         .unwrap()
@@ -245,7 +234,7 @@ async fn row_by_url(
 ) -> (i64, Option<String>, String) {
     let conn = db.lock().await;
     conn.query_row(
-        "SELECT id, image_url, source FROM articles WHERE url = ?1",
+        "SELECT id, image_url, first_source FROM articles WHERE url = ?1",
         rusqlite::params![url],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )
@@ -255,7 +244,7 @@ async fn row_by_url(
 /// 候选集合（一次取全：测试库规模小，limit 取 500 与分页语义无关）。
 async fn candidates(db: &Arc<tokio::sync::Mutex<rusqlite::Connection>>) -> Vec<(i64, String)> {
     let conn = db.lock().await;
-    db::articles_without_cover(&conn, 500, 0).unwrap()
+    db::articles_without_cover(&conn, 500).unwrap()
 }
 
 fn new_state() -> Arc<tokio::sync::Mutex<CoverBackfillState>> {
@@ -309,15 +298,13 @@ async fn broken_cover_report_clears_matching_direct_cover_and_backfills_it() {
         .unwrap();
         let target_before = article_snapshot(&conn, id);
         let neighbor_before = article_snapshot(&conn, neighbor);
-        assert_eq!(
-            db::clear_article_cover_if_matches(&conn, id, "https://img.example.com/other.jpg")
+        assert!(
+            !db::clear_article_cover_if_matches(&conn, id, "https://img.example.com/other.jpg")
                 .unwrap(),
-            0,
             "URL 不一致时不得清空封面"
         );
-        assert_eq!(
-            db::clear_article_cover_if_matches(&conn, empty_id, &page).unwrap(),
-            0,
+        assert!(
+            !db::clear_article_cover_if_matches(&conn, empty_id, &page).unwrap(),
             "本已无封面的文章不得被当作成功清空"
         );
         assert_eq!(
@@ -329,14 +316,12 @@ async fn broken_cover_report_clears_matching_direct_cover_and_backfills_it() {
             .unwrap(),
             Some(stale.to_string())
         );
-        assert_eq!(
-            db::clear_article_cover_if_matches(&conn, i64::MAX, stale).unwrap(),
-            0,
+        assert!(
+            !db::clear_article_cover_if_matches(&conn, i64::MAX, stale).unwrap(),
             "不存在的文章不得报告清空成功"
         );
-        assert_eq!(
+        assert!(
             db::clear_article_cover_if_matches(&conn, id, stale).unwrap(),
-            1,
             "URL 完全匹配的 direct 封面应被清空"
         );
         assert_eq!(
@@ -352,9 +337,8 @@ async fn broken_cover_report_clears_matching_direct_cover_and_backfills_it() {
             neighbor_before,
             "即使其它文章持有相同封面 URL，也不得被一并清空或改变其它字段"
         );
-        assert_eq!(
-            db::clear_article_cover_if_matches(&conn, id, stale).unwrap(),
-            0,
+        assert!(
+            !db::clear_article_cover_if_matches(&conn, id, stale).unwrap(),
             "重复上报空值不得再次报告清空"
         );
     }
@@ -384,38 +368,47 @@ async fn broken_cover_report_clears_matching_miniflux_cover_but_not_later_replac
         "http://cover.test/miniflux.xml",
         "远端源",
     );
+    db::set_feed_remote_id(&conn, f, 10).unwrap();
     let url = "https://img.example.com/miniflux.jpg";
-    let id = article_with_source(
-        &conn,
-        f,
-        0,
-        "https://article.example.com/miniflux",
-        Some(url),
-        "miniflux",
-    );
+    let a = NewArticle {
+        guid: format!("cover-{f}-0"),
+        url: Some("https://article.example.com/miniflux".into()),
+        title: "第 0 篇".into(),
+        author: None,
+        summary: None,
+        content_html: Some("<p>正文无图</p>".into()),
+        body_text: "正文无图".into(),
+        image_url: Some(url.into()),
+        enclosure_url: None,
+        enclosure_mime: None,
+        duration_sec: None,
+        published_at: Some(chrono::Utc::now().to_rfc3339()),
+        source: "remote".into(),
+    };
+    let id = db::upsert_remote_article(&conn, f, &a, Some(1001))
+        .unwrap()
+        .id;
 
-    assert_eq!(
+    assert!(
         db::clear_article_cover_if_matches(&conn, id, url).unwrap(),
-        1,
         "服务端条目的本机坏图也应可清空"
     );
     assert_eq!(
         conn.query_row(
-            "SELECT image_url, source FROM articles WHERE id = ?1",
+            "SELECT image_url, first_source FROM articles WHERE id = ?1",
             [id],
             |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, String>(1)?)),
         )
         .unwrap(),
-        (None, "miniflux".to_string())
+        (None, "remote".to_string())
     );
     conn.execute(
         "UPDATE articles SET image_url = 'https://img.example.com/new.jpg' WHERE id = ?1",
         [id],
     )
     .unwrap();
-    assert_eq!(
-        db::clear_article_cover_if_matches(&conn, id, url).unwrap(),
-        0,
+    assert!(
+        !db::clear_article_cover_if_matches(&conn, id, url).unwrap(),
         "旧404不能清后来新封面"
     );
 }
@@ -561,7 +554,7 @@ struct ArticleSnapshot {
 
 fn article_snapshot(conn: &rusqlite::Connection, id: i64) -> ArticleSnapshot {
     conn.query_row(
-        "SELECT a.image_url, a.feed_id, a.url, a.title, a.source, a.is_read, a.is_starred, c.content_html
+        "SELECT a.image_url, a.feed_id, a.url, a.title, a.first_source, a.is_read, a.is_starred, c.content_html
          FROM articles a LEFT JOIN contents c ON c.id = a.content_id WHERE a.id = ?1",
         [id],
         |row| {
@@ -942,7 +935,7 @@ async fn server_backend_matrix(shape: ServerShape) {
         "[{}] 服务端入库已用正文首图兜底（sync/entries.rs）",
         shape.tag()
     );
-    assert_eq!(img_source, "miniflux");
+    assert_eq!(img_source, "remote");
     let (page_id, page_cover_before, _) = row_by_url(&db, &page_cover).await;
     assert_eq!(
         page_cover_before,

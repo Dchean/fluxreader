@@ -16,16 +16,16 @@ import { componentTest, mount, flush, waitFor, resetStore, getBodyEntry, useAppS
 import { installBackend, seedFromRows, mkRow, clearInvokeCalls, invokeCount, setPlan, resetPlan, deferred } from './fixtures.mjs';
 
 const UNSIGNED_ROW = mkRow({
-  id: 101, title: '旧无签名产物文章', content_html: '<p>正文</p>',
-  ai_summary: '存量摘要（无签名）',
-  translated_content: '<p>存量译文（无签名）</p>',
+  id: 101, title: '旧无签名产物文章', contentHtml: '<p>正文</p>',
+  aiSummary: '存量摘要（无签名）',
+  translatedContent: '<p>存量译文（无签名）</p>',
   // ai_summary_sig/translated_sig 缺省 = null（存量无签名产物）
 });
 
 const SIGNED_ROW = mkRow({
-  id: 102, title: '已验证版本文章', content_html: '<p>正文</p>',
-  ai_summary: '已验证摘要', ai_summary_sig: 'sig-summary-1',
-  translated_content: '<p>已验证译文</p>', translated_sig: 'sig-translation-1',
+  id: 102, title: '已验证版本文章', contentHtml: '<p>正文</p>',
+  aiSummary: '已验证摘要', aiSummarySig: 'sig-summary-1',
+  translatedContent: '<p>已验证译文</p>', translatedSig: 'sig-translation-1',
 });
 
 componentTest('OPT-013 B1/B3：无签名产物呈现「已过期」标记，带签名且校验通过的产物不呈现', { timeout: 30000 }, async () => {
@@ -92,9 +92,9 @@ componentTest('OPT-013 B1：未命中不短路（真实点击发起生成），�
   /* 提交契约忠实模拟：生成成功后 DB 行即含新产物与签名（真实后端在 Done 前
      已提交；回读行必须反映它，否则是假后端不忠实）。 */
   const committedSummaryRow = mkRow({
-    id: 101, title: '未标记版本文章', content_html: '<p>正文</p>',
-    ai_summary: '重新生成的摘要', ai_summary_sig: 'sig-summary-new',
-    translated_content: '<p>存量译文（无签名）</p>',
+    id: 101, title: '未标记版本文章', contentHtml: '<p>正文</p>',
+    aiSummary: '重新生成的摘要', aiSummarySig: 'sig-summary-new',
+    translatedContent: '<p>存量译文（无签名）</p>',
   });
   setPlan({
     ai_cache_check: () => Promise.resolve({ summaryVerified: false, translationVerified: false }),
@@ -250,8 +250,8 @@ componentTest('OPT-013 B2：整篇重新生成的最小提示真实出现在组�
    ------------------------------------------------------------------ */
 
 const STALE_ROW = mkRow({
-  id: 103, title: '签名不匹配旧译文', content_html: '<p>正文</p>',
-  translated_content: '<p>旧译文</p>', translated_sig: 'sig-old',
+  id: 103, title: '签名不匹配旧译文', contentHtml: '<p>正文</p>',
+  translatedContent: '<p>旧译文</p>', translatedSig: 'sig-old',
 });
 
 componentTest('OPT-013 B3：stale 译文显示「已过期」，「重新生成」真实发起生成且完成后标记消失', { timeout: 30000 }, async () => {
@@ -265,8 +265,8 @@ componentTest('OPT-013 B3：stale 译文显示「已过期」，「重新生成�
   /* 提交契约忠实模拟：生成成功后 DB 行即含新产物与新签名（真实后端在 Done 前
      已提交；回读行必须反映它）。校验判定随提交翻真（后端重算签名匹配）。 */
   const committedRow = mkRow({
-    id: 103, title: '签名不匹配旧译文', content_html: '<p>正文</p>',
-    translated_content: '<p>新译文</p>', translated_sig: 'sig-new',
+    id: 103, title: '签名不匹配旧译文', contentHtml: '<p>正文</p>',
+    translatedContent: '<p>新译文</p>', translatedSig: 'sig-new',
   });
   setPlan({
     ai_cache_check: () => Promise.resolve({ summaryVerified: false, translationVerified: verified, translationSegments: { total: 1, completed: 0, discarded: 0 } }),
@@ -313,7 +313,7 @@ componentTest('OPT-013 B3：stale 译文显示「已过期」，「重新生成�
 });
 
 const PARTIAL_ROW = mkRow({
-  id: 203, title: '部分完成文章', content_html: '<p>正文</p>',
+  id: 203, title: '部分完成文章', contentHtml: '<p>正文</p>',
   // 无整篇产物（partial 的前提：只有后端片段进度，没有可显示的完整译文）
 });
 
@@ -372,8 +372,8 @@ componentTest('OPT-013 B3：partial 显示「部分完成」+ 继续/清除真�
 });
 
 const SOCIAL_STALE_ROW = mkRow({
-  id: 202, feed_id: 11, title: '社交卡旧译文', content_html: '<p>正文</p>',
-  translated_content: '<p>社交旧译文</p>', translated_sig: 'sig-social-old',
+  id: 202, feedId: 11, title: '社交卡旧译文', contentHtml: '<p>正文</p>',
+  translatedContent: '<p>社交旧译文</p>', translatedSig: 'sig-social-old',
 });
 
 componentTest('OPT-013 B3：社交卡片入口区分「已过期」并提供真实重新生成接线', { timeout: 40000 }, async () => {
@@ -389,7 +389,7 @@ componentTest('OPT-013 B3：社交卡片入口区分「已过期」并提供真�
     useAppStore.setState({
       feedIndex: new Map(st.feedIndex).set('11', {
         ...binding,
-        feed: { ...binding.feed, autoTranslate: true, translateMode: 'on' },
+        feed: { ...binding.feed, translateMode: 'on' },
       }),
     });
   }
@@ -434,7 +434,7 @@ componentTest('OPT-013 B3：社交卡片入口区分「已过期」并提供真�
 componentTest('S3d B1 notification：演示条目打开预置译文不提示 AI 服务不可用', { timeout: 30000 }, async () => {
   installBackend();
   const { createInitialCategories, createInitialEntries } = await import('../../dist-test/mockData.js');
-  const { buildFeedIndex, buildSourceIndex } = await import('../../dist-test/store/internals.js');
+  const { buildFeedIndex, buildSourceIndex } = await import('../../dist-test/store/queryScope.js');
   const categories = createInitialCategories();
   const preset = createInitialEntries().find(({ id }) => id === 'not-1');
   assert.ok(preset?.translatedContent, '生产演示夹具必须带预置译文');
@@ -468,7 +468,7 @@ componentTest('S3d 保真 notification：验签在途关开复用，验签失败
   resetStore();
   const id = 786;
   const oldTranslation = '验签失败时保留的旧译文';
-  seedFromRows([mkRow({ id, feed_id: 14, content_html: '<p>正文</p>', translated_content: `<p>${oldTranslation}</p>`, translated_sig: 'old-signature' })], { layout: 'notification' });
+  seedFromRows([mkRow({ id, feedId: 14, contentHtml: '<p>正文</p>', translatedContent: `<p>${oldTranslation}</p>`, translatedSig: 'old-signature' })], { layout: 'notification' });
   const verified = { summaryVerified: false, translationVerified: true, translationSegments: { total: 1, completed: 0, discarded: 0 } };
   const pending = deferred();
   setPlan({ ai_cache_check: () => Promise.resolve(verified) });
@@ -515,7 +515,7 @@ for (const [layout, feedId, cardSelector, blockSelector] of [
   componentTest(`S3d B1 ${layout}：已有译文点开仍验签，miss 生成、hit 复用、关闭与在途重开不重复生成`, { timeout: 30000 }, async () => {
     installBackend();
     resetStore();
-    const row = mkRow({ id: 784, feed_id: feedId, content_html: '<p>正文</p>', translated_content: '<p>已有译文</p>', translated_sig: 'old-signature' });
+    const row = mkRow({ id: 784, feedId: feedId, contentHtml: '<p>正文</p>', translatedContent: '<p>已有译文</p>', translatedSig: 'old-signature' });
     seedFromRows([row], { layout });
     let committed = row;
     let verified = true;
@@ -554,7 +554,7 @@ for (const [layout, feedId, cardSelector, blockSelector] of [
       assert.equal(held.length, 1, '同一请求在途重开不重复生成');
 
       verified = true;
-      committed = { ...row, translated_content: '<p>新译文</p>', translated_sig: 'new-signature' };
+      committed = { ...row, translatedContent: '<p>新译文</p>', translatedSig: 'new-signature' };
       await act(async () => {
         held[0].args.onChannel.onmessage({ type: 'delta', data: '<p>新译文</p>' });
         held[0].args.onChannel.onmessage({ type: 'done' });
@@ -582,7 +582,7 @@ for (const [layout, feedId, cardSelector, blockSelector] of [
   componentTest(`S3d 保真 ${layout}：partial 进度、继续、错误详情、重试与清除沿真实状态更新`, { timeout: 30000 }, async () => {
     installBackend();
     resetStore();
-    seedFromRows([mkRow({ id: 785, feed_id: feedId, content_html: '<p>正文</p>' })], { layout });
+    seedFromRows([mkRow({ id: 785, feedId: feedId, contentHtml: '<p>正文</p>' })], { layout });
     const held = [];
     setPlan({
       ai_cache_check: () => Promise.resolve({ summaryVerified: false, translationVerified: false, translationSegments: { total: 3, completed: 1, discarded: 0 } }),

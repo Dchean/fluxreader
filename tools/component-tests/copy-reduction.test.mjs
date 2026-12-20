@@ -13,10 +13,10 @@ import {
 } from './fixtures.mjs';
 
 const ZERO_QUEUE = {
-  waiting: 0, failed: 0, local_only: 0, bindable_retry: 0,
-  bound_pending: 0, retry_wait: 0, expired_unconfirmed: 0, last_error: null,
+  accountGeneration: 1, awaitingBinding: 0, pending: 0,
+  retryWait: 0, failed: 0, expired: 0, lastError: null,
 };
-const ZERO_OUTBOX = { pending: 0, failed: 0, local_only: 0, last_error: null };
+const ZERO_OUTBOX = { pending: 0, failed: 0, localOnly: 0, lastError: null };
 
 function capsFixture(protocol) {
   if (protocol === 'fever') {
@@ -25,12 +25,12 @@ function capsFixture(protocol) {
       protocol: 'fever',
       overview: 'Fever 仅同步阅读状态；订阅与分类改动只保存在本机。',
       subscribe: { support: 'LocalOnly', detail: '仅本地：新订阅只保存在本机，同步服务不会改变。' },
-      edit_title: { support: 'LocalOnly', detail: '仅本地：编辑只保存在本机，同步服务不会改变。' },
-      move_folder: { support: 'LocalOnly', detail: '仅本地：分类变化只保存在本机，同步服务不会改变。' },
+      editTitle: { support: 'LocalOnly', detail: '仅本地：编辑只保存在本机，同步服务不会改变。' },
+      moveFolder: { support: 'LocalOnly', detail: '仅本地：分类变化只保存在本机，同步服务不会改变。' },
       unsubscribe: { support: 'LocalOnly', detail: '仅本地：删除只移除本机订阅，同步服务中的订阅保持不变。' },
-      rename_folder: { support: 'LocalOnly', detail: '仅本地：分类改名只在本机生效，同步服务不会改变。' },
-      delete_folder: { support: 'LocalOnly', detail: '仅本地：分类删除只在本机生效，同步服务中的订阅与分类保持不变。' },
-      empty_folder_remote: { support: 'Unsupported', detail: '仅本地：空分类只从本机删除或改名，同步服务没有对应变更。' },
+      renameFolder: { support: 'LocalOnly', detail: '仅本地：分类改名只在本机生效，同步服务不会改变。' },
+      deleteFolder: { support: 'LocalOnly', detail: '仅本地：分类删除只在本机生效，同步服务中的订阅与分类保持不变。' },
+      emptyFolderRemote: { support: 'Unsupported', detail: '仅本地：空分类只从本机删除或改名，同步服务没有对应变更。' },
       limitations: [],
     };
   }
@@ -39,12 +39,12 @@ function capsFixture(protocol) {
     protocol: 'greader',
     overview: 'GReader 会写回新增、编辑、移动、退订与分类变更；分类按成员逐源处理。',
     subscribe: { support: 'Supported', detail: '会添加到同步账户；发送失败会自动重试，离线或重启后仍会继续。' },
-    edit_title: { support: 'Supported', detail: '标题变更会写入同步账户；发送失败会自动重试，离线或重启后仍会继续。' },
-    move_folder: { support: 'Supported', detail: '会加入目标分类并移出原分类；发送失败会自动重试。' },
+    editTitle: { support: 'Supported', detail: '标题变更会写入同步账户；发送失败会自动重试，离线或重启后仍会继续。' },
+    moveFolder: { support: 'Supported', detail: '会加入目标分类并移出原分类；发送失败会自动重试。' },
     unsubscribe: { support: 'Supported', detail: '删除会尝试从同步账户退订；离线或重启后仍会继续，直到账户确认。' },
-    rename_folder: { support: 'Supported', detail: '分类改名会按成员逐源处理：为每个订阅加入新分类并移出旧分类；空分类只在本机生效。' },
-    delete_folder: { support: 'Supported', detail: '删除分类会按成员逐源退订；同步服务中的分类在成员全部移除后消失。' },
-    empty_folder_remote: { support: 'Unsupported', detail: '空分类只在本机删除或改名；同步服务没有可对应的分类变更。' },
+    renameFolder: { support: 'Supported', detail: '分类改名会按成员逐源处理：为每个订阅加入新分类并移出旧分类；空分类只在本机生效。' },
+    deleteFolder: { support: 'Supported', detail: '删除分类会按成员逐源退订；同步服务中的分类在成员全部移除后消失。' },
+    emptyFolderRemote: { support: 'Unsupported', detail: '空分类只在本机删除或改名；同步服务没有可对应的分类变更。' },
     limitations: [
       { code: 'folder_member_wire', detail: '分类改名/删除会按成员逐源处理，不会一次改掉同步服务中的整个分类。' },
       { code: 'folder_commands_defer_push', detail: '分类改动不会立即推送，要等下一次同步（自动或手动）。' },
@@ -58,7 +58,7 @@ function planSync(protocol) {
       connected: true,
       endpoint: 'https://reader.example/api/greader.php',
       account: 'alice',
-      last_sync: 12345,
+      lastSync: 12345,
       protocol,
     }),
     sync_queue_stats: () => Promise.resolve(ZERO_QUEUE),
@@ -77,7 +77,6 @@ function planSync(protocol) {
     syncWaiting: 0,
     syncTerminalFailed: 0,
     syncRetryWait: 0,
-    syncLocalOnly: 0,
     syncBindableRetry: 0,
     syncExpiredUnconfirmed: 0,
     syncQueueLastError: null,
@@ -86,12 +85,12 @@ function planSync(protocol) {
 }
 
 function cardByTitle(container, title) {
-  return [...container.querySelectorAll('.setting-card')]
-    .find((card) => card.querySelector('h5')?.textContent === title);
+  return [...container.querySelectorAll('[data-setting-row], .setting-card')]
+    .find((card) => (card.querySelector('.settingTitle, h5')?.textContent ?? '') === title);
 }
 
 function cardDesc(container, title) {
-  return cardByTitle(container, title)?.querySelector('p')?.textContent ?? '';
+  return cardByTitle(container, title)?.querySelector('.settingDescription, p')?.textContent ?? '';
 }
 
 function buttonByText(container, text) {
@@ -177,7 +176,7 @@ componentTest('文案精简：SyncTab 单句能力概述、细节折叠、按钮
     assert.ok(disconnectBtn, '断开入口存在');
     await act(async () => { disconnectBtn.click(); });
     await flush(2);
-    const disconnectMsg = document.body.querySelector('.confirm-message')?.textContent ?? '';
+    const disconnectMsg = document.body.querySelector('[data-layer="confirm"] .confirmContent p')?.textContent ?? '';
     assert.ok(disconnectMsg.includes('移除从同步服务拉取的订阅与文章'), '断开确认保留数据移除范围');
     assert.ok(disconnectMsg.includes('本地直连订阅及其已读/收藏值保留'), '断开确认保留本地值例外');
     assert.ok(disconnectMsg.includes('旧意图不会在重连后自动补推'), '保留值不等于保留旧同步意图');
@@ -258,7 +257,7 @@ componentTest('文案精简：FeedsTab 删除顶栏教学句，Fever 操作附�
     assert.ok(categoryDelete, '分类删除入口存在');
     await act(async () => { categoryDelete.click(); });
     await flush(2);
-    const unknownCapsMsg = document.body.querySelector('.confirm-message')?.textContent ?? '';
+    const unknownCapsMsg = document.body.querySelector('[data-layer="confirm"] .confirmContent p')?.textContent ?? '';
     assert.ok(unknownCapsMsg.includes('无法确认此操作对同步账户的影响'),
       '能力未加载时明确账户影响未知');
     assert.ok(unknownCapsMsg.includes('仅按本地后果继续'), '仍给出可执行的继续边界');
@@ -281,35 +280,35 @@ componentTest('文案精简：AddFeed 不承诺自动同步，Fever 只写本机
   try {
     const { createElement, act } = await import('react');
     const { AddFeedModal } = await import('../../src/components/Overlays.tsx');
-    const entry = await mount(createElement(AddFeedModal));
+    await mount(createElement(AddFeedModal));
     await waitFor(
-      () => entry.container.textContent.includes('添加订阅源'),
+      () => document.body.textContent.includes('添加订阅源'),
       { label: 'AddFeed 打开' },
     );
 
-    assert.ok(!entry.container.textContent.includes('自动同步'), '不得承诺连接后自动同步');
-    assert.ok(entry.container.textContent.includes('连接同步服务后，可在「同步本地订阅」中确认是否推送'),
+    assert.ok(!document.body.textContent.includes('自动同步'), '不得承诺连接后自动同步');
+    assert.ok(document.body.textContent.includes('连接同步服务后，可在「同步本地订阅」中确认是否推送'),
       '未连接只给可选未来动作');
-    assert.ok(!entry.container.textContent.includes('请在同步页'), '未连接不得承诺页面自动引导');
+    assert.ok(!document.body.textContent.includes('请在同步页'), '未连接不得承诺页面自动引导');
 
     await act(async () => {
       useAppStore.setState({ syncConnected: true, syncProtocol: 'greader' });
     });
     await flush(2);
-    assert.ok(entry.container.textContent.includes('勾选「同步到账户」只会添加本次订阅，不推送已有本地订阅'),
+    assert.ok(document.body.textContent.includes('勾选「同步到账户」只会添加本次订阅，不推送已有本地订阅'),
       'GReader 只同步本次新增的边界保留');
-    assert.ok(entry.container.textContent.includes('同步到账户'), 'GReader 显示同步开关');
+    assert.ok(document.body.textContent.includes('同步到账户'), 'GReader 显示同步开关');
 
     await act(async () => {
       useAppStore.setState({ syncProtocol: 'fever' });
     });
     await flush(2);
-    assert.ok(entry.container.textContent.includes('Fever：新增订阅仅本地保存'),
+    assert.ok(document.body.textContent.includes('Fever：新增订阅仅本地保存'),
       'Fever 操作旁明确仅本地');
-    assert.ok(!entry.container.textContent.includes('连接同步服务后'), 'Fever 不继承未连接提示');
-    assert.ok(!entry.container.textContent.includes('同步本地订阅'), 'Fever 不承诺后续推送');
-    assert.ok(!entry.container.textContent.includes('同步到账户'), 'Fever 不显示同步开关');
-    assert.ok(!entry.container.textContent.includes('自动同步'), 'Fever 同样不得出现自动同步');
+    assert.ok(!document.body.textContent.includes('连接同步服务后'), 'Fever 不继承未连接提示');
+    assert.ok(!document.body.textContent.includes('同步本地订阅'), 'Fever 不承诺后续推送');
+    assert.ok(!document.body.textContent.includes('同步到账户'), 'Fever 不显示同步开关');
+    assert.ok(!document.body.textContent.includes('自动同步'), 'Fever 同样不得出现自动同步');
   } finally {
     resetPlan();
   }
@@ -319,7 +318,7 @@ componentTest('文案精简：本地搜索失败提供重试，不再误报网�
   installBackend();
   clearInvokeCalls();
   resetStore();
-  seedFromRows([mkRow({ id: 101, title: 'A1', published_at: '2026-10-01T10:00:00Z' })]);
+  seedFromRows([mkRow({ id: 101, title: 'A1', publishedAt: '2026-10-01T10:00:00Z' })]);
   let attempts = 0;
   setPlan({
     search_articles: () => {
@@ -339,25 +338,25 @@ componentTest('文案精简：本地搜索失败提供重试，不再误报网�
     await act(async () => { useAppStore.getState().openSearch(); });
     await flush(2);
 
-    const input = entry.container.querySelector('.search-modal-input');
+    const input = document.body.querySelector('.search-modal-input');
     assert.ok(input, '搜索面板出现');
     await act(async () => { typeInput(input, '添加'); });
     await flush(2, 300);
-    await waitFor(() => entry.container.querySelector('.search-error-state'),
+    await waitFor(() => document.body.querySelector('.search-error-state'),
       { label: '本地搜索失败态', timeout: 8000 });
-    assert.ok(entry.container.textContent.includes('本地搜索失败'));
-    assert.ok(entry.container.textContent.includes('添加订阅源'),
+    assert.ok(document.body.textContent.includes('本地搜索失败'));
+    assert.ok(document.body.textContent.includes('添加订阅源'),
       '命令结果仍显示时错误也独立可见');
-    assert.ok(!entry.container.textContent.includes('请检查网络'), '不得把本地错误指向网络');
+    assert.ok(!document.body.textContent.includes('请检查网络'), '不得把本地错误指向网络');
     assert.equal(attempts, 1);
 
-    const retry = entry.container.querySelector('.search-error-state button');
+    const retry = document.body.querySelector('.search-error-state button');
     assert.ok(retry, '搜索错误提供重试按钮');
     await act(async () => { retry.click(); });
     await waitFor(() => attempts === 2, { label: '重试发出第二次搜索', timeout: 8000 });
-    await waitFor(() => !entry.container.querySelector('.search-error-state'),
+    await waitFor(() => !document.body.querySelector('.search-error-state'),
       { label: '重试后错误态消失', timeout: 8000 });
-    assert.ok(entry.container.textContent.includes('A1'), '重试命中后展示搜索结果');
+    assert.ok(document.body.textContent.includes('A1'), '重试命中后展示搜索结果');
   } finally {
     resetPlan();
   }
@@ -390,16 +389,12 @@ componentTest('文案精简：时间线空态区分没有订阅源与当前布�
         collapsed: false,
         settingsCollapsed: false,
         layout: 'article',
-        autoSummary: false,
-        autoTranslate: false,
         feeds: [{
           id: '11',
           name: '源B',
           url: 'https://b.example/rss',
           favicon: '',
           layout: 'social',
-          autoSummary: false,
-          autoTranslate: false,
           summaryMode: 'inherit',
           translateMode: 'inherit',
         }],
@@ -418,10 +413,10 @@ componentTest('文案精简：布局、全部折叠与正文翻译成功态不�
   seedFromRows([
     mkRow({
       id: 201,
-      feed_id: 11,
+      feedId: 11,
       title: '社交卡',
       snippet: '已有译文',
-      translated_content: '<p>已有译文</p>',
+      translatedContent: '<p>已有译文</p>',
     }),
   ], { layout: 'social' });
   setPlan({ update_folder_layout: () => Promise.resolve(null) });
@@ -455,11 +450,11 @@ componentTest('文案精简：布局、全部折叠与正文翻译成功态不�
 
     const feeds = await mount(createElement(FeedsTab));
     await flush(2);
-    const trigger = feeds.container.querySelector('.group-mgr-layout-control .flux-dropdown-trigger');
+    const trigger = feeds.container.querySelector('.group-mgr-layout-control [role="combobox"]');
     assert.ok(trigger, '分类布局下拉存在');
     await act(async () => { trigger.click(); });
     await flush(2);
-    const option = [...document.body.querySelectorAll('.flux-dropdown-option')]
+    const option = [...document.body.querySelectorAll('[data-dropdown-menu] [role="option"]')]
       .find((node) => node.textContent.includes('社交'));
     assert.ok(option, '布局选项出现');
     await act(async () => { option.click(); });

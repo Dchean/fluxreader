@@ -111,9 +111,9 @@ componentTest('缓存清理确认：已读/未收藏/未待同步边界、未读
   const cleanup = findButton(entry.container, '释放旧正文');
   assert.ok(cleanup, '真实「释放旧正文」按钮存在');
   await act(async () => { cleanup.click(); });
-  const dialog = document.body.querySelector('.confirm-overlay .confirm-dialog');
+  const dialog = document.body.querySelector('[data-layer="confirm"] [role="dialog"]');
   assert.ok(dialog, '确认框真实挂载');
-  const message = dialog.querySelector('.confirm-message')?.textContent ?? '';
+  const message = dialog.querySelector('.confirmContent p')?.textContent ?? '';
   assert.ok(message.includes('发表于 30 天前'), `手动清理按发表时间，不冒充自动保留期: ${message}`);
   assert.ok(message.includes('已读、未收藏且无待同步状态'), `确认框说明清理条件: ${message}`);
   assert.ok(message.includes('未读与收藏正文保留'), `确认框说明未读保留: ${message}`);
@@ -157,12 +157,12 @@ function retentionTest(name, body, initialDays = 0) {
       });
       assert.equal(useAppStore.getState().settings.readBodyRetentionDays, 0, '生产默认永久保留');
       db = { ...useAppStore.getState().settings, readBodyRetentionDays: initialDays };
-      const readSettings = ({ key }) => Promise.resolve(key === 'app_settings' ? JSON.stringify(db) : null);
+      const readSettings = () => Promise.resolve({ ...db });
       const persistPatch = ({ patch }) => {
         db = { ...db, ...patch };
-        return Promise.resolve(JSON.stringify(db));
+        return Promise.resolve({ ...db });
       };
-      setPlan({ get_setting: readSettings, patch_app_settings: persistPatch });
+      setPlan({ get_app_settings: readSettings, patch_app_settings: persistPatch });
       await act(async () => { await useAppStore.getState().bootstrapSettings(); });
       clearInvokeCalls();
       const entry = await mount(createElement(CacheCleanupSection));
@@ -175,7 +175,7 @@ function retentionTest(name, body, initialDays = 0) {
       });
     } finally {
       await act(async () => {
-        for (const gate of pending) gate.resolve(JSON.stringify(db));
+        for (const gate of pending) gate.resolve({ ...db });
         await awaitAppSettingsWriteFrontier();
       });
       await flush(2);
@@ -313,15 +313,15 @@ retentionTest('正文保留：真实设置回读保住活动草稿，单纯聚�
   await editRetention(input, '');
   await editRetention(input, '45');
   const read = delay();
-  setPlan({ get_setting: () => read.promise });
+  setPlan({ get_app_settings: () => read.promise });
   let readback;
   await act(async () => { readback = useAppStore.getState().bootstrapSettings(); });
   changeDb({ readBodyRetentionDays: 0, fontSize: 21 });
-  await act(async () => { read.resolve(JSON.stringify(readDb())); await readback; });
+  await act(async () => { read.resolve({ ...readDb() }); await readback; });
   assert.equal(useAppStore.getState().settings.readBodyRetentionDays, 0, '真实回读已更新持久真值');
   assert.equal(input.value, '45', '回读不吞正在编辑的草稿');
   assert.match(retentionMode(entry.container).textContent, /限定天数/, '草稿仍有可纠正入口');
-  setPlan({ get_setting: readSettings });
+  setPlan({ get_app_settings: readSettings });
   await enterRetention(input);
   await act(async () => { input.blur(); });
   assert.deepEqual(retentionPatches(), [{ readBodyRetentionDays: 45 }]);
@@ -371,23 +371,23 @@ retentionTest('正文保留：失焦前恢复忙态或换库代次推进，旧�
 
 retentionTest('缓存清理：事务成功后回读失败，真实重试按钮只刷新，不重复释放正文', async ({ entry }) => {
   const { ErrorCenterDialog } = await import('../../src/components/ErrorCenter.tsx');
-  const errorEntry = await mount(createElement(ErrorCenterDialog));
+  await mount(createElement(ErrorCenterDialog));
   let failed = true;
   setPlan({
     cache_cleanup: () => Promise.resolve('旧正文已释放'),
     list_folders: () => failed ? Promise.reject({ message: '目录回读失败' }) : Promise.resolve([]),
   });
   await act(async () => { findButton(entry.container, '释放旧正文').click(); });
-  const dialog = document.body.querySelector('.confirm-overlay .confirm-dialog');
-  assert.match(dialog.querySelector('.confirm-message').textContent, /发表于 30 天前/);
+  const dialog = document.body.querySelector('[data-layer="confirm"] [role="dialog"]');
+  assert.match(dialog.querySelector('.confirmContent p').textContent, /发表于 30 天前/);
   await act(async () => { findButton(dialog, '确认清理').click(); });
   await waitFor(() => useAppStore.getState().errors.some((error) => error.action.label === '重试界面刷新'), { label: '清理成功/回读失败重试入口' });
   await act(async () => { useAppStore.getState().openErrorCenter(); });
-  assert.ok(findButton(errorEntry.container, '重试界面刷新'), '真实错误中心保留刷新重试按钮');
+  assert.ok(findButton(document.body, '重试界面刷新'), '真实错误中心保留刷新重试按钮');
   assert.ok(useAppStore.getState().toasts.some((toast) => toast.text.includes('清理已完成，但界面刷新失败：目录回读失败')));
   const readsBeforeRetry = invokeCount('list_folders');
   failed = false;
-  await act(async () => { findButton(errorEntry.container, '重试界面刷新').click(); });
+  await act(async () => { findButton(document.body, '重试界面刷新').click(); });
   await flush(4);
   assert.equal(invokeCount('list_folders'), readsBeforeRetry + 1, '点击真实按钮重新回读');
   assert.deepEqual(

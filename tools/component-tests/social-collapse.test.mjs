@@ -18,12 +18,12 @@ const SHORT_HTML = `<p>${SHORT_MARKER}</p>`;
 
 const LONG_ROW = mkRow({
   id: 201,
-  feed_id: 11,
+  feedId: 11,
   title: '社交首帧折叠',
   snippet: '长摘要用于判断正文区应预留到折叠上限。'.repeat(8),
 });
-const SHORT_ROW = mkRow({ id: 201, feed_id: 11, title: '社交短文', snippet: '短摘要' });
-const contentRow = (row, html) => ({ ...row, content_html: html });
+const SHORT_ROW = mkRow({ id: 201, feedId: 11, title: '社交短文', snippet: '短摘要' });
+const contentRow = (row, html) => ({ ...row, contentHtml: html });
 
 /** 用正文内容模拟 scrollHeight：jsdom 无布局，60/80 视为短文，900 视为长文。 */
 function installScrollHeightByContent() {

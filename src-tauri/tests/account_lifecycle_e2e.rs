@@ -9,7 +9,7 @@
 mod common;
 mod mock_greader;
 
-use app_lib::db;
+use common::v3_harness as db;
 use mock_greader::MockGReader;
 use rusqlite::Connection;
 
@@ -94,9 +94,11 @@ fn disconnect_purges_miniflux_data_but_keeps_local() {
         published_at: Some(chrono::Utc::now().to_rfc3339()),
         source: "miniflux".into(),
     };
-    let (remote_aid, _) = db::upsert_article_with_feed(&conn, remote_feed, &a, false).unwrap();
+    db::set_feed_remote_id(&conn, remote_feed, 88).unwrap();
+    let remote_aid = db::upsert_remote_article(&conn, remote_feed, &a, Some(9001))
+        .unwrap()
+        .id;
     // 绑定 + 队列 + 本地订阅也绑（模拟 URL 碰撞合并过的本地源）
-    db::set_article_remote_id(&conn, remote_aid, 9001).unwrap();
     db::set_article_remote_id(&conn, local_aid, 9002).unwrap();
     db::set_feed_remote_id(&conn, local_feed, 77).unwrap();
     // TASK-070：原用 db::set_folder_remote_id（零生产调用，已删除）。生产按
@@ -110,10 +112,12 @@ fn disconnect_purges_miniflux_data_but_keeps_local() {
     .unwrap();
     db::enqueue_sync(&conn, Some(local_aid), None, "read", None).unwrap();
     db::enqueue_sync(&conn, Some(remote_aid), None, "read", None).unwrap();
-    let _ = conn.execute(
-        "INSERT INTO deduped_urls (url, kept_aid) VALUES ('http://example.com/dup', ?1)",
+    conn.execute(
+        "INSERT INTO tombstones (account_key, entity_kind, entity_key, remote_id, deleted_at_ms)
+         VALUES ('acct-disconnect', 'feed', 'http://example.com/dup', ?1, 1)",
         rusqlite::params![remote_aid],
-    );
+    )
+    .unwrap();
 
     let (feeds, articles) = db::purge_remote_data(&mut conn).unwrap();
     assert_eq!(feeds, 1, "one miniflux-origin feed purged");
@@ -122,7 +126,7 @@ fn disconnect_purges_miniflux_data_but_keeps_local() {
     // 远端订阅及其文章消失；本地订阅与文章保留
     let remote_left: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM feeds WHERE id = ?1",
+            "SELECT COUNT(*) FROM feeds WHERE id = ?1 AND active = 1",
             [remote_feed],
             |r| r.get(0),
         )
@@ -182,10 +186,11 @@ fn disconnect_purges_miniflux_data_but_keeps_local() {
         .query_row("SELECT COUNT(*) FROM sync_queue", [], |r| r.get(0))
         .unwrap();
     assert_eq!(queue, 0, "sync queue emptied");
+    // TASK-055：断连刻意保留墓碑以防重连同账号时已退订源复活
     let tomb: i64 = conn
-        .query_row("SELECT COUNT(*) FROM deduped_urls", [], |r| r.get(0))
+        .query_row("SELECT COUNT(*) FROM tombstones", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(tomb, 0, "tombstones purged");
+    assert_eq!(tomb, 1, "tombstones preserved across disconnect");
     // 远端分类（空了）删除；本地分类保留
     let remote_folder_left: i64 = conn
         .query_row(
@@ -290,19 +295,15 @@ fn cache_cleanup_ai_only_clears_ai_fields() {
     assert_eq!(deleted, 0, "articles scope untouched");
     assert_eq!(ai_cleared, 1, "one article's ai fields cleared");
 
-    let (summary, translated, body): (Option<String>, Option<String>, String) = conn
-        .query_row(
-            "SELECT a.ai_summary, a.translated_content, COALESCE(c.content_html, '')
-             FROM articles a LEFT JOIN contents c ON c.id = a.content_id WHERE a.id = ?1",
-            [aid],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .unwrap();
+    let art = db::get_article(&conn, aid).unwrap().expect("article kept");
     assert!(
-        summary.is_none() && translated.is_none(),
+        art.ai_summary.is_none() && art.translated_content.is_none(),
         "ai cache cleared"
     );
-    assert!(!body.is_empty(), "body content kept");
+    assert!(
+        !art.content_html.as_deref().unwrap_or("").is_empty(),
+        "body content kept"
+    );
 }
 
 /// 集成：断开 → 重连另一账号（mock）→ pull 只出现新账号的订阅。
@@ -419,10 +420,12 @@ async fn sync_local_feeds_pushes_unbound_local_feeds() {
             .collect::<Result<Vec<_>, _>>()
             .unwrap()
     };
+    let ctx = app_lib::sync::current_account(&conn)
+        .unwrap()
+        .expect("configured account");
     assert_eq!(unbound.len(), 2, "只有未绑定的本地源入队");
-    for (url, folder_id) in &unbound {
-        let payload = serde_json::json!({ "folder_id": folder_id }).to_string();
-        db::enqueue_sync(&conn, None, Some(url), "add_feed", Some(&payload)).unwrap();
+    for (url, _folder_id) in &unbound {
+        db::enqueue_subscribe(&conn, ctx.generation, &ctx.key, url, None, None).unwrap();
     }
 
     // 跑 feeds 阶段（推送）：服务端 created_feeds 应收到 2 个 create

@@ -9,8 +9,8 @@
 mod common;
 mod mock_greader;
 
-use app_lib::db;
 use app_lib::sync;
+use common::v3_harness as db;
 use mock_greader::MockGReader;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -284,15 +284,15 @@ async fn full_reconcile_backfills_missing_local_entries() {
             )
             .unwrap();
         assert_eq!(count, 1, "远程独有条目应被对比拉取补齐到本地");
-        // 来源应标记为 miniflux（full 对账从同步后端拉回的条目；该值是与 direct 相对的来源标记，非「兜底」）
+        // 来源应标记为 remote（v3 first_source 统一标记远端拉回条目）
         let source: String = conn
             .query_row(
-                "SELECT source FROM articles WHERE url = 'http://127.0.0.1:8765/missing/post/999'",
+                "SELECT first_source FROM articles WHERE url = 'http://127.0.0.1:8765/missing/post/999'",
                 [],
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(source, "miniflux", "补齐的条目来源应为 miniflux");
+        assert_eq!(source, "remote", "补齐的条目来源应为 remote");
     }
 
     // 幂等：再跑一次 full 同步，不应重复入库
@@ -336,7 +336,7 @@ async fn full_reconcile_backfills_missing_local_entries() {
         // 队列必须还在（推送确实失败了，本地变更仍待推）——pending 是本段的前提
         let queued: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM sync_queue WHERE article_id = ?1 AND action = 'read'",
+                "SELECT COUNT(*) FROM sync_queue WHERE article_id = ?1 AND field = 'read' AND desired_state = 1",
                 [aid],
                 |r| r.get(0),
             )
@@ -404,7 +404,11 @@ async fn seed_backfill_fixture(
             enclosure_url: None,
             enclosure_mime: None,
             duration_sec: None,
-            published_at: Some("2026-01-01T00:00:00+00:00".into()),
+            published_at: Some(
+                chrono::DateTime::from_timestamp(t0 - 100, 0)
+                    .unwrap()
+                    .to_rfc3339(),
+            ),
             source: "direct".into(),
         };
         let (aid, inserted) = db::upsert_article_with_feed(&conn, feed_id, &a, false).unwrap();
@@ -489,10 +493,10 @@ async fn light_sync_backfill_does_not_bind_url_mismatched_rows() {
             .unwrap();
         assert_eq!(is_starred, 0, "URL 不匹配的直连行不得被误收藏");
         assert_eq!(remote, None, "URL 不匹配的直连行不得被误绑");
-        // 回补条目：独立新行（source='miniflux'），自己的读状态照常落地
+        // 回补条目：独立新行（first_source='remote'），自己的读状态照常落地
         let (count, new_starred, new_remote, source): (i64, i64, Option<i64>, Option<String>) = conn
             .query_row(
-                "SELECT COUNT(*), MAX(is_starred), MAX(remote_id), MAX(source) FROM articles WHERE url = ?1",
+                "SELECT COUNT(*), MAX(is_starred), MAX(remote_id), MAX(first_source) FROM articles WHERE url = ?1",
                 rusqlite::params!["http://127.0.0.1:8765/backfill/b"],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
@@ -500,7 +504,7 @@ async fn light_sync_backfill_does_not_bind_url_mismatched_rows() {
         assert_eq!(count, 1, "回补条目独立成行（③ 分支行为不变）");
         assert_eq!(new_starred, 1, "starred 集合成员按远端收藏状态落地");
         assert_eq!(new_remote, Some(eid));
-        assert_eq!(source.as_deref(), Some("miniflux"));
+        assert_eq!(source.as_deref(), Some("remote"));
     }
 }
 

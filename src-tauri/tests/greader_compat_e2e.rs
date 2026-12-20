@@ -13,9 +13,9 @@
 
 mod common;
 
-use app_lib::db;
 use app_lib::greader::GReaderClient;
 use app_lib::sync;
+use common::v3_harness as db;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1431,7 +1431,7 @@ async fn write_2xx_non_ok_body_fails_and_queue_survives() {
         let conn = db.lock().await;
         let left: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM sync_queue WHERE action='read'",
+                "SELECT COUNT(*) FROM sync_queue WHERE field='read' AND desired_state=1",
                 [],
                 |r| r.get(0),
             )
@@ -1467,7 +1467,7 @@ async fn write_2xx_non_ok_body_fails_and_queue_survives() {
         let conn = db.lock().await;
         let left: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM sync_queue WHERE action='read'",
+                "SELECT COUNT(*) FROM sync_queue WHERE field='read' AND desired_state=1",
                 [],
                 |r| r.get(0),
             )
@@ -2239,11 +2239,11 @@ async fn authority_backfill_imports_late_old_unread_and_binds_only_same_feed() {
         let (feed, stub) =
             seed_remote_article(&connection, "http://example.com/own.xml", 10, 90_001);
         db::set_read(&connection, stub, true).unwrap();
-        connection.execute("INSERT INTO articles (feed_id, guid, url, url_norm, title, is_read) VALUES (?1, 'direct-own', 'http://example.com/e/201', 'http://example.com/e/201', 'late old unread', 1)", [feed]).unwrap();
+        connection.execute("INSERT INTO articles (feed_id, source_guid, url, url_norm, title, title_norm, is_read, published_at_ms, published_at_source, first_seen_at_ms, fetched_at_ms) VALUES (?1, 'direct-own', 'http://example.com/e/201', 'http://example.com/e/201', 'late old unread', 'late old unread', 1, 100000, 'feed', 100000, 100000)", [feed]).unwrap();
         let own = connection.last_insert_rowid();
         db::backfill_article_content(&connection, own, "fixture", "fixture", None, None, None)
             .unwrap();
-        connection.execute("INSERT INTO articles (feed_id, guid, url, url_norm, title, remote_id) VALUES (?1, 'bound-empty', 'http://example.com/e/203', 'http://example.com/e/203', 'empty', 203)", [feed]).unwrap();
+        connection.execute("INSERT INTO articles (feed_id, source_guid, url, url_norm, title, title_norm, remote_id, published_at_ms, published_at_source, first_seen_at_ms, fetched_at_ms) VALUES (?1, 'bound-empty', 'http://example.com/e/203', 'http://example.com/e/203', 'empty', 'empty', 203, 100000, 'feed', 100000, 100000)", [feed]).unwrap();
         let bodyless = connection.last_insert_rowid();
         let (_, foreign) =
             seed_remote_article(&connection, "http://example.com/other.xml", 20, 90_002);
@@ -2334,7 +2334,7 @@ async fn authority_backfill_budget_resumes_after_restart_and_empty_bodies_do_not
             .unwrap()
             .is_none());
         let progress: serde_json::Value = serde_json::from_str(
-            &db::get_setting(&connection, "greader_backfill_unread")
+            &app_lib::storage::repo::sync_state::cursor(&connection, "greader_backfill_unread")
                 .unwrap()
                 .unwrap(),
         )
@@ -2448,10 +2448,10 @@ async fn authority_backfill_http_short_duplicate_and_wrong_ids_keep_progress_and
             connection.execute("UPDATE articles SET content_id = NULL, is_read = 1, is_starred = 1 WHERE id = ?1", [article_id]).unwrap();
             db::enqueue_sync(&connection, Some(article_id), None, "star", None).unwrap();
             connection
-                .execute("UPDATE sync_queue SET status = 'expired_unconfirmed'", [])
+                .execute("UPDATE sync_queue SET status = 'expired'", [])
                 .unwrap();
             db::set_last_sync_ts(&connection, 1_000).unwrap();
-            db::set_setting(
+            app_lib::storage::repo::sync_state::set_cursor(
                 &connection,
                 "greader_backfill_unread",
                 r#"{"generation":0,"last_id":99}"#,
@@ -2476,9 +2476,10 @@ async fn authority_backfill_http_short_duplicate_and_wrong_ids_keep_progress_and
                 1_000,
                 "{failure}: 主游标保留"
             );
-            let progress = db::get_setting(&connection, "greader_backfill_unread")
-                .unwrap()
-                .unwrap();
+            let progress =
+                app_lib::storage::repo::sync_state::cursor(&connection, "greader_backfill_unread")
+                    .unwrap()
+                    .unwrap();
             assert_eq!(
                 progress, r#"{"generation":0,"last_id":99}"#,
                 "{failure}: 轮转进度保留"
@@ -2812,11 +2813,7 @@ async fn greader_existing_binding_discovers_new_remote_feed() {
     {
         let conn = db.lock().await;
         seed_remote_article(&conn, "http://example.com/a.xml", 10, 1);
-        conn.execute(
-            "DELETE FROM settings WHERE key LIKE 'sync_zero_binding_discovery_at:%'",
-            [],
-        )
-        .unwrap();
+        db::clear_zero_binding_discovery_attempts(&conn).unwrap();
     }
 
     let report = sync::sync_subscription_discovery(&db, &reqwest::Client::new())
@@ -2924,14 +2921,10 @@ async fn greader_discovery_binding_write_failure_is_reported() {
     let (db, tmp) = seed_sync_db("opt019_gr_discovery_bind_fail", &srv);
     {
         let conn = db.lock().await;
-        conn.execute(
-            "DELETE FROM settings WHERE key LIKE 'sync_zero_binding_discovery_at:%'",
-            [],
-        )
-        .unwrap();
+        db::clear_zero_binding_discovery_attempts(&conn).unwrap();
         conn.execute_batch(
             "CREATE TRIGGER opt019_fail_remote_binding
-             BEFORE UPDATE OF remote_id ON feeds
+             BEFORE INSERT ON feeds
              WHEN NEW.remote_id IS NOT NULL
              BEGIN SELECT RAISE(ABORT, 'injected remote binding failure'); END;",
         )
@@ -3071,7 +3064,7 @@ async fn greader_orphan_rollback_and_remote_cancel_recovers_states() {
         db::set_last_sync_ts(&conn, 690_009).unwrap();
         conn.execute_batch(
             "CREATE TRIGGER opt019_orphan_fail_bind
-             BEFORE UPDATE OF remote_id ON feeds
+             BEFORE INSERT ON feeds
              WHEN NEW.remote_id = 11
              BEGIN SELECT RAISE(ABORT, 'injected orphan bind failure'); END;",
         )
@@ -3169,8 +3162,13 @@ async fn greader_tombstone_failure_does_not_clear_binding_marker() {
         let conn = db.lock().await;
         seed_remote_article(&conn, "http://example.com/a.xml", 10, 1);
         db::set_last_sync_ts(&conn, 690_005).unwrap();
-        db::set_setting(&conn, "feed_tombstones", "not-json").unwrap();
         let account = app_lib::sync::current_account(&conn).unwrap().unwrap();
+        conn.execute(
+            "INSERT INTO tombstones (account_key, entity_kind, entity_key, deleted_at_ms)
+             VALUES (?1, 'feed', X'00FF', 1)",
+            [&account.key],
+        )
+        .unwrap();
         db::mark_binding_incomplete(&conn, &account.key).unwrap();
     }
 
@@ -3178,7 +3176,7 @@ async fn greader_tombstone_failure_does_not_clear_binding_marker() {
         .await
         .expect("feeds phase");
     assert!(
-        report.errors.iter().any(|e| e.contains("订阅墓碑")),
+        report.errors.iter().any(|e| e.contains("墓碑")),
         "{:?}",
         report.errors
     );
@@ -3201,7 +3199,7 @@ async fn greader_tombstone_failure_does_not_clear_binding_marker() {
     {
         let conn = db.lock().await;
         assert_eq!(db::last_sync_ts(&conn).unwrap(), 690_005);
-        db::set_setting(&conn, "feed_tombstones", "[]").unwrap();
+        conn.execute("DELETE FROM tombstones", []).unwrap();
     }
 
     let repaired = sync::feeds_phase(&db, &reqwest::Client::new())

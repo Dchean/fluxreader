@@ -150,6 +150,9 @@ export function setElementRect(el, width, height) { rectOverrides.set(el, new Re
 const offsetOverrides = new WeakMap();
 function defaultOffsetHeight(el) {
   if (el.id === 'timelineContentScroll') return 768;      // 列表滚动容器视口
+  if (el.hasAttribute?.('data-virtual-item')) {
+    return el.getAttribute('data-virtual-item') === 'gallery' ? 260 : 160;
+  }
   if (el.classList?.contains('timeline-virtual-item')) return 160; // 与 estimateSize 同值
   /* OPT-017C：画廊虚拟条目（.gallery-virtual-item）统一 260px——虚拟化测量/估算
      画廊卡片高度用；真实高度由浏览器布局决定，此处只是无布局引擎下的确定替身。 */
@@ -500,7 +503,6 @@ export function resetStore(extra = {}) {
     /* 同步账户/队列/订阅回执是跨用例真实事件源；基线清空防止上一用例的
        账户名、橙色灯或 outbox 计数泄漏到下一用例。 */
     libraryGeneration: 0, libraryRestoreBusy: false,
-    localSyncState: null, localSyncBusy: null, localSyncError: null,
     portableBackup: { busy: null, preview: null, result: null, error: null, refreshFailed: false },
     syncStatus: 'synced',
     backgroundSyncing: false,
@@ -512,7 +514,6 @@ export function resetStore(extra = {}) {
     syncSucceededAt: null,
     syncWaiting: 0,
     syncFailed: 0,
-    syncLocalOnly: 0,
     syncBindableRetry: 0,
     syncBoundPending: 0,
     syncRetryWait: 0,
@@ -526,6 +527,10 @@ export function resetStore(extra = {}) {
     dataMode: 'mock',
     dataLoading: false,
     bootstrapError: null,
+    appVersion: '',
+    defaultPrompts: null,
+    settingsSchema: null,
+    retentionHealth: null,
     articlesLimit: 0,
     articlesCursor: {},
     articlesLoading: false,
@@ -539,6 +544,7 @@ export function resetStore(extra = {}) {
   resetBodyCacheForTests();
   resetAiRequestStateForTests();
   resetReadingPositionForTests();
+  try { localStorage.clear(); } catch { /* ignore */ }
 }
 
 /** 全量清理：卸载所有挂载树（聚合错误）、复位 store、移除遗留 DOM、关闭 jsdom。

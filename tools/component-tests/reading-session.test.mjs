@@ -5,13 +5,13 @@ import { installBackend, resetPlan, setPlan, setCurrentRows, mkRow, invokeCalls,
 
 const ids = () => storeMod.selectVisibleEntries(useAppStore.getState()).map((entry) => entry.id);
 const state = () => useAppStore.getState();
-const { viewEntriesCache } = await import('../../dist-test/store/internals.js');
+const { viewEntriesCache } = await import('../../dist-test/store/viewCache.js');
 const componentTest = (name, opts, run) => registerComponentTest(name, opts, async () => {
   try { await run(); } finally { resetPlan(); viewEntriesCache.clear(); }
 });
 const rowsOf = (count) => Array.from({ length: count }, (_, i) => mkRow({
-  id: i + 1, title: `成员 ${i + 1}`, is_starred: true,
-  published_at: new Date(Date.UTC(2026, 10, 8, 12, 0, i)).toISOString(),
+  id: i + 1, title: `成员 ${i + 1}`, isStarred: true,
+  publishedAt: new Date(Date.UTC(2026, 10, 8, 12, 0, i)).toISOString(),
 }));
 function start(rows, view = 'unread') {
   viewEntriesCache.clear();
@@ -20,8 +20,8 @@ function start(rows, view = 'unread') {
 }
 
 for (const [view, field, backendField, command] of [
-  ['unread', 'isRead', 'is_read', 'set_read'],
-  ['starred', 'isStarred', 'is_starred', 'set_starred'],
+  ['unread', 'isRead', 'isRead', 'set_read'],
+  ['starred', 'isStarred', 'isStarred', 'set_starred'],
 ]) {
   componentTest(`ReadingSession ${view}：已加载与未加载成员改变属性后仍可按原序到达，显式重筛才更新集合`, { timeout: 20000 }, async () => {
     const rows = rowsOf(502);
@@ -29,7 +29,7 @@ for (const [view, field, backendField, command] of [
     setPlan({ [command]: ({ id, read, starred }) => {
       const row = rows.find((item) => item.id === id);
       row[backendField] = command === 'set_read' ? read : starred;
-      return command === 'set_read' ? [{ id, feed_id: row.feed_id }] : null;
+      return command === 'set_read' ? [{ id, feedId: row.feedId }] : null;
     } });
     await state().reloadFromBackend();
     const first = ids();
@@ -40,8 +40,8 @@ for (const [view, field, backendField, command] of [
     await flush(2);
     rows[0][backendField] = view === 'unread';
     rows[1][backendField] = view === 'unread';
-    rows[499].published_at = '2030-01-01T00:00:00Z';
-    rows.push(mkRow({ id: 9000, is_starred: true, published_at: '2031-01-01T00:00:00Z' }));
+    rows[499].publishedAt = '2030-01-01T00:00:00Z';
+    rows.push(mkRow({ id: 9000, isStarred: true, publishedAt: '2031-01-01T00:00:00Z' }));
     await state().reloadFromBackend({ keepReadingPosition: true });
     assert.deepEqual(ids(), first, '读藏/发布时间变化和后台插入都不替换会话成员');
     await state().loadMoreArticles();
@@ -85,7 +85,7 @@ componentTest('ReadingSession A→B→A：旧首屏与旧属性回读均不能�
   resetPlan();
   state().selectView('starred');
   await waitFor(() => state().readingSession?.ready && state().readingSession.query.view === 'starred');
-  old.resolve({ items: [mkRow({ id: 3, title: '旧属性' })], missing_ids: [2] });
+  old.resolve({ items: [mkRow({ id: 3, title: '旧属性' })], missingIds: [2] });
   await refresh;
   assert.equal(state().entries.find((entry) => entry.id === '3').title, '成员 3');
 });
@@ -97,13 +97,13 @@ componentTest('ReadingSession 迟到续页与加载失败重试：按实例/页�
   let pageStarted = false;
   setPlan({ get_article_updates: ({ ids: requested }) => {
     if (requested.length === 1) { pageStarted = true; return pending.promise; }
-    return { items: rows.filter((row) => requested.includes(row.id)), missing_ids: [] };
+    return { items: rows.filter((row) => requested.includes(row.id)), missingIds: [] };
   } });
   const page = state().loadMoreArticles();
   await waitFor(() => pageStarted);
   state().selectView('starred');
   await waitFor(() => state().readingSession?.ready && state().readingSession.query.view === 'starred');
-  pending.resolve({ items: [rows[0]], missing_ids: [] });
+  pending.resolve({ items: [rows[0]], missingIds: [] });
   await page;
   assert.equal(ids().length, 500, '旧实例尾页不能追加到新实例');
   setPlan({ get_article_updates: () => Promise.reject(new Error('受控失败')) });
@@ -131,7 +131,7 @@ componentTest('ReadingSession 缺行明确占位、不缩窗、不无限请求�
   await flush(2);
   assert.match(mounted.container.querySelector('[data-id="2"]').textContent, /此条目已不在本地/);
   const previous = ids();
-  setPlan({ get_article_updates: () => ({ items: [], missing_ids: [] }) });
+  setPlan({ get_article_updates: () => ({ items: [], missingIds: [] }) });
   await act(async () => { await assert.rejects(state().reloadFromBackend(), /属性回读不完整/); });
   assert.deepEqual(ids(), previous);
 });
@@ -141,12 +141,12 @@ componentTest('ReadingSession 今天跨零点：当前成员和后续页冻结�
   const originalNow = Date.now;
   Date.now = () => clock;
   try {
-    const rows = rowsOf(501).map((row) => ({ ...row, published_at: new Date(clock - row.id * 1000).toISOString() }));
+    const rows = rowsOf(501).map((row) => ({ ...row, publishedAt: new Date(clock - row.id * 1000).toISOString() }));
     start(rows, 'today'); await state().reloadFromBackend();
     const session = state().readingSession;
     const queryCall = invokeCalls.find((call) => call.cmd === 'list_article_member_ids');
-    assert.equal(queryCall.args.args.since_ms, new Date(2026, 10, 8).getTime());
-    assert.equal(queryCall.args.args.until_ms, new Date(2026, 10, 9).getTime());
+    assert.equal(queryCall.args.args.sinceMs, new Date(2026, 10, 8).getTime());
+    assert.equal(queryCall.args.args.untilMs, new Date(2026, 10, 9).getTime());
     Date.now = () => clock + 20000;
     clearInvokeCalls();
     await state().reloadFromBackend({ keepReadingPosition: true });
@@ -163,11 +163,11 @@ componentTest('ReadingSession 今天跨零点：当前成员和后续页冻结�
 });
 
 componentTest('ReadingSession 退订收藏：来源独立于活动导航，列表/Reader/计数仍解析原来源', { timeout: 20000 }, async () => {
-  const retained = { ...FEEDS[0], id: 99, folder_id: 0, title: '已退订的原来源', subscription_state: 'retained', effective_layout: 'article' };
-  const row = mkRow({ id: 42, feed_id: 99, is_starred: true, retained: true, content_html: '<p>保留正文</p>' });
+  const retained = { ...FEEDS[0], id: 99, folderId: 0, title: '已退订的原来源', subscriptionState: 'retained', effectiveLayout: 'article' };
+  const row = mkRow({ id: 42, feedId: 99, isStarred: true, retained: true, contentHtml: '<p>保留正文</p>' });
   start([row], 'starred');
   setPlan({ list_article_sources: () => [...FEEDS, retained], list_article_member_ids: () => [42],
-    counts_snapshot: () => ({ feeds: [{ feed_id: 99, total: 1, unread: 1, starred: 1, today: 0 }], scope: null }) });
+    counts_snapshot: () => ({ feeds: [{ feedId: 99, total: 1, unread: 1, starred: 1, today: 0 }], scope: null }) });
   await state().reloadFromBackend();
   assert.ok(!state().feedIndex.has('99'));
   assert.equal(state().sourceIndex.get('99').layout, 'article');
@@ -188,27 +188,34 @@ componentTest('ReadingSession 旧属性快照不得覆盖读取期间成功的�
   const refresh = state().reloadFromBackend();
   state().toggleEntryFlag('3', 'isRead');
   await flush(2);
-  pending.resolve({ items: rows.map((row) => ({ ...row })), missing_ids: [] });
+  pending.resolve({ items: rows.map((row) => ({ ...row })), missingIds: [] });
   await refresh;
   assert.equal(state().entries.find((entry) => entry.id === '3').isRead, true);
   assert.deepEqual(ids(), ['3', '2', '1']);
 });
 
 componentTest('ReadingSession 启动设置恢复先于成员查询；元数据首读仍并行', { timeout: 20000 }, async () => {
-  start([mkRow({ id: 1, is_read: true, is_starred: true }), mkRow({ id: 2 })], 'all');
+  start([mkRow({ id: 1, isRead: true, isStarred: true }), mkRow({ id: 2 })], 'all');
   const settings = deferred();
-  setPlan({ get_setting: ({ key }) => key === 'app_settings' ? settings.promise : null });
+  setPlan({ app_bootstrap: () => settings.promise });
   const boot = state().bootstrapFromBackend();
   try {
     await waitFor(() => invokeCalls.some((call) => call.cmd === 'list_folders'));
     assert.equal(invokeCalls.filter((call) => call.cmd === 'list_article_member_ids').length, 0);
   } finally {
-    settings.resolve(JSON.stringify({ startupView: 'starred', hideReadOnStartup: false }));
+    settings.resolve({
+      appVersion: '0.20.0-test',
+      settings: { startupView: 'starred', hideReadOnStartup: false },
+      settingsSchema: { settings: [] },
+      defaultPrompts: { summaryPrompt: '', translatePrompt: '' },
+      startupNotices: [],
+      retentionHealth: { healthy: true, consecutiveFailures: 0, lastFailure: null },
+    });
     await boot;
   }
   assert.equal(state().activeViewFilter, 'starred');
   assert.deepEqual(ids(), ['1']);
-  assert.equal(invokeCalls.find((call) => call.cmd === 'list_article_member_ids').args.args.only_starred, true);
+  assert.equal(invokeCalls.find((call) => call.cmd === 'list_article_member_ids').args.args.onlyStarred, true);
 });
 
 componentTest('ReadingSession 全部标读只写捕获的完整成员，后台新增不混入当前动作', { timeout: 20000 }, async () => {
@@ -228,9 +235,15 @@ componentTest('ReadingSession App 恢复焦点跨日后更新计数，当前今�
   let now = new Date(2026, 10, 8, 23, 59, 50).getTime();
   Date.now = () => now;
   try {
-    start([mkRow({ id: 1, published_at: new Date(now).toISOString() })], 'all');
-    setPlan({ get_setting: ({ key }) => key === 'app_settings'
-      ? JSON.stringify({ startupView: 'today', hideReadOnStartup: false }) : null });
+    start([mkRow({ id: 1, publishedAt: new Date(now).toISOString() })], 'all');
+    setPlan({ app_bootstrap: () => Promise.resolve({
+      appVersion: '0.20.0-test',
+      settings: { startupView: 'today', hideReadOnStartup: false },
+      settingsSchema: { settings: [] },
+      defaultPrompts: { summaryPrompt: '', translatePrompt: '' },
+      startupNotices: [],
+      retentionHealth: { healthy: true, consecutiveFailures: 0, lastFailure: null },
+    }) });
     const { createElement, act } = await import('react');
     const { default: App } = await import('../../src/App.tsx');
     await mount(createElement(App));
@@ -252,8 +265,8 @@ componentTest('ReadingSession 五分区×四视图×全部/组/源：成员查�
   const current = new Date().toISOString();
   const old = new Date(Date.now() - 3 * 86400000).toISOString();
   const rows = layouts.flatMap((layout, index) => [
-    mkRow({ id: index * 10 + 1, feed_id: index + 10, published_at: current, is_starred: true }),
-    mkRow({ id: index * 10 + 2, feed_id: index + 10, published_at: old, is_read: true }),
+    mkRow({ id: index * 10 + 1, feedId: index + 10, publishedAt: current, isStarred: true }),
+    mkRow({ id: index * 10 + 2, feedId: index + 10, publishedAt: old, isRead: true }),
   ]);
   start(rows, 'all');
   for (const [index, layout] of layouts.entries()) {
@@ -274,7 +287,7 @@ componentTest('ReadingSession 排序/筛选重新捕获；今天/收藏不展示
   state().toggleTimelineSort();
   await waitFor(() => state().readingSession?.ready && state().readingSession.generation !== generation);
   assert.deepEqual(ids(), ['1', '2', '3']);
-  const rows = rowsOf(3); rows[0].is_read = true; setCurrentRows(rows);
+  const rows = rowsOf(3); rows[0].isRead = true; setCurrentRows(rows);
   state().toggleTimelineFilter();
   await waitFor(() => state().readingSession?.ready && state().readingSession.query.filter === 'unread');
   assert.deepEqual(ids(), ['2', '3']);
@@ -309,15 +322,15 @@ componentTest('ReadingSession 旧范围未返回不锁住新范围分页', { tim
 
 componentTest('ReadingSession 同源多个身份回执不重复扣显示组计数，随后权威快照收敛', { timeout: 20000 }, async () => {
   start([mkRow({ id: 1 }), mkRow({ id: 3 })], 'all');
-  const beforeCounts = { feeds: [{ feed_id: 10, total: 2, unread: 2, starred: 0, today: 0 }], scope: null };
+  const beforeCounts = { feeds: [{ feedId: 10, total: 2, unread: 2, starred: 0, today: 0 }], scope: null };
   setPlan({ counts_snapshot: () => beforeCounts });
   await state().reloadFromBackend();
   const counts = deferred();
-  setPlan({ set_read: () => [{ id: 1, feed_id: 10 }, { id: 2, feed_id: 10 }], counts_snapshot: () => counts.promise });
+  setPlan({ set_read: () => [{ id: 1, feedId: 10 }, { id: 2, feedId: 10 }], counts_snapshot: () => counts.promise });
   try {
     state().toggleEntryFlag('1', 'isRead'); await flush(2);
     assert.equal(state().feedCounts.get('10').unread, 1, '两个身份回执只代表一个显示组变化');
-  } finally { counts.resolve({ feeds: [{ feed_id: 10, total: 2, unread: 1, starred: 0, today: 0 }], scope: null }); await flush(2); }
+  } finally { counts.resolve({ feeds: [{ feedId: 10, total: 2, unread: 1, starred: 0, today: 0 }], scope: null }); await flush(2); }
   assert.equal(storeMod.selectViewCounts(state()).unread, 1);
 });
 
@@ -372,7 +385,7 @@ for (const action of ['selectFeed', 'selectView', 'selectLayout']) {
     const returned = state().switchRestoreNonce;
     const refreshed = state().positionRestoreNonce;
     const generation = state().readingSession.generation;
-    rows.push(...Array.from({ length: 20 }, (_, i) => mkRow({ id: 9000 + i, is_starred: true, published_at: '2031-01-01T00:00:00Z' })));
+    rows.push(...Array.from({ length: 20 }, (_, i) => mkRow({ id: 9000 + i, isStarred: true, publishedAt: '2031-01-01T00:00:00Z' })));
     clearInvokeCalls();
     await act(async () => { state()[action](action === 'selectLayout' ? 'article' : 'all'); });
     await waitFor(() => state().readingSession?.ready && state().readingSession.generation > generation && state().backendReloadsInFlight === 0);
@@ -406,9 +419,9 @@ componentTest('ReadingSession 同范围深窗口重筛只回读新位置附近�
   const rows = rowsOf(1600); start(rows, 'all'); await state().reloadFromBackend();
   await state().anchorToArticle('50');
   assert.equal(state().readingSession.windowStart, 1550);
-  rows.push(...Array.from({length:20},(_,i)=>mkRow({id:9000+i,is_starred:true,published_at:'2031-01-01T00:00:00Z'})));
+  rows.push(...Array.from({length:20},(_,i)=>mkRow({id:9000+i,isStarred:true,publishedAt:'2031-01-01T00:00:00Z'})));
   const old = deferred(); let memberCalls = 0;
-  setPlan({ list_article_member_ids: () => ++memberCalls === 1 ? old.promise : [...rows].sort((a,b)=>Date.parse(b.published_at)-Date.parse(a.published_at)||b.id-a.id).map(row=>row.id) });
+  setPlan({ list_article_member_ids: () => ++memberCalls === 1 ? old.promise : [...rows].sort((a,b)=>Date.parse(b.publishedAt)-Date.parse(a.publishedAt)||b.id-a.id).map(row=>row.id) });
   clearInvokeCalls();
   state().selectFeed('all');
   await waitFor(() => memberCalls === 1);
@@ -428,7 +441,7 @@ componentTest('ReadingSession 同范围深窗口重筛只回读新位置附近�
 componentTest('ReadingSession 新范围成员未就绪时全部已读不退到动态范围写，完成后只写捕获成员', { timeout: 20000 }, async () => {
   const {createElement,act} = await import('react');
   const {Timeline} = await import('../../src/components/Timeline.tsx');
-  start([mkRow({id:1,is_starred:false}),mkRow({id:2,is_starred:true})],'all');
+  start([mkRow({id:1,isStarred:false}),mkRow({id:2,isStarred:true})],'all');
   await state().reloadFromBackend();
   const mounted=await mount(createElement(Timeline));
   const members=deferred();

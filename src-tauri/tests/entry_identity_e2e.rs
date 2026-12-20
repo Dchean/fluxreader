@@ -4,8 +4,8 @@
 mod common;
 mod mock_greader;
 
-use app_lib::db;
 use app_lib::sync;
+use common::v3_harness as db;
 use mock_greader::MockGReader;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -374,11 +374,13 @@ fn purge_remote_source_keeps_local_entry_of_same_url() {
         published_at: Some(chrono::Utc::now().to_rfc3339()),
         source: "direct".into(),
     };
-    let (remote_aid, _) =
-        db::upsert_article_with_feed(&conn, remote_feed, &article("g-remote"), false).unwrap();
+    db::set_feed_remote_id(&conn, remote_feed, 88).unwrap();
+    let _remote_aid =
+        db::upsert_remote_article(&conn, remote_feed, &article("g-remote"), Some(777))
+            .unwrap()
+            .id;
     let (local_aid, _) =
         db::upsert_article_with_feed(&conn, local_feed, &article("g-local"), false).unwrap();
-    db::set_article_remote_id(&conn, remote_aid, 777).unwrap();
     db::set_read(&conn, local_aid, true).unwrap();
     db::set_starred(&conn, local_aid, true).unwrap();
 
@@ -878,6 +880,7 @@ async fn same_feed_distinct_remote_ids_survive_real_direct_refresh() {
         )
         .unwrap();
         db::set_feed_remote_id(&conn, feed, 10).unwrap();
+        db::set_setting(&conn, "app_settings", r#"{"syncMode":"local_direct"}"#).unwrap();
         feed
     };
     let eid1 = server.add_entry_ret(10, URL_SHARED, "entry-1", false, false);

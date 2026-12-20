@@ -39,51 +39,56 @@ const SANITIZED = '<p>安全译文，无脚本</p>';
    feed 10 inherit → cat-1(article)；feed 11 显式 social（feed 级覆盖）；
    feed 12 inherit → cat-1(article)；feed 20 inherit → cat-2(social) */
 const FOLDERS = [
-  { id: 1, name: '技术', layout: 'article', summary_mode: 'off', translate_mode: 'off', collapsed: false },
-  { id: 2, name: '社交', layout: 'social', summary_mode: 'off', translate_mode: 'off', collapsed: false },
+  { id: 1, name: '技术', layout: 'article', position: 0, summaryMode: 'off', translateMode: 'off', collapsed: false },
+  { id: 2, name: '社交', layout: 'social', position: 1, summaryMode: 'off', translateMode: 'off', collapsed: false },
 ];
 const FEEDS = [
-  { id: 10, folder_id: 1, feed_url: 'https://a.example/rss', site_url: null, title: '源A', favicon_url: null, layout: 'inherit', summary_mode: 'off', translate_mode: 'off', fetch_failed: false, fetch_error: null, last_fetched_at: null },
-  { id: 11, folder_id: 1, feed_url: 'https://b.example/rss', site_url: null, title: '源B', favicon_url: null, layout: 'social', summary_mode: 'off', translate_mode: 'off', fetch_failed: false, fetch_error: null, last_fetched_at: null },
-  { id: 12, folder_id: 1, feed_url: 'https://d.example/rss', site_url: null, title: '源D', favicon_url: null, layout: 'inherit', summary_mode: 'off', translate_mode: 'off', fetch_failed: false, fetch_error: null, last_fetched_at: null },
-  { id: 20, folder_id: 2, feed_url: 'https://c.example/rss', site_url: null, title: '源C', favicon_url: null, layout: 'inherit', summary_mode: 'off', translate_mode: 'off', fetch_failed: false, fetch_error: null, last_fetched_at: null },
+  { id: 10, folderId: 1, feedUrl: 'https://a.example/rss', siteUrl: null, title: '源A', faviconUrl: null, layout: 'inherit', origin: 'local', fetchPolicy: 'inherit', remoteId: null, active: true, subscriptionState: 'active', effectiveLayout: 'article', summaryMode: 'off', translateMode: 'off', fetchFailed: false, fetchError: null, lastFetchedAt: null },
+  { id: 11, folderId: 1, feedUrl: 'https://b.example/rss', siteUrl: null, title: '源B', faviconUrl: null, layout: 'social', origin: 'local', fetchPolicy: 'inherit', remoteId: null, active: true, subscriptionState: 'active', effectiveLayout: 'social', summaryMode: 'off', translateMode: 'off', fetchFailed: false, fetchError: null, lastFetchedAt: null },
+  { id: 12, folderId: 1, feedUrl: 'https://d.example/rss', siteUrl: null, title: '源D', faviconUrl: null, layout: 'inherit', origin: 'local', fetchPolicy: 'inherit', remoteId: null, active: true, subscriptionState: 'active', effectiveLayout: 'article', summaryMode: 'off', translateMode: 'off', fetchFailed: false, fetchError: null, lastFetchedAt: null },
+  { id: 20, folderId: 2, feedUrl: 'https://c.example/rss', siteUrl: null, title: '源C', faviconUrl: null, layout: 'inherit', origin: 'local', fetchPolicy: 'inherit', remoteId: null, active: true, subscriptionState: 'active', effectiveLayout: 'social', summaryMode: 'off', translateMode: 'off', fetchFailed: false, fetchError: null, lastFetchedAt: null },
 ];
 const COUNTS = [
-  { feed_id: 10, total: 5, unread: 3, starred: 1, today: 2 },
-  { feed_id: 11, total: 4, unread: 2, starred: 2, today: 1 },
-  { feed_id: 12, total: 2, unread: 2, starred: 0, today: 0 },
-  { feed_id: 20, total: 3, unread: 1, starred: 0, today: 0 },
+  { feedId: 10, total: 5, unread: 3, starred: 1, today: 2 },
+  { feedId: 11, total: 4, unread: 2, starred: 2, today: 1 },
+  { feedId: 12, total: 2, unread: 2, starred: 0, today: 0 },
+  { feedId: 20, total: 3, unread: 1, starred: 0, today: 0 },
 ];
 const NOW = Date.now();
 const iso = (ms) => new Date(ms).toISOString();
 const TODAY = iso(NOW);
 const OLD = iso(NOW - 3 * 86400000);
 const mkRow = (o) => ({
-  id: 0, feed_id: 10, title: 't', author: null, snippet: 's', image_url: null,
-  enclosure_url: null, enclosure_mime: null, duration_sec: null, ai_summary: null,
-  source: 'direct', published_at: OLD, is_read: false, is_starred: false, url: null,
-  content_html: null, translated_content: null, fulltext_extracted: false, ...o,
+  id: 0, feedId: 10, title: 't', author: null, snippet: 's', imageUrl: null,
+  galleryFirstImageUrl: null, imageCount: 0, mediaRevision: 0, retained: false, bodyMissing: false,
+  enclosureUrl: null, enclosureMime: null, durationSec: null, aiSummary: null,
+  firstSource: 'direct', displayOrigin: 'direct', remoteId: null, publishedAt: OLD,
+  isRead: false, isStarred: false, url: null, contentHtml: null, translatedContent: null,
+  fulltextExtracted: false, contentId: null, contentRevision: 0, aiSummarySig: null,
+  translatedSig: null, firstSeenAt: OLD, publishedAtSource: 'feed', ...o,
 });
 const BASE_ROWS = [
-  mkRow({ id: 101, feed_id: 10, title: 'A1 未读·今天', published_at: TODAY }),
-  mkRow({ id: 102, feed_id: 10, title: 'A2 已读·收藏·今天', published_at: TODAY, is_read: true, is_starred: true }),
-  mkRow({ id: 103, feed_id: 10, title: 'A3 未读·收藏·旧', published_at: OLD, is_starred: true }),
-  mkRow({ id: 104, feed_id: 12, title: 'A4 未读·旧', published_at: OLD }),
-  mkRow({ id: 105, feed_id: 12, title: 'A5 未读·旧', published_at: OLD }),
-  mkRow({ id: 201, feed_id: 11, title: 'B1 未读·收藏·今天', published_at: TODAY, is_starred: true }),
-  mkRow({ id: 202, feed_id: 11, title: 'B2 已读·旧', published_at: OLD, is_read: true }),
-  mkRow({ id: 301, feed_id: 20, title: 'C1 未读·旧', published_at: OLD }),
+  mkRow({ id: 101, feedId: 10, title: 'A1 未读·今天', publishedAt: TODAY }),
+  mkRow({ id: 102, feedId: 10, title: 'A2 已读·收藏·今天', publishedAt: TODAY, isRead: true, isStarred: true }),
+  mkRow({ id: 103, feedId: 10, title: 'A3 未读·收藏·旧', publishedAt: OLD, isStarred: true }),
+  mkRow({ id: 104, feedId: 12, title: 'A4 未读·旧', publishedAt: OLD }),
+  mkRow({ id: 105, feedId: 12, title: 'A5 未读·旧', publishedAt: OLD }),
+  mkRow({ id: 201, feedId: 11, title: 'B1 未读·收藏·今天', publishedAt: TODAY, isStarred: true }),
+  mkRow({ id: 202, feedId: 11, title: 'B2 已读·旧', publishedAt: OLD, isRead: true }),
+  mkRow({ id: 301, feedId: 20, title: 'C1 未读·旧', publishedAt: OLD }),
 ];
 
 // ---- 共享可变状态（域模块经 ctx.S 读写；初始化值逐字迁移自原文件）----
 const S = {
   articleRow: {
-  id: 1, feed_id: 1, title: '测试文章', author: 'a',
-  summary: 'snippet', content_html: '<p>正文</p>', image_url: null,
-  enclosure_url: null, enclosure_mime: null, duration_sec: null,
-  ai_summary: null, translated_content: null, source: 'direct',
-  published_at: '2026-09-04T10:00:00Z', is_read: false, is_starred: false,
-  fulltext_extracted: false, url: 'https://example.com/a',
+    id: 1, feedId: 1, title: '测试文章', author: 'a',
+    snippet: 'snippet', contentHtml: '<p>正文</p>', imageUrl: null, galleryFirstImageUrl: null,
+    imageCount: 0, mediaRevision: 0, retained: false, bodyMissing: false, images: [],
+    enclosureUrl: null, enclosureMime: null, durationSec: null,
+    aiSummary: null, translatedContent: null, firstSource: 'direct', displayOrigin: 'direct',
+    remoteId: null, publishedAt: '2026-09-04T10:00:00Z', isRead: false, isStarred: false,
+    fulltextExtracted: false, url: 'https://example.com/a', contentId: null, contentRevision: 0,
+    aiSummarySig: null, translatedSig: null, firstSeenAt: '2026-09-04T10:00:00Z', publishedAtSource: 'feed',
   },
 // 批量水合（get_articles）的可控行为：S-2 用例按场景改写
   getArticlesBehavior: { rows: [], reject: false },
@@ -102,7 +107,7 @@ const S = {
   pendingUpdates: [],
   indexPlan: null,       // { mode: 'defer' } —— article_index 行为
   pendingIndex: [],      // defer 模式挂起项 { articleId, value, resolve }
-  detailImpl: (id) => mkRow({ id, content_html: '<p>详情</p>', translated_content: null }),
+  detailImpl: (id) => mkRow({ id, contentHtml: '<p>详情</p>', translatedContent: null }),
   aiSum: { deltas: [], error: null, reject: null, finish: true, holdIds: [] },
   aiTr: { deltas: [], error: null, reject: null, finish: true, holdIds: [] },
   rejectCmds: new Set(),   // (p) TASK-067 N10：按命令名注入 IPC 失败
@@ -148,45 +153,38 @@ const localDayKey = (ms) => {
    这是 t117 操作序列回归（阅读中翻页/取消收藏）假后端语义的根基。 */
 function queryRows(a = {}) {
   let out = S.backendRows.slice();
-  if (a.feed_id != null) out = out.filter((r) => r.feed_id === a.feed_id);
-  if (a.folder_id != null) out = out.filter((r) => (FEEDS.find((f) => f.id === r.feed_id) || {}).folder_id === a.folder_id);
-  if (a.only_unread) out = out.filter((r) => !r.is_read);
-  if (a.only_starred) out = out.filter((r) => r.is_starred);
-  if (a.only_today) out = out.filter((r) => localDayKey(Date.parse(r.published_at)) === localDayKey(NOW));
-  if (a.since_ms != null) out = out.filter((r) => Date.parse(r.published_at) >= a.since_ms);
-  if (a.until_ms != null) out = out.filter((r) => Date.parse(r.published_at) < a.until_ms);
-  const dir = a.newest_first === false ? 1 : -1;
-  out.sort((x, y) => (dir * (Date.parse(x.published_at) - Date.parse(y.published_at))) || (dir * (x.id - y.id)));
-  if (a.last_published != null && a.last_id != null) {
-    /* keyset 谓词（与后端同语义；比较用 published_at 原文——假后端的
-       published_at 恒为 toISOString 的统一形态，字符串序与时间序一致） */
+  if (a.feedId != null) out = out.filter((r) => r.feedId === a.feedId);
+  if (a.folderId != null) out = out.filter((r) => (FEEDS.find((f) => f.id === r.feedId) || {}).folderId === a.folderId);
+  if (a.onlyUnread) out = out.filter((r) => !r.isRead);
+  if (a.onlyStarred) out = out.filter((r) => r.isStarred);
+  if (a.onlyToday) out = out.filter((r) => localDayKey(Date.parse(r.publishedAt)) === localDayKey(NOW));
+  if (a.sinceMs != null) out = out.filter((r) => Date.parse(r.publishedAt) >= a.sinceMs);
+  if (a.untilMs != null) out = out.filter((r) => Date.parse(r.publishedAt) < a.untilMs);
+  const dir = a.newestFirst === false ? 1 : -1;
+  out.sort((x, y) => (dir * (Date.parse(x.publishedAt) - Date.parse(y.publishedAt))) || (dir * (x.id - y.id)));
+  if (a.lastPublished != null && a.lastId != null) {
     out = out.filter((r) => dir < 0
-      ? (r.published_at < a.last_published || (r.published_at === a.last_published && r.id < a.last_id))
-      : (r.published_at > a.last_published || (r.published_at === a.last_published && r.id > a.last_id)));
+      ? (r.publishedAt < a.lastPublished || (r.publishedAt === a.lastPublished && r.id < a.lastId))
+      : (r.publishedAt > a.lastPublished || (r.publishedAt === a.lastPublished && r.id > a.lastId)));
     return out.slice(0, a.limit == null ? out.length : a.limit);
   }
   const off = a.offset || 0;
   return out.slice(off, a.limit == null ? out.length : off + a.limit);
 }
-/* TASK-107：feed 生效布局（feed 级覆盖 → 分类兜底），mark_all_read 的
-   layout 过滤与 list_articles 的 where 构建同口径 */
 function effectiveFeedLayout(feedIdNum) {
   const f = FEEDS.find((x) => x.id === feedIdNum);
   if (!f) return null;
-  return f.layout !== 'inherit' ? f.layout : (FOLDERS.find((c) => c.id === f.folder_id) || {}).layout || null;
+  return f.layout !== 'inherit' ? f.layout : (FOLDERS.find((c) => c.id === f.folderId) || {}).layout || null;
 }
-/* TASK-107：按 backendRows 忠实聚合 feed_counts（与 Rust feed_counts 同口径：
-   COUNT(*) / SUM(is_read=0) / SUM(is_starred=1) / today 按 localtime 判日）。
-   仅在计数对账用例挂到 feedCountsImpl 上（缺省静态 COUNTS 保既有基线）。 */
 function countsFromRows() {
   const byFeed = new Map();
   for (const r of S.backendRows) {
-    const c = byFeed.get(r.feed_id) ?? { feed_id: r.feed_id, total: 0, unread: 0, starred: 0, today: 0 };
+    const c = byFeed.get(r.feedId) ?? { feedId: r.feedId, total: 0, unread: 0, starred: 0, today: 0 };
     c.total += 1;
-    if (!r.is_read) c.unread += 1;
-    if (r.is_starred) c.starred += 1;
-    if (localDayKey(Date.parse(r.published_at)) === localDayKey(NOW)) c.today += 1;
-    byFeed.set(r.feed_id, c);
+    if (!r.isRead) c.unread += 1;
+    if (r.isStarred) c.starred += 1;
+    if (localDayKey(Date.parse(r.publishedAt)) === localDayKey(NOW)) c.today += 1;
+    byFeed.set(r.feedId, c);
   }
   return [...byFeed.values()];
 }
@@ -196,37 +194,47 @@ function emitAi(plan, ch) {
 }
 
 // ---- 两套 __INVOKE__：阶段一冒烟 / 主假后端 ----
+function parseSettingsObj(raw) {
+  if (raw == null) return {};
+  if (typeof raw === 'string') return JSON.parse(raw);
+  return { ...raw };
+}
+
 function installSmokeBackend() {
 globalThis.__INVOKE__ = (cmd, args) => {
 S.invokeCalls.push({ cmd, args });
-if (S.failBootstrap && ['list_folders', 'list_feeds', 'list_articles', 'sync_status'].includes(cmd)) {
+if (S.failBootstrap && ['list_folders', 'list_feeds', 'list_article_member_ids', 'sync_status'].includes(cmd)) {
   return Promise.reject({ code: 'db_corrupt', message: 'DB locked by migration' });
 }
 switch (cmd) {
-  case 'article_index': return Promise.resolve(0);
+  case 'app_bootstrap': return Promise.resolve({
+    appVersion: '0.20.0-test',
+    settings: {},
+    settingsSchema: { settings: [] },
+    defaultPrompts: { summaryPrompt: '', translatePrompt: '' },
+    startupNotices: [],
+    retentionHealth: { healthy: true, consecutiveFailures: 0, lastFailure: null },
+  });
   case 'list_folders': return Promise.resolve([{ ...FOLDERS[0], id: 1, layout: 'article' }]);
-  case 'list_feeds': case 'list_article_sources': return Promise.resolve([{ ...FEEDS[0], id: 1, folder_id: 1 }]);
+  case 'list_feeds': case 'list_article_sources': return Promise.resolve([{ ...FEEDS[0], id: 1, folderId: 1 }]);
   case 'list_article_member_ids': return Promise.resolve([S.articleRow.id]);
-  case 'get_article_updates': return Promise.resolve({ items: [S.articleRow], missing_ids: [] });
-  case 'list_articles': return Promise.resolve([S.articleRow]);
-  case 'sync_status': return Promise.resolve({ connected: false });
+  case 'get_article_updates': return Promise.resolve({ items: [S.articleRow], missingIds: [] });
+  case 'sync_status': return Promise.resolve({ connected: false, endpoint: null, account: null, lastSync: 0, protocol: null });
   case 'get_articles': {
     // S-2 可控行为：成功返回 rows / 失败 reject（默认空）
     if (S.getArticlesBehavior.reject) return Promise.reject(S.getArticlesBehavior.error ?? { message: 'db busy' });
     return Promise.resolve(S.getArticlesBehavior.rows);
   }
   case 'get_article': return Promise.resolve(S.articleRow);
-
-  case 'get_setting': return Promise.resolve(null);
-  case 'patch_app_settings': return Promise.resolve(JSON.stringify(args.patch));
-  case 'set_setting': return Promise.resolve(null);
+  case 'get_app_settings': return Promise.resolve({});
+  case 'patch_app_settings': return Promise.resolve({ ...args.patch });
   // ai_translate / ai_summarize：args.onChannel 是 Channel mock
   case 'ai_translate': {
     const ch = args.onChannel;
     // 模拟未消毒流式 delta（含 <script>）
     ch.onmessage?.({ type: 'delta', data: '<p>译文<script>alert(1)</script></p>' });
     // 后端落库后返回消毒版（后续 get_article 会返回 SANITIZED）
-    S.articleRow = { ...S.articleRow, translated_content: SANITIZED };
+    S.articleRow = { ...S.articleRow, translatedContent: SANITIZED };
     ch.onmessage?.({ type: 'done' });
     return Promise.resolve('<p>译文<script>alert(1)</script></p>');
   }
@@ -250,6 +258,14 @@ globalThis.__INVOKE__ = (cmd, args) => {
   S.invokeCalls.push({ cmd, args });
   if (S.rejectCmds.has(cmd) || (S.rejectWhen && S.rejectWhen(cmd, args))) return Promise.reject({ message: '注入失败:' + cmd });
   switch (cmd) {
+    case 'app_bootstrap': return Promise.resolve({
+      appVersion: '0.20.0-test',
+      settings: parseSettingsObj(S.settingsRaw),
+      settingsSchema: { settings: [] },
+      defaultPrompts: { summaryPrompt: '', translatePrompt: '' },
+      startupNotices: [],
+      retentionHealth: { healthy: true, consecutiveFailures: 0, lastFailure: null },
+    });
     case 'list_folders': return S.failReload ? Promise.reject(S.failReload) : Promise.resolve(FOLDERS);
     case 'list_feeds': return S.failReload ? Promise.reject(S.failReload) : Promise.resolve(FEEDS);
     case 'list_article_sources': return S.failReload ? Promise.reject(S.failReload) : Promise.resolve(FEEDS);
@@ -257,7 +273,7 @@ globalThis.__INVOKE__ = (cmd, args) => {
       const a = args?.args ?? {};
       if (S.memberPlan?.mode === 'reject') return Promise.reject(S.memberPlan.error);
       if (S.memberPlan?.mode === 'defer') return new Promise((resolve, reject) => S.pendingMembers.push({ args: a, resolve, reject }));
-      const rows = queryRows({ ...a, limit: null, offset: 0 }).filter((row) => !a.layout || effectiveFeedLayout(row.feed_id) === a.layout);
+      const rows = queryRows({ ...a, limit: null, offset: 0 }).filter((row) => !a.layout || effectiveFeedLayout(row.feedId) === a.layout);
       return Promise.resolve(rows.map(row => row.id));
     }
     case 'get_article_updates': {
@@ -265,28 +281,8 @@ globalThis.__INVOKE__ = (cmd, args) => {
       if (S.updatesPlan?.mode === 'defer') return new Promise((resolve, reject) => S.pendingUpdates.push({ ids: [...args.ids], resolve, reject }));
       const items = S.backendRows.filter(row => args.ids.includes(row.id)).sort((a, b) => a.id - b.id);
       const found = new Set(items.map(row => row.id));
-      return Promise.resolve({ items, missing_ids: args.ids.filter(id => !found.has(id)) });
+      return Promise.resolve({ items, missingIds: args.ids.filter(id => !found.has(id)) });
     }
-    /* TASK-107：feedCountsImpl 非空时按 backendRows 忠实聚合（计数对账用例）；
-       缺省仍返回静态 COUNTS——既有断言基线依赖它（与行级夹具刻意不一致） */
-    case 'feed_counts': {
-      if (S.failReload) return Promise.reject(S.failReload);
-      /* TASK-119：一次性 defer——仅挂起当次请求，重取/后续调用照常返回 */
-      if (S.feedCountsPlan && S.feedCountsPlan.mode === 'defer') {
-        S.feedCountsPlan = null;
-        return new Promise((resolve) => { S.pendingCounts.push({ resolve }); });
-      }
-      return Promise.resolve(S.feedCountsImpl ? S.feedCountsImpl() : COUNTS);
-    }
-    /* scope_counts：缺省null仅覆盖前端缺scope回退。组语义不由设置开关控制，
-       dedup-display的独立夹具覆盖同源组与完整scope快照。 */
-    case 'scope_counts': {
-      if (S.failReload) return Promise.reject(S.failReload);
-      return Promise.resolve(S.scopeCountsImpl ? S.scopeCountsImpl(args && args.layout) : null);
-    }
-    /* OPT-008B R2（N2/P3-4）：计数组合快照——前端 reload 与写后对账的唯一计数
-       IPC；同一次调用内返回源计数 + scope 计数（源键/聚合键同一时刻）。
-       TASK-119 的一次性 defer 计划同样作用于本命令（对账竞态用例）。 */
     case 'counts_snapshot': {
       if (S.failReload) return Promise.reject(S.failReload);
       const layout = args && args.layout;
@@ -302,67 +298,42 @@ globalThis.__INVOKE__ = (cmd, args) => {
       }
       return Promise.resolve(payload());
     }
-    case 'sync_status': return Promise.resolve({ connected: false });
+    case 'sync_status': return Promise.resolve({ connected: false, endpoint: null, account: null, lastSync: 0, protocol: null });
     case 'sync_run': return Promise.resolve({
-      activity_id: 1, feeds: null, states: null,
+      activityId: 1, feeds: null, states: null,
       error: { stage: 'feeds', code: 'notConnected', message: '未配置同步服务' },
     });
-    case 'list_articles': {
-      if (S.listPlan && S.listPlan.mode === 'reject') return Promise.reject(S.listPlan.error);
-      const a = (args && args.args) || {};
-      if (S.listPlan && S.listPlan.mode === 'defer') {
-        return new Promise((resolve) => { S.pendingList.push({ args: a, resolve }); });
-      }
-      return Promise.resolve(queryRows(a));
-    }
-    case 'article_index': {
-      const a = (args && args.args) || {};
-      const full = queryRows({ ...a, limit: null, offset: 0 });
-      const pos = full.findIndex((r) => r.id === args.articleId);
-      const value = pos < 0 ? null : pos;
-      if (S.indexPlan && S.indexPlan.mode === 'defer') {
-        return new Promise((resolve) => { S.pendingIndex.push({ articleId: args.articleId, value, resolve }); });
-      }
-      return Promise.resolve(value);
-    }
     case 'get_article': return Promise.resolve(S.detailImpl(Number(args.id)));
     case 'get_articles': {
-      /* TASK-103 可控行为：成功返回 rows / defer 挂起（驱动在途窗口）/ 失败 reject */
       if (S.getArticlesPlan && S.getArticlesPlan.mode === 'reject') return Promise.reject(S.getArticlesPlan.error ?? { message: 'get_articles 注入失败' });
       if (S.getArticlesPlan && S.getArticlesPlan.mode === 'defer') {
         return new Promise((resolve) => { S.pendingGetArticles.push({ ids: args.ids, resolve }); });
       }
       return Promise.resolve(S.getArticlesPlan ? S.getArticlesPlan.rows : []);
     }
-    case 'get_setting': return Promise.resolve(args?.key === 'app_settings' ? S.settingsRaw : null);
-    case 'patch_app_settings': S.settingsRaw = JSON.stringify({ ...JSON.parse(S.settingsRaw ?? '{}'), ...args.patch }); return Promise.resolve(S.settingsRaw);
-    case 'set_setting': return Promise.resolve(null);
-    /* TASK-107：单条标读忠实落库（record_read_state 语义：仅该行自身，
-       无本地同文副本传播）——单条计数一致性核查的根基 */
+    case 'get_app_settings': return Promise.resolve(S.settingsRaw === null ? null : parseSettingsObj(S.settingsRaw));
+    case 'patch_app_settings': {
+      const next = { ...parseSettingsObj(S.settingsRaw), ...args.patch };
+      S.settingsRaw = next;
+      return Promise.resolve(next);
+    }
     case 'set_read': {
       const row = S.backendRows.find((r) => r.id === Number(args.id));
-      const changed = row && row.is_read !== (args.read === true) ? [{id:row.id,feed_id:row.feed_id}] : [];
-      /* TASK-107 R2/F3：mutation 用布尔——Rust Serialize 的 wire 格式是 bool，
-         数字 1/0 会让 reload 后的 entry.isRead 变成 number，破坏 `=== true` 形态
-         的守卫/断言（快照替换场景因此失真） */
-      if (row) row.is_read = args.read === true;
+      const changed = row && row.isRead !== (args.read === true) ? [{ id: row.id, feedId: row.feedId }] : [];
+      if (row) row.isRead = args.read === true;
       return Promise.resolve(changed);
     }
-    /* TASK-117：单条收藏忠实落库（record_star_state 语义：仅该行自身）——
-       取消收藏场景的续拉回归（t117-2）需要后端集合真实收缩。 */
     case 'set_starred': {
       const row = S.backendRows.find((r) => r.id === Number(args.id));
-      if (row) row.is_starred = args.starred === true;
+      if (row) row.isStarred = args.starred === true;
       return Promise.resolve(null);
     }
-    /* TASK-117：批量标读忠实落库（apply_read_bulk 语义：逐 id 翻转自身行）——
-       阅读中连续翻页回归（t117-1）需要 is_read=0 的筛选集合真实收缩。 */
     case 'set_read_bulk': {
       const changed = [];
       for (const id of args.ids ?? []) {
         const row = S.backendRows.find((r) => r.id === Number(id));
-        if (row && row.is_read !== (args.read === true)) changed.push({id:row.id,feed_id:row.feed_id});
-        if (row) row.is_read = args.read === true;
+        if (row && row.isRead !== (args.read === true)) changed.push({ id: row.id, feedId: row.feedId });
+        if (row) row.isRead = args.read === true;
       }
       return Promise.resolve(changed);
     }
@@ -451,7 +422,7 @@ installSmokeBackend(); // 原文件的初始假后端（冒烟域使用；主域
 //    4a) E2 探针：必须在 store.js 被求值（其模块末尾 bindAppStore）之前调用
 //        internals.appStore()，才能观察到「句柄尚未注入」这条路径的真实行为。
 //        只是新增几行探测代码，不触碰上面任何一条既有断言。
-const internalsBeforeBind = await import('../../dist-test/store/internals.js');
+const internalsBeforeBind = await import('../../dist-test/store/storeRef.js');
 let appStoreUnbound = { threw: false, error: null, value: undefined };
 try {
 appStoreUnbound.value = internalsBeforeBind.appStore();
@@ -538,11 +509,11 @@ async function resetStore(extra) {
   S.feedCountsImpl = null;
   S.scopeCountsImpl = null;
   S.feedCountsPlan = null;
-  S.pendingCounts = [];  S.detailImpl = (id) => mkRow({ id, content_html: '<p>详情</p>', translated_content: null });
+  S.pendingCounts = [];  S.detailImpl = (id) => mkRow({ id, contentHtml: '<p>详情</p>', translatedContent: null });
   /* TASK-063：视图缓存是模块级 Map，跨用例残留会让下一个用例的 selectFeed
      命中上一个夹具的快照（跨夹具污染）。每个用例独立起步（(s6) 此前已就地
      手工 clear，这里收口为公共 hygiene；动态导入与 (s) 块同一模块实例）。 */
-  const { viewEntriesCache } = await import('../../dist-test/store/internals.js');
+  const { viewEntriesCache } = await import('../../dist-test/store/viewCache.js');
   viewEntriesCache.clear();
   /* TASK-122：bodyById 是模块级实体缓存，跨夹具残留会让后续用例命中上一夹具
      的正文/终态（与 viewEntriesCache 同型污染）——夹具复位一并清空 */
@@ -558,6 +529,7 @@ async function resetStore(extra) {
   resetAppSettingsWriteStateForTests();
   store.setState({
     dataMode: 'tauri', dataLoading: false, bootstrapError: null,
+    appVersion: '', defaultPrompts: null, settingsSchema: null, retentionHealth: null,
     activeContentLayout: 'article', activeViewFilter: 'all', activeFeedFilter: 'all',
     timelineFilter: 'all', timelineSort: 'newest',
     activeArticleId: null, isShowingTranslatedProse: false, isRawRenderMode: false, showFulltext: false,
@@ -569,7 +541,7 @@ async function resetStore(extra) {
        复位，避免上一用例的验证结论/分段进度被下一个用例读到。 */
     aiStatusById: {},
     aiStatusRevision: 0,
-    hydrationErrors: {}, hydratedIds: {}, openedReadIds: {}, toasts: [],
+    openedReadIds: {}, toasts: [],
     /* OPT-017E：错误中心（带重试错误的持久可达层）随基线清空——跨用例隔离。 */
     errors: [], errorCenterOpen: false,
     /* OPT-009 B3：订阅写回回执与能力矩阵（事件/挂载写入）随基线清空，
@@ -577,11 +549,10 @@ async function resetStore(extra) {
     subOutboxStats: null, subscriptionCapabilities: null,
     /* 同步账户/队列分类/成功短窗同样是跨用例真实事件源。 */
     libraryGeneration: 0, libraryRestoreBusy: false,
-    localSyncState: null, localSyncBusy: null, localSyncError: null,
     portableBackup: { busy: null, preview: null, result: null, error: null, refreshFailed: false },
     syncStatus: 'synced', backgroundSyncing: false, syncConnected: false,
     syncAccount: null, syncProtocol: null, syncEndpoint: null, syncLastSync: 0,
-    syncSucceededAt: null, syncWaiting: 0, syncFailed: 0, syncLocalOnly: 0,
+    syncSucceededAt: null, syncWaiting: 0, syncFailed: 0,
     syncBindableRetry: 0, syncBoundPending: 0, syncRetryWait: 0,
     syncTerminalFailed: 0, syncExpiredUnconfirmed: 0, syncQueueLastError: null,
     entries: [], categories: [], feedIndex: new Map(), sourceIndex: new Map(), readingSession: null, feedCounts: new Map(), scopeCounts: null,
@@ -624,7 +595,7 @@ const { selectVisibleEntries, selectScopeEntries, selectRawEntries, selectTreeCo
 const bodyOfT122 = nSel.selectArticleBody;
 const entryNeedsHydrationT122 = nSel.entryNeedsHydration;
 const { getBodyEntry: getBodyEntryT122, markBodyLoading: markBodyLoadingT122, dropBodyEntry: dropBodyEntryT122 } = await import('../../dist-test/store/bodyCache.js');
-const { viewEntriesCache } = await import('../../dist-test/store/internals.js');
+const { viewEntriesCache } = await import('../../dist-test/store/viewCache.js');
 /* OPT-013 B3：五态单点判定（与生成入口/在途表同一 slice）——域用例直接断言它的结论。 */
 const { selectAiProductState } = await import('../../dist-test/store/slices/ai.js');
 

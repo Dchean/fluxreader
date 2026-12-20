@@ -42,7 +42,6 @@ const STORE_ALIAS = new Map([
   // Resource service and restore/report hooks share one singleton across source/compiled consumers.
   [`${SRC_DIR}lib${process.platform === 'win32' ? '\\' : '/'}imageProxy.ts`, 'dist-test/lib/imageProxy.js'],
   [`${SRC_DIR}lib${process.platform === 'win32' ? '\\' : '/'}coverImage.ts`, 'dist-test/lib/coverImage.js'],
-  [`${SRC_DIR}components${process.platform === 'win32' ? '\\' : '/'}settings${process.platform === 'win32' ? '\\' : '/'}aiConfig.ts`, 'dist-test/components/settings/aiConfig.js'],
   [`${SRC_DIR}store.ts`, 'dist-test/store.js'],
   // API 的成功保存失效通知必须与 store 装配同实例，不能在组件端另建无监听副本。
   [`${SRC_DIR}lib${process.platform === 'win32' ? '\\' : '/'}api.ts`, 'dist-test/lib/api.js'],
@@ -104,6 +103,15 @@ async function tryExtensions(specifier, context) {
 }
 
 export async function load(url, context, nextLoad) {
+  if (url.startsWith('file:') && url.endsWith('.css')) {
+    return {
+      format: 'module',
+      source: url.endsWith('.module.css')
+        ? 'export default new Proxy({}, { get: (_, key) => String(key) });'
+        : 'export default {};',
+      shortCircuit: true,
+    };
+  }
   if (url.startsWith('file:') && TRANSPILE_EXT.some((ext) => url.endsWith(ext))) {
     return { format: 'module', source: await transpile(fileURLToPath(url)), shortCircuit: true };
   }

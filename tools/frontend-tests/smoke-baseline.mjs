@@ -36,7 +36,7 @@ check('S-1: 翻译后不再残留 <script>', !after.translatedContent.includes('
 // 把 settings.defaultOpenMode 置为 fulltext，重新水合一篇文章触发自动全文。
 // 智能全文判定：正文须含截断标记（"…查看全文"）才触发提取。
 store.getState().updateSettings({ defaultOpenMode: 'fulltext' });
-S.articleRow = { ...S.articleRow, content_html: '<p>这是摘要正文，比较短…</p><a>…查看全文</a>' };
+S.articleRow = { ...S.articleRow, contentHtml: '<p>这是摘要正文，比较短…</p><a>…查看全文</a>' };
 // 手动重置该条目 content 为空以触发 ensureArticleContent 水合
 store.setState((s) => ({
   entries: s.entries.map((a) => (a.id === entryId ? { ...a, content: '' } : a)),
@@ -64,14 +64,14 @@ check('缓存命中：未新增 ai_translate 调用', S.invokeCalls.filter((c) =
 // ---- S-2：社交正文批量水合（REQ-001：加载失败/空正文不再永挂）----
 const socialEntry = (id) => ({
   id, feedId: '1', title: '社交帖', publishedAt: Date.now(), isRead: false,
-  isStarred: false, tags: [], source: 'direct', snippet: '摘要', author: 'a',
+  isStarred: false, tags: [], snippet: '摘要', author: 'a',
   content: '', rawContent: '', translatedContent: '', aiSummary: '',
 });
 const hydrCalls = () => S.invokeCalls.filter((c) => c.cmd === 'get_articles').length;
 
 // 场景 1：正常行 → 正文填充 + ready 终态（TASK-122：终态/正文落 bodyById 记录）
 store.setState({ entries: [socialEntry('11')], dataMode: 'tauri' });
-S.getArticlesBehavior = { rows: [{ ...S.articleRow, id: 11, content_html: '<p>社交正文</p>' }], reject: false };
+S.getArticlesBehavior = { rows: [{ ...S.articleRow, id: 11, contentHtml: '<p>社交正文</p>' }], reject: false };
 store.getState().hydrateArticleContent(['11']);
 await new Promise((r) => setTimeout(r, 20));
 const e11 = bodyOf(store.getState(), '11');
@@ -81,7 +81,7 @@ check('S-2: 水合成功清除错误态', e11.state === 'ready' && e11.message =
 
 // 场景 2：空正文（content_html 为 NULL）→ 终态「已水合」，再次挂载不再重复拉取
 store.setState({ entries: [socialEntry('12')] });
-S.getArticlesBehavior = { rows: [{ ...S.articleRow, id: 12, content_html: null }], reject: false };
+S.getArticlesBehavior = { rows: [{ ...S.articleRow, id: 12, contentHtml: null }], reject: false };
 store.getState().hydrateArticleContent(['12']);
 await new Promise((r) => setTimeout(r, 20));
 const e12 = bodyOf(store.getState(), '12');
@@ -97,13 +97,13 @@ store.getState().hydrateArticleContent(['13']);
 await new Promise((r) => setTimeout(r, 20));
 check('S-2: 水合失败记录错误态（不再静默假加载；TASK-122：failed 判别态）',
   getBodyEntry('13')?.state === 'failed' && getBodyEntry('13')?.message === 'IPC 超时');
-S.getArticlesBehavior = { rows: [{ ...S.articleRow, id: 13, content_html: '<p>重试成功</p>' }], reject: false };
+S.getArticlesBehavior = { rows: [{ ...S.articleRow, id: 13, contentHtml: '<p>重试成功</p>' }], reject: false };
 store.getState().retryHydration('13');
 await new Promise((r) => setTimeout(r, 20));
 const e13 = bodyOf(store.getState(), '13');
 check('S-2: 重试后正文填充且错误态清除', e13.content === '<p>重试成功</p>' && getBodyEntry('13')?.state === 'ready' && e13.message === '');
 
-// ---- S-3：启动失败不回退 mock（P0-2）+ WebDAV 冲突确认（P1-10）----
+// ---- S-3：启动失败不回退 mock（P0-2）----
 // S-3a：tauri 模式 bootstrap 失败 → 错误态 + 重试入口，绝不渲染 mock 演示数据
 S.failBootstrap = true;
 store.setState({ dataMode: 'tauri', dataLoading: false, bootstrapError: null, entries: [], categories: [] });

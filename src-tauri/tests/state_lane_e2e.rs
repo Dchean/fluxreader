@@ -3,7 +3,8 @@
 mod common;
 mod mock_greader;
 
-use app_lib::{commands, db, sync};
+use app_lib::{commands, sync};
+use common::v3_harness as db;
 use mock_greader::MockGReader;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -32,10 +33,10 @@ async fn setup(
     // A previously received content response proved entry 501 originates in
     // feed/10. This fixture is the proven steady-state path, not a bare binding.
     conn.execute_batch(
-        "INSERT INTO feeds(id,feed_url,title,remote_id)
-         VALUES(1,'http://127.0.0.1:8765/local_feed.xml','State lane',10);
-         INSERT INTO articles(id,feed_id,guid,title,url,remote_id,remote_origin_feed_id)
-         VALUES(1,1,'state-lane','State lane','https://state-lane.invalid/item',501,10);",
+        "INSERT INTO feeds(id,feed_url,feed_url_norm,title,fetched_title,remote_id,created_at_ms,updated_at_ms)
+         VALUES(1,'http://127.0.0.1:8765/local_feed.xml','http://127.0.0.1:8765/local_feed.xml','State lane','State lane',10,1,1);
+         INSERT INTO articles(id,feed_id,source_guid,title,title_norm,url,url_norm,remote_id,remote_origin_feed_id,published_at_ms,published_at_source,first_seen_at_ms,fetched_at_ms)
+         VALUES(1,1,'state-lane','State lane','state lane','https://state-lane.invalid/item','https://state-lane.invalid/item',501,10,1600000000000,'feed',1600000000000,1600000000000);",
     )
     .unwrap();
     let remote_id = server.add_entry_with_published(

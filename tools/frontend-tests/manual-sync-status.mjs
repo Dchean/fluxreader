@@ -15,11 +15,11 @@ function deferred() {
 
 function report(extra = {}) {
   return {
-    pushed_states: 0,
-    pushed_feeds: 0,
-    pulled_feeds: 0,
-    pulled_entries: 0,
-    merged_states: 0,
+    pushedStates: 0,
+    pushedFeeds: 0,
+    pulledFeeds: 0,
+    pulledEntries: 0,
+    mergedStates: 0,
     errors: [],
     ...extra,
   };
@@ -70,7 +70,7 @@ function installCommands(ctx, handlers, calls) {
         id, sequence: ++backendEventSequence, source: 'manual', phase, ...extra,
       });
       return (async () => {
-        const result = { activity_id: id, feeds: null, states: null, error: null };
+        const result = { activityId: id, feeds: null, states: null, error: null };
         emit('started');
         for (const stage of ['feeds', 'states']) {
           emit('stage', { stage });
@@ -138,13 +138,15 @@ export async function run(ctx) {
           && typeof pulling.syncStartedAt === 'number');
 
       store.getState().applySyncQueueChanged({
-        waiting: 0, failed: 0, bindable_retry: 1, last_error: null,
+        accountGeneration: 0, awaitingBinding: 1, pending: 0, retryWait: 0, failed: 0, expired: 0, lastError: null,
       });
       checkNew('(opt022-a2a) 仍有等待远端身份的意图：push 队列清空也不得标记远端写回确认',
         store.getState().syncRemoteWriteConfirmed === false
           && store.getState().syncBindableRetry === 1);
 
-      store.getState().applySyncQueueChanged({ waiting: 0, failed: 0, last_error: null });
+      store.getState().applySyncQueueChanged({
+        accountGeneration: 0, awaitingBinding: 0, pending: 0, retryWait: 0, failed: 0, expired: 0, lastError: null,
+      });
       const confirmed = store.getState();
       checkNew('(opt022-a2) push 快速清空队列后只确认远端写回，仍在 states 拉取且绝不提前写 synced',
         confirmed.syncRemoteWriteConfirmed === true
@@ -152,7 +154,7 @@ export async function run(ctx) {
           && confirmed.syncStage === 'states');
 
       store.getState().applySyncQueueChanged({
-        waiting: 0, failed: 0, bindable_retry: 44, last_error: null,
+        accountGeneration: 0, awaitingBinding: 44, pending: 0, retryWait: 0, failed: 0, expired: 0, lastError: null,
       });
       const revoked = store.getState();
       const revokedLabel = syncModule.manualSyncStageLabel?.('states', {
@@ -164,7 +166,9 @@ export async function run(ctx) {
           && revoked.syncBindableRetry === 44
           && revokedLabel === '同步状态并拉取条目中…'
           && !revokedLabel.includes('远端已写回'));
-      store.getState().applySyncQueueChanged({ waiting: 0, failed: 0, last_error: null });
+      store.getState().applySyncQueueChanged({
+        accountGeneration: 0, awaitingBinding: 0, pending: 0, retryWait: 0, failed: 0, expired: 0, lastError: null,
+      });
 
       await nTick(40);
       checkNew('(opt022-a3) pull Promise 未返回时保持可解释的等待阶段，不用固定延时伪造完成',
@@ -179,7 +183,7 @@ export async function run(ctx) {
           && store.getState().syncStage === 'refresh'
           && store.getState().syncRemoteWriteConfirmed === true);
 
-      refreshGate.resolve({ new_articles: 0, failed_feeds: 0 });
+      refreshGate.resolve({ newArticles: 0, failedFeeds: 0 });
       await waitUntil(() => reloadCalls === 1);
       checkNew('(opt022-a5) refresh 返回后推进到 reload，终态前仍为 syncing',
         store.getState().syncStatus === 'syncing'
@@ -210,10 +214,13 @@ export async function run(ctx) {
       phase: (args) => {
         if (args?.which === 'feeds') return Promise.resolve(report());
         store.getState().applySyncQueueChanged({
-          waiting: 0,
+          accountGeneration: 0,
+          awaitingBinding: 44,
+          pending: 0,
+          retryWait: 0,
           failed: 0,
-          bindable_retry: 44,
-          last_error: null,
+          expired: 0,
+          lastError: null,
         });
         return Promise.resolve(report());
       },
@@ -230,7 +237,7 @@ export async function run(ctx) {
       await waitUntil(() => refreshCalls === 1);
       const atRefresh = store.getState();
 
-      refreshGate.resolve({ new_articles: 0, failed_feeds: 0 });
+      refreshGate.resolve({ newArticles: 0, failedFeeds: 0 });
       await waitUntil(() => reloadCalls === 1);
       const settled = await settleWithin(pending);
       const final = store.getState();
@@ -282,7 +289,7 @@ export async function run(ctx) {
     const calls = [];
     const restoreInvoke = installCommands(ctx, {
       phase: () => Promise.resolve(report()),
-      refresh_all_feeds: () => Promise.resolve({ new_articles: 1, failed_feeds: 0 }),
+      refresh_all_feeds: () => Promise.resolve({ newArticles: 1, failedFeeds: 0 }),
     }, calls);
     const restoreReload = await withReload(store, async () => {
       throw { message: '本地快照读取失败' };
@@ -317,7 +324,7 @@ export async function run(ctx) {
         }
         return Promise.resolve(report());
       },
-      refresh_all_feeds: () => Promise.resolve({ new_articles: 0, failed_feeds: 0 }),
+      refresh_all_feeds: () => Promise.resolve({ newArticles: 0, failedFeeds: 0 }),
     }, calls);
     const restoreReload = await withReload(store, async () => {});
     try {
@@ -403,7 +410,7 @@ export async function run(ctx) {
         statesCalls += 1;
         return statesGate.promise;
       },
-      refresh_all_feeds: () => Promise.resolve({ new_articles: 0, failed_feeds: 0 }),
+      refresh_all_feeds: () => Promise.resolve({ newArticles: 0, failedFeeds: 0 }),
     }, calls);
     const restoreReload = await withReload(store, async () => {});
     try {
@@ -436,13 +443,15 @@ export async function run(ctx) {
     const calls = [];
     const restoreInvoke = installCommands(ctx, {
       phase: (args) => args?.which === 'feeds' ? Promise.resolve(report()) : statesGate.promise,
-      refresh_all_feeds: () => Promise.resolve({ new_articles: 0, failed_feeds: 0 }),
+      refresh_all_feeds: () => Promise.resolve({ newArticles: 0, failedFeeds: 0 }),
     }, calls);
     const restoreReload = await withReload(store, async () => {});
     try {
       const pending = store.getState().triggerManualSync();
       await waitUntil(() => store.getState().syncStage === 'states');
-      store.getState().applySyncQueueChanged({ waiting: 0, failed: 0, last_error: null });
+      store.getState().applySyncQueueChanged({
+        accountGeneration: 0, awaitingBinding: 0, pending: 0, retryWait: 0, failed: 0, expired: 0, lastError: null,
+      });
       const beforeSwitch = store.getState();
 
       store.setState({ settingsOpen: false, settingsTab: 'general' });

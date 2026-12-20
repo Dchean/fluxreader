@@ -12,27 +12,28 @@
 | 长会话 | 首末内存增量显著为正且 DOM 节点同向增长（缓存无界） |
 | 两档规模之间 | 指标超线性恶化 |
 
-## 当前本地同步基线（2026-11-12，组合候选实测）
+## 已退役 local_sync 的历史容量基线（2026-11-12）
 
-- **前提。** 全部数字来自 debug 构建的 `cargo test`（opt-level=0、无内联、无优化）与隔离 Windows Rust 窗口的合成语料；发布给用户的是 release 构建，同一路径通常快一个数量级，不能用这些耗时推算用户换机恢复或首同步体验。
-- **规模判定标准。** 10k distinct 4KiB 正文的全流程（4KiB 正文、全部相位、全部断言、2 秒前台门槛、仍为 ignored 容量测试）是当前规模验证标准；50k distinct-body 是开放边界，**未验证**。裁定理由见[资料库决定](../.agents/archive/legacy-workflow/notes/implemented/architecture/2026-11-09-纯本地资料库同步与便携恢复.md)；逐相位明细属一次性材料，位置见本页「证据位置」。
+- **范围。** 下列数据来自已删除的 `local_sync/` + WebDAV 实现与 debug 测试，不是当前存储或 `.flxb` v5 的性能基线；它们只保留为历史证据。新 `storage/` 性能尚未测量，计划在 S08 测量。
+- **原测试前提。** 数字来自 debug 构建的 `cargo test`（opt-level=0、无内联、无优化）与隔离 Windows Rust 窗口的合成语料；不得用这些耗时推算当前用户的换机恢复或首同步体验。
+- **旧规模口径。** 当时 10k distinct 4KiB 正文的全流程是规模判定标准；50k distinct-body 当时未验证。相关理由与逐相位明细仅在历史材料中。
 - **10k 结果。** 同一最终源码（审计修复后）自然 exit 0：墙钟 1,442,330 ms；9 个源的前台阶段单次最大 358,782 µs，全部低于 2 秒门槛。
 - **50k 结果。** state-only exact（小 delta，非整库 apply）同一源码自然 exit 0，墙钟 65,019 ms；50k distinct-body 在 accept 后的整库 apply（物化 + retention）未在 60 分钟硬上限内完成，因此 **50k distinct-body 容量未验证**。
-- **WAL。** 便携导出期间源库 `.db` 与 `-wal` 大小恒定，WAL 不随导出时长增长；**“回落为 0”发生在连接正常关闭时，而不是导出结束**；被外部终止的运行保留 WAL 文件、不归零。
+- **旧便携导出与 WAL。** 该观测来自 v4 导出路径与当时的 WAL 快照；不构成 v5 文件导出或恢复的 I/O 结论。
 - **内存。** 50k 运行的单进程峰值 2.36 GiB 出现在启动后约 13.5 秒的编译期（采样中 `known_pids` 含 cargo/rustc），不是 apply；apply 期测试进程的实测峰值为 401,154,048 B。两者差异不作归因，不构成“apply 占 2.36 GiB”的结论。
-- **已知规模瓶颈（既有缺陷，本轮未修）。** 整库 state 应用到新库会为每条被应用的 read/star 字段生成一个 `retention/` 工作键：10k 库约 20,001 个，debug 构建下实测排空 306,998 ms；50k 约 100,002 个，未在 60 分钟硬上限内完成。只影响“一次性整库应用”的耗时，不影响便携导出、前台延迟或正确性。`retention_work` 按 `feed_url+guid` 找物理文章的查询分支没有 `articles(guid)` 索引，按 feed 扫描；retention 也只在整库 state 应用时成批产生，日常增量 state 只覆盖变化条目。修复需 schema 索引与迁移并补旧库兼容验证；后续方向（不承诺）是该索引或把 retention 按 key 查询批量化。
-- **方法与边界。** 整库 state 应用阶段走 `merge_apply` 测试入口（不是生产恢复），其无前台写者的原因与生产同步 receive 入口相同：候选折叠期间逻辑修订必须稳定，持续写只会可重试失败、停写后收敛；生产便携恢复 `backup::restore` 另有独占锁/`capture=0` 语义。源半程保留 20 写/秒负载。不外推自然语料、真实 WebDAV、IPC/渲染、前台等待 SLO 或真实存储介质 I/O 损坏。
+- **旧实现瓶颈。** 当时整库 state 应用产生的 retention 工作键和未完成的 50k 测量仅属于已退役路径，不登记为当前缺陷或容量限制。
+- **方法与边界。** 整库 state 应用走 `merge_apply` 测试入口，不是生产便携恢复；当时生产恢复 `backup::restore` 的锁与 capture 语义不代表当前 v5。原测量不外推自然语料、远端同步、IPC/渲染、前台等待 SLO 或真实存储介质 I/O 损坏。
 - **证据位置。** 逐相位耗时、WAL `dbsize` 采样（4,825 点）、内存样本与 50k 任务卡的原始日志在本机 `tmp/refactor-2026-11-09/` 的容量测试日志（任务卡 `r9-i1-10k-*` / `r9-i1-50k-*`），**不入库、不在主线**；早期测量工具与任务包在存档分支 `archive/tooling-and-reports`。
 
 ## 查询与搜索预算
 
-- 列表、搜索、成员捕获和计数在完全投影态直接读取物理 `feeds`/文章状态；初始捕获期（`capture=1 AND initialized=0`）、存在普通工作、候选接受、folding/applying 或待处理意图时回落到本地同步逻辑视图（`local_sync/logical.rs` 的 `query_requires_logical_state`）。两条路径的可见性、去重、排序与计数必须同值；计划回归要求稳定态无 TEMP B-TREE、无 `MATERIALIZE local_sync*`，并用一个待物化反例证明确实切回逻辑视图。
+- 当前业务查询直接读取本地物理资料表，已无本地同步逻辑视图或切换回退路径。2.0 `storage/` 目标也采用物理查询；列表、搜索和计数的 10k/50k 新 Schema 计划在 S08 实测。
 - 搜索的 trigram 索引只是 ≥3 字符的候选加速，LIKE 才裁决匹配；短词、索引缺失或 MATCH 失败回落 LIKE，不改变顺序、去重或字段语义。索引体积与写入成本不可外推到自然语料。
-- 读闭包查询按源内 RSS 等价组连接（同 feed + 同 rss_content_id + 同标题/附件），计划消费与去重显示聚合共用的 `idx_articles_rss_group`；该索引缺失时回落为不引用它的计划，回落只变慢、不变义。批量标读不得逐条扫描全部未读行。v30 曾建的 `idx_articles_url_norm_unread` 部分索引已于 2026-11-15 删除（全库无消费查询）：新库不再建立、无迁移，既有库不自动删——存量索引只多付写维护成本，且该索引自始没有运行时回落实现。
+- 当前旧业务路径的读闭包仍按 RSS 等价组执行，属于待 S04 原子切轨前的既有实现；冻结的 2.0 方案在 L1–L4 对齐后退役 `SAME_RSS_GROUP` 与 `READ_CLOSURE_SQL`。新存储的性能与计划将在 S08 验证。
 - 计数由后端非线性聚合，前端不能按字段或副本数线性推算；读取失败保留最后已知值，写后以权威快照收敛。
 - 以下历史只作为方向性结论保留（同构建前后对照、合成语料、db 层中位）：trigram 候选把 50k×8KiB 唯一词搜索从数百毫秒级压到毫秒级；部分索引把 1000 条批量标读的逐条闭包成本从约 25–66 ms/条降到约 0.2–0.7 ms/条。归属说明：后一组的数字测于 2026-10，针对的是已删除的 v30 `idx_articles_url_norm_unread` 与其时代按 url_norm 键合的闭包实现，不代表现行 RSS 等价组闭包的计划。绝对数字不可跨构建比较，端到端（IPC/渲染）未测。
 
-- 全文索引的写入口径：`articles_trigram_idx` 只索引 `content_id` 对应的 `body_text`，`rss_content_id` 的正文不入索引；`doc` 是 `title`/`summary`/`ai_summary`/`translated_content` 与正文的整串 `lower()`。表以 `content=''` + `contentless_delete=1` + `detail=none` 建，由**四支触发器**维护——`trg_articles_trigram_ai`/`_ad`/`_au`（挂 `articles`）与 `trg_contents_trigram_au`（挂 `contents`，**不在** `trg_articles_` 前缀内）；改 `contents.body_text` 时必须同步后者。trigram 仍只做候选加速，`LIKE` 才裁决匹配。
+- FTS 口径分为现役旧库与 2.0 目标。旧 `db/schema.sql` 在 S04 切轨前仍将摘要与译文字段写入索引；冻结的 `storage/schema.sql` 仅索引标题、普通摘要与展示正文，`ai_artifacts` 零 FTS 触发器，AI 摘要与译文不纳入全文搜索。新格式的查询和写入成本尚待 S08 实测。
 
 ## 封面补全请求预算与生命周期
 

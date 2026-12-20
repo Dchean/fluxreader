@@ -4,8 +4,7 @@
 //! 原头注的 `--include-ignored` 无实际作用，已按实际删除）
 
 use app_lib::ai::{self, AiConfig};
-use app_lib::db;
-use rusqlite::Connection;
+use common::v3_harness as db;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::thread;
@@ -87,18 +86,39 @@ async fn ai_summarize_translate_and_cache_pipeline() {
 
     let tmp = common::unique_db_path("ai_test");
     let _ = std::fs::remove_file(&tmp);
-    let conn = Connection::open(&tmp).unwrap();
-    // 建最小 schema（只建这次测试需要的表；OPT-008B 第二阶段：正文真值在
-    // contents，条目经 content_id 引用）
-    conn.execute_batch(
-        "CREATE TABLE contents (id INTEGER PRIMARY KEY, identity TEXT NOT NULL UNIQUE,
-            content_html TEXT, body_text TEXT NOT NULL DEFAULT '', extraction_source TEXT NOT NULL DEFAULT 'rss',
-            fulltext_extracted INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 1);
-         CREATE TABLE articles (id INTEGER PRIMARY KEY, title TEXT NOT NULL, content_id INTEGER,
-            ai_summary TEXT, translated_content TEXT, ai_epoch INTEGER NOT NULL DEFAULT 0);
-         INSERT INTO contents (id, identity, content_html, body_text)
-             VALUES (1, 'h|ai-e2e', '<p>Hello World</p>', '这是正文内容，用于摘要测试。');
-         INSERT INTO articles (id, title, content_id) VALUES (1, '测试文章', 1);",
+    let conn = db::open(&tmp).unwrap();
+    let folder = db::create_folder(&conn, "F", "article").unwrap();
+    let feed = db::insert_feed(
+        &conn,
+        "https://ai.example/rss",
+        None,
+        "AI",
+        None,
+        folder,
+        "inherit",
+        false,
+        false,
+    )
+    .unwrap();
+    let (aid, _) = db::upsert_article_with_feed(
+        &conn,
+        feed,
+        &db::NewArticle {
+            guid: "ai-e2e".into(),
+            url: Some("https://ai.example/1".into()),
+            title: "测试文章".into(),
+            author: None,
+            summary: None,
+            content_html: Some("<p>Hello World</p>".into()),
+            body_text: "这是正文内容，用于摘要测试。".into(),
+            image_url: None,
+            enclosure_url: None,
+            enclosure_mime: None,
+            duration_sec: None,
+            published_at: None,
+            source: "direct".into(),
+        },
+        false,
     )
     .unwrap();
 
@@ -137,12 +157,8 @@ async fn ai_summarize_translate_and_cache_pipeline() {
     );
 
     // ---------- 3. 落库缓存 + 缓存命中短路 ----------
-    db::set_article_ai_fields(&conn, 1, Some(&outcome.text), None).unwrap();
-    let cached: Option<String> = conn
-        .query_row("SELECT ai_summary FROM articles WHERE id = 1", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
+    db::set_article_ai_fields(&conn, aid, Some(&outcome.text), None).unwrap();
+    let cached = db::get_article(&conn, aid).unwrap().unwrap().ai_summary;
     assert_eq!(
         cached.as_deref(),
         Some("- 要点一：测试摘要内容完成"),
@@ -162,17 +178,14 @@ async fn ai_summarize_translate_and_cache_pipeline() {
     .await
     .unwrap();
     assert_eq!(t.text, "<p>你好世界</p>", "translate path");
-    db::set_article_ai_fields(&conn, 1, None, Some(&t.text)).unwrap();
+    db::set_article_ai_fields(&conn, aid, None, Some(&t.text)).unwrap();
 
-    let (summary, translated): (Option<String>, Option<String>) = conn
-        .query_row(
-            "SELECT ai_summary, translated_content FROM articles WHERE id = 1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(summary.as_deref(), Some("- 要点一：测试摘要内容完成"));
-    assert_eq!(translated.as_deref(), Some("<p>你好世界</p>"));
+    let row = db::get_article(&conn, aid).unwrap().unwrap();
+    assert_eq!(
+        row.ai_summary.as_deref(),
+        Some("- 要点一：测试摘要内容完成")
+    );
+    assert_eq!(row.translated_content.as_deref(), Some("<p>你好世界</p>"));
     println!("translate cached ok");
 
     // ---------- 5. 配置解析：newapi 自定义 base_url ----------

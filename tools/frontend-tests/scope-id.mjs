@@ -30,7 +30,7 @@ export async function run(ctx) {
   } catch {
     scopeIdMod = null;
   }
-  const internals = await import('../../dist-test/store/internals.js');
+  const internals = await import('../../dist-test/store/queryScope.js');
   const num = nSel.numericId;
   const sameNum = (a, b) => Object.is(a, b); // Object.is(NaN, NaN) === true
 
@@ -84,8 +84,8 @@ export async function run(ctx) {
   const consumerBad = [];
   for (const [s, feedId, folderId] of scopeExpect) {
     const m = internals.QueryScope.markScope(s);
-    if (!sameNum(m.feed_id, feedId) || !sameNum(m.folder_id, folderId)) {
-      consumerBad.push(`${JSON.stringify(s)}:(${String(m.feed_id)},${String(m.folder_id)})!=(${String(feedId)},${String(folderId)})`);
+    if (!sameNum(m.feedId, feedId) || !sameNum(m.folderId, folderId)) {
+      consumerBad.push(`${JSON.stringify(s)}:(${String(m.feedId)},${String(m.folderId)})!=(${String(feedId)},${String(folderId)})`);
     }
   }
   checkNew('(s2) 消费边界字段映射：QueryScope.markScope 对全部形态的 feed_id / folder_id 与独立期望表一致（另一侧必须为 null；非法形态保持 NaN）',
@@ -133,8 +133,8 @@ export async function run(ctx) {
   checkNew('(s4) 同形定义守卫：numericId 的 function/const/let/var 定义恰一份（store/scopeId.ts）；scopeNumericId 的两种定义形态零份',
     defs.length === 1 && defs[0] === 'store/scopeId.ts:function numericId(×1', defs.join('；'));
   const selectorsSrc = srcFiles.find((f) => f.file.endsWith(path.join('store', 'selectors.ts')))?.src ?? '';
-  const internalsSrc = srcFiles.find((f) => f.file.endsWith(path.join('store', 'internals.ts')))?.src ?? '';
-  checkNew('(s4) 单点消费：selectors 只 re-export、internals 只 import 共享模块（两处都不再自带解析实现）',
-    selectorsSrc.includes("from './scopeId'") && internalsSrc.includes("from './scopeId'")
-    && !/match\(\/\(\\d\+\)\/\)/.test(selectorsSrc) && !/match\(\/\(\\d\+\)\/\)/.test(internalsSrc));
+  const queryScopeSrc = srcFiles.find((f) => f.file.endsWith(path.join('store', 'queryScope.ts')))?.src ?? '';
+  checkNew('(s4) 单点消费：selectors 只 re-export、queryScope 只 import 共享模块（两处都不再自带解析实现）',
+    selectorsSrc.includes("from './scopeId'") && queryScopeSrc.includes("from './scopeId'")
+    && !/match\(\/\(\\d\+\)\/\)/.test(selectorsSrc) && !/match\(\/\(\\d\+\)\/\)/.test(queryScopeSrc));
 }

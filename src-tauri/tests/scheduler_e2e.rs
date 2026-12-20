@@ -10,8 +10,8 @@
 //!
 //! 运行：cargo test --test scheduler_e2e -- --nocapture
 
-use app_lib::db;
 use app_lib::ingestion;
+use common::v3_harness as db;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -107,24 +107,24 @@ async fn scheduler_due_backoff_and_interval_pipeline() {
     {
         let conn = db.lock().await;
         // 好源：成功清零
-        let (ff, fc, nra): (i64, i64, Option<String>) = conn
+        let (fc, nra): (i64, Option<i64>) = conn
             .query_row(
-                "SELECT fetch_failed, fail_count, next_retry_at FROM feeds WHERE id = ?1",
+                "SELECT fail_count, next_retry_at_ms FROM feeds WHERE id = ?1",
                 [good_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
-        assert_eq!((ff, fc), (0, 0), "good feed must reset failure state");
+        assert_eq!(fc, 0, "good feed must reset failure state");
         assert!(nra.is_none());
         // 坏源：fail_count=1，5 分钟后重试
-        let (ff, fc, nra): (i64, i64, Option<String>) = conn
+        let (fc, nra): (i64, Option<i64>) = conn
             .query_row(
-                "SELECT fetch_failed, fail_count, next_retry_at FROM feeds WHERE id = ?1",
+                "SELECT fail_count, next_retry_at_ms FROM feeds WHERE id = ?1",
                 [bad_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
-        assert_eq!((ff, fc), (1, 1), "dead feed records first failure");
+        assert_eq!(fc, 1, "dead feed records first failure");
         assert!(nra.is_some(), "dead feed gets a retry window");
         // 到期判定：坏源在退避窗口内 → 不再 due（interval=0 下好源必然 due，跳过它）
         let due: Vec<i64> = db::feeds_due_for_refresh(&conn, 0, true).unwrap();
@@ -139,7 +139,7 @@ async fn scheduler_due_backoff_and_interval_pipeline() {
     {
         let conn = db.lock().await;
         conn.execute(
-            "UPDATE feeds SET next_retry_at = datetime('now', '-1 minute') WHERE id = ?1",
+            "UPDATE feeds SET next_retry_at_ms = (CAST(strftime('%s', 'now') AS INTEGER) - 60) * 1000 WHERE id = ?1",
             [bad_id],
         )
         .unwrap();
@@ -269,31 +269,97 @@ fn sync_mode_manual_refresh_scope_matches_hybrid_copy() {
     );
 }
 
-#[test]
-fn sync_mode_default_is_direct_when_unset() {
+#[tokio::test]
+async fn sync_mode_default_is_follow_remote_when_unset_and_switches_to_local_direct() {
+    use app_lib::contract::{EntityOrigin, FetchPolicy, SyncMode};
+    use app_lib::sync::providers::{effective_fetch_policy, EffectiveFetchPolicy};
+
     let tmp = common::unique_db_path(&format!("mode_{}", line!()));
     let _cleanup = common::TempDbGuard::new(tmp.clone());
     let conn = db::open(&tmp).unwrap();
-    // 未写 app_settings → 读到默认 "direct"（scheduler 的判定依赖此默认）
-    // 复刻 scheduler 私有函数的读取逻辑：
-    let mode = crate::db::get_setting(&conn, "app_settings")
-        .ok()
-        .flatten()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .and_then(|v| v.get("syncMode").and_then(|m| m.as_str()).map(String::from))
-        .unwrap_or_else(|| "direct".into());
+
+    // 2.0 契约：未写 app_settings.syncMode 时调度器默认 FollowRemote（跟随服务端）。
+    let default_mode = app_lib::scheduler::effective_sync_mode(&conn);
     assert_eq!(
-        mode, "direct",
-        "unset syncMode must default to direct (legacy behavior)"
+        default_mode,
+        SyncMode::FollowRemote,
+        "unset syncMode must default to follow_remote"
+    );
+    assert_eq!(
+        effective_fetch_policy(
+            true,
+            default_mode,
+            EntityOrigin::Remote,
+            Some(101),
+            FetchPolicy::Inherit,
+        ),
+        EffectiveFetchPolicy::RemoteOnly,
+        "bound remote inherit feed must skip direct HTTP fetch under default follow_remote"
+    );
+    assert_eq!(
+        effective_fetch_policy(
+            true,
+            default_mode,
+            EntityOrigin::Local,
+            None,
+            FetchPolicy::Inherit,
+        ),
+        EffectiveFetchPolicy::Direct,
+        "unbound local inherit feed still fetches directly under default follow_remote"
     );
 
-    // 写入 hybrid → 读回 hybrid
+    // 真实调度器 refresh_all 行为：已连远端账号且未配置 syncMode 时，已绑定远端源（死地址）被跳过、零失败。
+    let folder = db::create_folder(&conn, "模式验证", "article").unwrap();
+    let remote_feed = db::insert_feed_origin(
+        &conn,
+        "http://127.0.0.1:1/remote-dead.xml",
+        None,
+        "Bound Remote Dead",
+        None,
+        folder,
+        "inherit",
+        true,
+        false,
+        "remote",
+    )
+    .unwrap();
+    db::set_feed_remote_id(&conn, remote_feed, 101).unwrap();
+    db::set_setting(&conn, "sync_protocol", "greader").unwrap();
+    db::set_setting(&conn, "greader_endpoint", "http://127.0.0.1:1").unwrap();
+    db::set_setting(&conn, "greader_username", "tester").unwrap();
+    db::set_setting(&conn, "greader_password", "secret-pass").unwrap();
+
+    let db_arc = Arc::new(Mutex::new(conn));
+    let client = ingestion::build_client(5);
+    let (new_articles, failed_feeds) = app_lib::scheduler::refresh_all(&db_arc, &client)
+        .await
+        .unwrap();
+    assert_eq!(
+        (new_articles, failed_feeds),
+        (0, 0),
+        "unset syncMode must skip bound remote inherit feed during scheduler refresh_all"
+    );
+
+    // 显式切换 local_direct / direct → LocalDirect；再切回 follow_remote / hybrid → FollowRemote。
+    let conn = db_arc.lock().await;
+    db::set_setting(&conn, "app_settings", r#"{"syncMode":"local_direct"}"#).unwrap();
+    assert_eq!(
+        app_lib::scheduler::effective_sync_mode(&conn),
+        SyncMode::LocalDirect
+    );
+    db::set_setting(&conn, "app_settings", r#"{"syncMode":"direct"}"#).unwrap();
+    assert_eq!(
+        app_lib::scheduler::effective_sync_mode(&conn),
+        SyncMode::LocalDirect
+    );
+    db::set_setting(&conn, "app_settings", r#"{"syncMode":"follow_remote"}"#).unwrap();
+    assert_eq!(
+        app_lib::scheduler::effective_sync_mode(&conn),
+        SyncMode::FollowRemote
+    );
     db::set_setting(&conn, "app_settings", r#"{"syncMode":"hybrid"}"#).unwrap();
-    let mode2 = crate::db::get_setting(&conn, "app_settings")
-        .ok()
-        .flatten()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .and_then(|v| v.get("syncMode").and_then(|m| m.as_str()).map(String::from))
-        .unwrap_or_else(|| "direct".into());
-    assert_eq!(mode2, "hybrid");
+    assert_eq!(
+        app_lib::scheduler::effective_sync_mode(&conn),
+        SyncMode::FollowRemote
+    );
 }

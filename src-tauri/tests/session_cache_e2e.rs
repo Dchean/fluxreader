@@ -17,8 +17,8 @@
 mod common;
 mod mock_greader;
 
-use app_lib::db;
 use app_lib::sync;
+use common::v3_harness as db;
 use mock_greader::MockGReader;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;

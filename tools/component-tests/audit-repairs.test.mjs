@@ -4,7 +4,7 @@ import { installBackend, seedFromRows, mkRow, setPlan, resetPlan, setCurrentRows
 
 componentTest('NF2 RSS 回切只在独立原文仍在缓存时出现；重开仅有全文时隐藏工具栏/菜单入口', async () => {
   installBackend(); resetStore();
-  const row = mkRow({ id: 88101, content_id: 60, content_revision: 1, content_html: '<p>RSS 独立正文</p>' });
+  const row = mkRow({ id: 88101, contentId: 60, contentRevision: 1, contentHtml: '<p>RSS 独立正文</p>' });
   seedFromRows([row]);
   const { createElement, act } = await import('react');
   const { Reader } = await import('../../src/components/Reader.tsx');
@@ -29,7 +29,7 @@ componentTest('NF2 RSS 回切只在独立原文仍在缓存时出现；重开仅
   assert.ok(entry.container.querySelector('.article-prose')?.textContent.includes('RSS 独立正文'), '回切真实显示独立 RSS');
   // 模拟正文缓存淘汰后重开：详情接口只持有已提取的当前正文。
   const { dropBodyEntry } = await import('../../dist-test/store/bodyCache.js');
-  setCurrentRows([{ ...row, content_id: 61, content_html: '<p>提取后的完整正文</p>', fulltext_extracted: true }]);
+  setCurrentRows([{ ...row, contentId: 61, contentHtml: '<p>提取后的完整正文</p>', fulltextExtracted: true }]);
   await act(async () => { useAppStore.getState().clearReaderSelection(); dropBodyEntry('88101'); });
   await act(async () => { useAppStore.getState().selectArticle('88101'); });
   await waitFor(() => getBodyEntry('88101')?.state === 'ready', { label: 'extracted detail reopened' });
@@ -43,7 +43,7 @@ componentTest('NF2 RSS 回切只在独立原文仍在缓存时出现；重开仅
 
 componentTest('AF2 已提取文章loading时工具栏/菜单不露提取；其他入口新提取后旧详情不得覆盖正文身份', async () => {
   installBackend(); resetStore();
-  const row = mkRow({ id: 88102, content_id: 601, content_revision: 1, fulltext_extracted: true, content_html: '<p>保存的旧全文</p>' });
+  const row = mkRow({ id: 88102, contentId: 601, contentRevision: 1, fulltextExtracted: true, contentHtml: '<p>保存的旧全文</p>' });
   const detail = deferred();
   seedFromRows([row]);
   setPlan({
@@ -77,7 +77,7 @@ componentTest('AF2 已提取文章loading时工具栏/菜单不露提取；其�
 
 componentTest('X-20 全文入口：提取期间菜单显示忙态、禁用并跟随请求完成', { timeout: 15000 }, async () => {
   installBackend(); resetStore(); resetPlan();
-  seedFromRows([mkRow({ id: 88201, content_id: 62, content_revision: 1, content_html: '<p>可提取正文</p>' })]);
+  seedFromRows([mkRow({ id: 88201, contentId: 62, contentRevision: 1, contentHtml: '<p>可提取正文</p>' })]);
   const extraction = deferred();
   setPlan({ extract_fulltext: () => extraction.promise });
   const { createElement, act } = await import('react');
@@ -142,7 +142,7 @@ for (const scenario of ['本机空正文', '非 Tauri 模式', '资料库恢复�
   installBackend(); resetStore(); resetPlan();
   const isEmpty = scenario === '本机空正文';
   const isRestoring = scenario === '资料库恢复中';
-  seedFromRows([mkRow({ id: 88202, content_id: 64, content_revision: 1, content_html: isEmpty ? null : '<p>已有正文</p>' })]);
+  seedFromRows([mkRow({ id: 88202, contentId: 64, contentRevision: 1, contentHtml: isEmpty ? null : '<p>已有正文</p>' })]);
   const { createElement, act } = await import('react');
   const { Reader } = await import('../../src/components/Reader.tsx');
   const { ContextMenuHost } = await import('../../src/components/ContextMenu.tsx');

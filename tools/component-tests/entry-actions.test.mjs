@@ -8,7 +8,7 @@ for (const [layout, feedId] of [['article', 10], ['social', 11], ['image', 12], 
   for (const markReadOnOpen of [false, true]) {
     componentTest(`阅读动作 ${layout} / 打开标读${markReadOnOpen ? '开' : '关'}：选择、打开与自动副作用各归其位`, { timeout: 20000 }, async () => {
       installBackend(); resetPlan(); resetStore();
-      seedFromRows([mkRow({ id: 801, feed_id: feedId, image_url: 'https://image.example/a.png', enclosure_url: 'https://audio.example/a.mp3', content_html: '<p>正文</p>' })], { layout });
+      seedFromRows([mkRow({ id: 801, feedId: feedId, imageUrl: 'https://image.example/a.png', enclosureUrl: 'https://audio.example/a.mp3', contentHtml: '<p>正文</p>' })], { layout });
       useAppStore.setState((s) => ({ settings: { ...s.settings, markReadOnOpen } }));
       const { createElement, act } = await import('react');
       const { Timeline } = await import('../../src/components/Timeline.tsx');

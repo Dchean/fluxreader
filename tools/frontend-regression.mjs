@@ -1,4 +1,4 @@
-// Note: 回归网只锁行为，源码文本断言仅留「单点性必要」 — 见 .agents/notes/implemented/testing/2026-09-16-测试门禁与断言纪律.md
+// Note: 回归网只锁行为，源码文本断言仅留「单点性必要」
 // 前端逻辑回归（无浏览器）编排入口（OPT-016C 拆分）：创建共享 harness → 按明确顺序 await 域模块
 // （实现见 tools/frontend-tests/，按功能而非历史 TASK 号命名）→ 统一汇总/非 0 退出。
 // 运行：先 npx tsc -p tsconfig.test.json，再

@@ -6,7 +6,7 @@
 //   在多档滚动偏移下扫描；不是 SSR，也不是「数组长度」自证。
 // - jsdom 无布局引擎、无图片解码：本文件能证明「挂载节点数有界 + 列分配与索引映射正确 +
 //   交互状态迁移」；**不能**证明真实 WebView 的滚动帧率、图片解码与布局性能——未测边界与
-//   真实节点数测量方法见 docs/performance.md「画廊布局有界渲染」节。
+//   真实节点数测量方法见 .agents/decisions.md「画廊布局有界渲染」节。
 // - 滚动模拟：jsdom 不派发真实 scroll 事件（scrollTop 赋值/scrollTo 桩均无事件），
 //   故测试显式 dispatchEvent('scroll')；scrollHeight 用实例级 defineProperty 补齐
 //   （jsdom 无布局，恒 0）。程序性 scrollToIndex 在真实浏览器会引发 scroll 事件，
@@ -37,11 +37,11 @@ function galleryRows(n, startId = 10000) {
   const base = Date.UTC(2026, 9, 16, 12, 0, 0);
   return Array.from({ length: n }, (_, i) => mkRow({
     id: startId + i,
-    feed_id: IMAGE_FEED,
+    feedId: IMAGE_FEED,
     title: `画廊条目 ${startId + i}`,
     snippet: `摘要 ${startId + i}`,
-    image_url: `https://img.example/${startId + i}.png`,
-    published_at: new Date(base - i * 60000).toISOString(),
+    imageUrl: `https://img.example/${startId + i}.png`,
+    publishedAt: new Date(base - i * 60000).toISOString(),
   }));
 }
 
@@ -286,7 +286,7 @@ componentTest('OPT-017C 画廊灯箱：打开→关闭后滚动位置不动、�
     '打开灯箱（标已读）后原卡应仍在挂载窗口内');
 
   /* 关闭：真实关闭路径（点击遮罩）→ 焦点回到原卡、滚动不动。 */
-  const overlay = entry.container.querySelector('.lightbox-overlay');
+  const overlay = document.body.querySelector('.lightbox-overlay');
   assert.ok(overlay, '灯箱遮罩应存在');
   await act(async () => { overlay.click(); });
   await flush(3);

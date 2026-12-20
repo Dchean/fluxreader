@@ -25,7 +25,7 @@ export async function run(ctx) {
      真的发出 ai_summarize（mock 记录请求）；把后端判定置回「命中」后同一入口
      不得重复计费。判别力：修前（非空即短路）第一条的 invoke 计数为 0 即红。 */
   await entityFixture();
-  S.backendRows = BASE_ROWS.map((r) => (r.id === 104 ? { ...r, ai_summary: '旧模型生成的摘要' } : r));
+  S.backendRows = BASE_ROWS.map((r) => (r.id === 104 ? { ...r, aiSummary: '旧模型生成的摘要' } : r));
   await store.getState().reloadFromBackend();
   checkNew('(b1-1) 前置：条目显示旧摘要（无签名字段 = 未标记版本）',
     (store.getState().entries.find((a) => a.id === '104')?.aiSummary ?? '') === '旧模型生成的摘要');
@@ -94,11 +94,11 @@ export async function run(ctx) {
   await nTick(10);
   checkNew('(b1-2) 前置：读回 B 挂起（两笔回读都在途，时序可逆）', readCount === 2);
   /* 先放行新回读（B），再放行旧回读（A） */
-  readB.resolve(mkRow({ id: 201, content_html: '<p>详情</p>', translated_content: '<p>B 新结果</p>', translated_sig: 'sig-b' }));
+  readB.resolve(mkRow({ id: 201, contentHtml: '<p>详情</p>', translatedContent: '<p>B 新结果</p>', translatedSig: 'sig-b' }));
   await nTick(10);
   checkNew('(b1-2) 新回读落地：B 的产物与签名写入记录',
     bodyOf(store.getState(), '201').translatedContent === '<p>B 新结果</p>');
-  readA.resolve(mkRow({ id: 201, content_html: '<p>详情</p>', translated_content: '<p>A 旧结果</p>', translated_sig: 'sig-a' }));
+  readA.resolve(mkRow({ id: 201, contentHtml: '<p>详情</p>', translatedContent: '<p>A 旧结果</p>', translatedSig: 'sig-a' }));
   await nTick(10);
   checkNew('(b1-2) 逆序回读：迟到旧回包被代次守卫整体丢弃（不覆盖新结果/不清新标记）',
     bodyOf(store.getState(), '201').translatedContent === '<p>B 新结果</p>'
@@ -126,9 +126,9 @@ export async function run(ctx) {
   /* ---------- (b1-4) 清除后签名失效的消费面：产物被清（行真值空）→ 命中判定不再短路 ----------
      模拟「清缓存」：行真值清空 + 后端判定未命中 → 入口直接发起生成（不经校验短路）。 */
   await entityFixture();
-  S.backendRows = BASE_ROWS.map((r) => (r.id === 105 ? { ...r, ai_summary: '将清空的摘要' } : r));
+  S.backendRows = BASE_ROWS.map((r) => (r.id === 105 ? { ...r, aiSummary: '将清空的摘要' } : r));
   await store.getState().reloadFromBackend();
-  S.backendRows = BASE_ROWS.map((r) => (r.id === 105 ? { ...r, ai_summary: null } : r));
+  S.backendRows = BASE_ROWS.map((r) => (r.id === 105 ? { ...r, aiSummary: null } : r));
   await store.getState().reloadFromBackend();
   S.aiCacheCheck = { summaryVerified: false, translationVerified: false };
   S.aiSum = { deltas: ['清空后重生'], error: null, reject: null, finish: true, holdIds: [] };
@@ -147,7 +147,7 @@ export async function run(ctx) {
      同一 (条目, 产物) 各发一笔生成（双倍计费）。现在「验签 + 条件生成」整链
      登记，第二次触发直接复用（不重复校验、不重复生成）。 */
   await entityFixture();
-  S.backendRows = BASE_ROWS.map((r) => (r.id === 104 ? { ...r, ai_summary: '旧摘要（待验签）' } : r));
+  S.backendRows = BASE_ROWS.map((r) => (r.id === 104 ? { ...r, aiSummary: '旧摘要（待验签）' } : r));
   await store.getState().reloadFromBackend();
   S.aiCacheCheck = { summaryVerified: false, translationVerified: false };
   S.aiCacheCheckPlan = { mode: 'defer' }; // 校验挂起（粘性计划）
@@ -180,7 +180,7 @@ export async function run(ctx) {
   const toastTexts = () => store.getState().toasts.map((t) => t.text);
   const clearToasts = () => store.setState({ toasts: [] });
   /* 变体 A（混合态）：前端已有（未验证）产物 + 当前签名有 1 段可续、另有 1 段作废 */
-  S.backendRows = BASE_ROWS.map((r) => (r.id === 201 ? { ...r, translated_content: '<p>旧译文</p>' } : r));
+  S.backendRows = BASE_ROWS.map((r) => (r.id === 201 ? { ...r, translatedContent: '<p>旧译文</p>' } : r));
   store.setState({ activeContentLayout: 'social', readingSession: null }); // 本例目标201属于社交分区，明确进入该范围。
   await store.getState().reloadFromBackend();
   S.aiCacheCheck = {
@@ -281,7 +281,7 @@ export async function run(ctx) {
   checkNew('(b3-1) generating：该产物有在途请求（不受产物与校验缓存影响）',
     stateOf('104', 'summary') === 'generating');
   /* complete：产物 + 签名 + 后端校验通过 */
-  S.backendRows = BASE_ROWS.map((r) => (r.id === 104 ? { ...r, ai_summary: '已生成摘要', ai_summary_sig: 'sig-ok' } : r));
+  S.backendRows = BASE_ROWS.map((r) => (r.id === 104 ? { ...r, aiSummary: '已生成摘要', aiSummarySig: 'sig-ok' } : r));
   await store.getState().reloadFromBackend();
   store.setState({ summarizingIds: {}, aiStatusById: { 104: { input: selectAiStatusInput(store.getState(), '104'), summaryVerified: true, translationVerified: false, translationSegments: zeroPlan } } });
   checkNew('(b3-1) complete：产物非空且签名经后端校验通过（唯一 complete 路径）',
@@ -294,13 +294,13 @@ export async function run(ctx) {
     stateOf('104', 'summary') === 'stale');
   /* stale（签名缺失）——旧无签名产物；没有校验数据也必须如实标注 */
   await entityFixture();
-  S.backendRows = BASE_ROWS.map((r) => (r.id === 104 ? { ...r, ai_summary: '存量摘要（无签名）' } : r));
+  S.backendRows = BASE_ROWS.map((r) => (r.id === 104 ? { ...r, aiSummary: '存量摘要（无签名）' } : r));
   await store.getState().reloadFromBackend();
   checkNew('(b3-1) stale：产物非空但签名缺失（旧无签名产物）',
     stateOf('104', 'summary') === 'stale');
   /* 关键负断言：产物非空 + 有签名 + 无校验数据 → 未判定，绝不回退成 complete */
   await entityFixture();
-  S.backendRows = BASE_ROWS.map((r) => (r.id === 104 ? { ...r, ai_summary: '未校验摘要', ai_summary_sig: 'sig-unknown' } : r));
+  S.backendRows = BASE_ROWS.map((r) => (r.id === 104 ? { ...r, aiSummary: '未校验摘要', aiSummarySig: 'sig-unknown' } : r));
   await store.getState().reloadFromBackend();
   checkNew('(b3-1) 不存在「产物非空=complete」回退：未校验时不宣称完成（结论 = 未判定）',
     stateOf('104', 'summary') === null);
@@ -450,7 +450,7 @@ export async function run(ctx) {
      旧回读整体丢弃（无 XSS：回读内容本就是 DB 消毒版）。 */
   await entityFixture();
   const clearRaceReadback = deferred();
-  S.detailImpl = () => clearRaceReadback.promise.then(() => mkRow({ id: 201, content_html: '<p>详情</p>', translated_content: '<p>清除前旧译文</p>', translated_sig: 'sig-old' }));
+  S.detailImpl = () => clearRaceReadback.promise.then(() => mkRow({ id: 201, contentHtml: '<p>详情</p>', translatedContent: '<p>清除前旧译文</p>', translatedSig: 'sig-old' }));
   S.aiTr = { deltas: [], error: null, reject: null, finish: true, holdIds: [], deferIds: [201] };
   store.getState().translateEntry('201');
   await nTick(5);
@@ -473,7 +473,7 @@ export async function run(ctx) {
 
   /* ---------- (b3-4) stale：如实标注 + 重新生成真实发起（不再被旧产物短路） ---------- */
   await entityFixture();
-  S.backendRows = BASE_ROWS.map((r) => (r.id === 201 ? { ...r, translated_content: '<p>旧译文</p>', translated_sig: 'sig-old' } : r));
+  S.backendRows = BASE_ROWS.map((r) => (r.id === 201 ? { ...r, translatedContent: '<p>旧译文</p>', translatedSig: 'sig-old' } : r));
   store.setState({ activeContentLayout: 'social', readingSession: null }); // 本例目标201属于社交分区，明确进入该范围。
   await store.getState().reloadFromBackend();
   S.aiCacheCheck = {

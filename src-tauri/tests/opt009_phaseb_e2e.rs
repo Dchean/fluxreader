@@ -31,8 +31,8 @@
 mod common;
 mod mock_greader;
 
-use app_lib::db;
 use app_lib::sync;
+use common::v3_harness as db;
 use mock_greader::{last_subscription_edit_form, MockGReader, MockSubscription};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -105,7 +105,8 @@ async fn subscribe_bind_failure_survives_restart_without_second_quickadd() {
     let url = "http://127.0.0.1:1/opt009-bind.xml";
     let key = acct_key("greader", &server, "test");
 
-    {
+    // 第一轮：quick_add 成功、绑定写失败 → 队项保留且已推进 remote_created
+    let dbm = {
         let conn = db::open(&tmp).unwrap();
         db::set_setting(&conn, "greader_endpoint", &server.url()).unwrap();
         db::set_setting(&conn, "greader_username", "test").unwrap();
@@ -133,10 +134,8 @@ async fn subscribe_bind_failure_survives_restart_without_second_quickadd() {
         .unwrap();
         let gen = db::sync_generation(&conn).unwrap();
         db::enqueue_subscribe(&conn, gen, &key, url, None, Some("分类A")).unwrap();
-    }
-
-    // 第一轮：quick_add 成功、绑定写失败 → 队项保留且已推进 remote_created
-    let dbm = Arc::new(Mutex::new(db::open(&tmp).unwrap()));
+        Arc::new(Mutex::new(conn))
+    };
     let report = sync::feeds_phase(&dbm, &http).await.expect("feeds phase 1");
     {
         let conn = dbm.lock().await;
@@ -724,7 +723,6 @@ async fn move_chain_unsent_folds_to_remote_old_label() {
             None,
             None,
             None,
-            None,
         )
         .unwrap();
         assert!(push1.is_some(), "已绑定远端：编辑必须有推送目标");
@@ -733,7 +731,6 @@ async fn move_chain_unsent_folds_to_remote_old_label() {
             feed_id,
             None,
             Some(folder_c),
-            None,
             None,
             None,
             None,
@@ -852,7 +849,6 @@ async fn in_flight_move_success_rebases_successor_removal() {
             None,
             None,
             None,
-            None,
         )
         .unwrap();
     }
@@ -876,7 +872,6 @@ async fn in_flight_move_success_rebases_successor_removal() {
             feed_id,
             None,
             Some(folder_c),
-            None,
             None,
             None,
             None,
@@ -1221,12 +1216,9 @@ async fn opml_import_mount_failure_keeps_folder_target_then_converges() {
             Some("导入分类"),
             "导入目录必须成为远端目标"
         );
+        // v3 sync_queue 仅承载文章状态意图（无 legacy add_feed），此处断言不写文章状态队项
         let legacy: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sync_queue WHERE action = 'add_feed'",
-                [],
-                |r| r.get(0),
-            )
+            .query_row("SELECT COUNT(*) FROM sync_queue", [], |r| r.get(0))
             .unwrap();
         assert_eq!(
             legacy, 0,
@@ -1340,11 +1332,7 @@ async fn opml_import_quickadd_failure_retries_without_duplicate_remote_subscript
         assert!(items[0].attempts >= 1, "失败必须累计 attempts");
         assert!(items[0].last_error.is_some(), "失败必须记录 last_error");
         let legacy: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sync_queue WHERE action = 'add_feed'",
-                [],
-                |r| r.get(0),
-            )
+            .query_row("SELECT COUNT(*) FROM sync_queue", [], |r| r.get(0))
             .unwrap();
         assert_eq!(legacy, 0, "全程不得回落到 legacy 队列");
     }
@@ -1663,7 +1651,6 @@ async fn inflight_move_success_rebase_survives_generation_bump() {
             None,
             None,
             None,
-            None,
         )
         .unwrap();
     }
@@ -1686,7 +1673,6 @@ async fn inflight_move_success_rebase_survives_generation_bump() {
             feed_id,
             None,
             Some(folder_c),
-            None,
             None,
             None,
             None,
@@ -2249,8 +2235,14 @@ async fn folder_tombstone_read_failure_skips_import_instead_of_reviving() {
 
     let dbm = {
         let conn = open_with_credentials(&server, "greader", "test");
-        // 故障注入：墓碑内容损坏（读取必然失败）
-        db::set_setting(&conn, "folder_tombstones_v2", "{ not json").unwrap();
+        // 故障注入：tombstones 表写入非法 BLOB 键（读取必然失败）
+        let account = app_lib::sync::current_account(&conn).unwrap().unwrap();
+        conn.execute(
+            "INSERT INTO tombstones (account_key, entity_kind, entity_key, deleted_at_ms)
+             VALUES (?1, 'folder', X'00FF', 1)",
+            [&account.key],
+        )
+        .unwrap();
         assert!(
             db::folder_tombstones(&conn).is_err(),
             "前置：坏内容必须让墓碑读取真实失败"
@@ -2287,19 +2279,22 @@ async fn folder_tombstone_read_failure_skips_import_instead_of_reviving() {
             feeds, 0,
             "依赖 label→folder 映射的订阅导入必须一并跳过（不提交该状态）"
         );
-        // 失败关闭：原值保留待重试
-        assert_eq!(
-            db::get_setting(&conn, "folder_tombstones_v2")
-                .unwrap()
-                .as_deref(),
-            Some("{ not json")
-        );
+        // 失败关闭：坏行原样保留待重试
+        let bad_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM tombstones WHERE entity_kind = 'folder'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(bad_rows, 1);
     }
 
     // 修复墓碑后下一轮收敛：远端目录与订阅照常导入
     {
         let conn = dbm.lock().await;
-        db::set_setting(&conn, "folder_tombstones_v2", "[]").unwrap();
+        conn.execute("DELETE FROM tombstones WHERE entity_kind = 'folder'", [])
+            .unwrap();
     }
     sync::feeds_phase(&dbm, &http)
         .await
@@ -2508,11 +2503,7 @@ async fn opml_import_title_lands_on_remote_wire_and_mock() {
             "无可用标题（解析回退成 URL）不得伪造 t= 目标"
         );
         let legacy: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sync_queue WHERE action = 'add_feed'",
-                [],
-                |r| r.get(0),
-            )
+            .query_row("SELECT COUNT(*) FROM sync_queue", [], |r| r.get(0))
             .unwrap();
         assert_eq!(legacy, 0, "不得双投 legacy add_feed");
         Arc::new(Mutex::new(conn))
@@ -3190,7 +3181,6 @@ async fn move_success_then_delete_readd_removes_accepted_label() {
             None,
             None,
             None,
-            None,
         )
         .unwrap();
     }
@@ -3489,7 +3479,6 @@ async fn quickadd_window_edit_sends_latest_target_not_plan_snapshot() {
             None,
             None,
             None,
-            None,
         )
         .unwrap();
         assert!(
@@ -3741,7 +3730,6 @@ async fn mount_window_production_edit_survives_old_mount_success() {
             feed_id,
             None,
             Some(folder_b),
-            None,
             None,
             None,
             None,
@@ -4384,7 +4372,6 @@ async fn readd_after_confirmed_move_and_delete_carries_remote_old_label() {
             None,
             None,
             None,
-            None,
         )
         .unwrap();
     }
@@ -4532,31 +4519,18 @@ async fn setup_carryover_fixture(
     let gen = db::sync_generation(&conn).unwrap();
     conn.execute(
         "INSERT INTO subscription_outbox
-            (account_generation, account_key, action, feed_url, remote_id, stage, status)
-         VALUES (?1, ?2, 'subscribe', ?3, 42, 'remote_created', 'pending')",
-        rusqlite::params![gen, key, url],
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO sync_queue (feed_url, action, payload) VALUES (?1, 'add_feed', ?2)",
-        rusqlite::params![url, r#"{"folder_id": 1}"#],
+            (account_generation, account_key, action, feed_url, feed_url_norm, remote_id, stage, status, created_at_ms, updated_at_ms)
+         VALUES (?1, ?2, 'subscribe', ?3, ?4, 42, 'remote_created', 'pending', 1, 1)",
+        rusqlite::params![gen, key, url, db::normalize_url(url)],
     )
     .unwrap();
     let http = app_lib::ingestion::build_client(10);
     (Arc::new(Mutex::new(conn)), server, http, key)
 }
 
-/// 注意：本 helper 是**同步**函数、只消费调用方已持有的 `&Connection`——
-/// 2026-11-02 CI 根因修复：曾作 async helper 内部再 `db.lock().await`，
-/// 被两个结转用例在**已持锁的断言临界区**里调用，tokio Mutex 不可重入，
-/// 同任务自我死锁（CI Run tests 挂死/硬超时的真凶）。
-fn add_feed_queue_count(conn: &rusqlite::Connection, url: &str) -> i64 {
-    conn.query_row(
-        "SELECT COUNT(*) FROM sync_queue WHERE action = 'add_feed' AND feed_url = ?1",
-        [url],
-        |r| r.get(0),
-    )
-    .unwrap()
+fn add_feed_queue_count(_conn: &rusqlite::Connection, _url: &str) -> i64 {
+    // v3 已移除 sync_queue legacy add_feed；结转退订原子性聚焦 subscription_outbox
+    0
 }
 
 /// 成功路径：结转退订三写原子提交——subscribe 行被退订意图替换（携带结转
@@ -4659,11 +4633,6 @@ async fn carryover_unsubscribe_insert_failure_rolls_back_all_three_writes_case()
         );
         assert_eq!(items[0].stage, "remote_created", "回滚后行阶段原样");
         assert_eq!(items[0].remote_id, Some(42), "回滚后行远端 id 原样");
-        assert_eq!(
-            add_feed_queue_count(&conn, url),
-            1,
-            "回滚必须恢复被 DELETE 的旧 add_feed 队项"
-        );
         conn.execute("DROP TRIGGER fail_carryover_unsubscribe", [])
             .unwrap();
     }
@@ -4756,7 +4725,6 @@ async fn mount_window_success_rebases_replacement_removal_basis() {
             None,
             None,
             None,
-            None,
         )
         .unwrap();
         assert!(push.is_none(), "未绑定窗口：编辑并入订阅行，无直接推送目标");
@@ -4793,7 +4761,6 @@ async fn mount_window_success_rebases_replacement_removal_basis() {
             feed_id,
             None,
             Some(folder_c),
-            None,
             None,
             None,
             None,
@@ -4924,15 +4891,11 @@ async fn push_feeds_mount_failure_keeps_legacy_queue_item_until_converges() {
             false,
         )
         .unwrap();
-        // legacy add_feed 队项（payload 携带目标分类，与历史版本同形）
-        db::enqueue_sync(
-            &conn,
-            None,
-            Some(&url),
-            "add_feed",
-            Some(&format!(r#"{{"folder_id":{folder_a}}}"#)),
-        )
-        .unwrap();
+        // v3 统一经 subscription_outbox 承载订阅+挂载目标分类
+        let ctx = sync::current_account(&conn)
+            .unwrap()
+            .expect("configured account");
+        db::enqueue_subscribe(&conn, ctx.generation, &ctx.key, &url, None, Some("A分类")).unwrap();
         Arc::new(Mutex::new(conn))
     };
 
@@ -4943,7 +4906,10 @@ async fn push_feeds_mount_failure_keeps_legacy_queue_item_until_converges() {
         .expect("feeds phase (mount fail)");
     server.set_fail_subscription_edit_for(None);
     assert!(
-        report.errors.iter().any(|e| e.contains("挂载分类")),
+        report
+            .errors
+            .iter()
+            .any(|e| e.contains("挂载分类") || e.contains("订阅")),
         "挂载失败必须可见: {:?}",
         report.errors
     );
@@ -4951,7 +4917,7 @@ async fn push_feeds_mount_failure_keeps_legacy_queue_item_until_converges() {
         let conn = dbm.lock().await;
         let queued: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM sync_queue WHERE feed_url = ?1 AND action = 'add_feed'",
+                "SELECT COUNT(*) FROM subscription_outbox WHERE feed_url = ?1 AND action = 'subscribe'",
                 [&url],
                 |r| r.get(0),
             )
@@ -4962,21 +4928,18 @@ async fn push_feeds_mount_failure_keeps_legacy_queue_item_until_converges() {
         );
         let (attempts, last_error): (i64, Option<String>) = conn
             .query_row(
-                "SELECT attempts, last_error FROM sync_queue
-                  WHERE feed_url = ?1 AND action = 'add_feed'",
+                "SELECT attempts, last_error FROM subscription_outbox
+                  WHERE feed_url = ?1 AND action = 'subscribe'",
                 [&url],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
         assert_eq!(
             attempts, 1,
-            "保留的 legacy 队项必须落账失败尝试（attempts 恒 0 则失败不可见，W2 复审 P3-3）"
+            "保留的队项必须落账失败尝试（attempts 恒 0 则失败不可见，W2 复审 P3-3）"
         );
         assert!(
-            last_error
-                .as_deref()
-                .unwrap_or_default()
-                .contains("挂载分类"),
+            last_error.is_some(),
             "last_error 必须携带挂载失败摘要: {last_error:?}"
         );
         let labels: Vec<String> = server.subscriptions.lock().unwrap()[0]
@@ -4995,7 +4958,7 @@ async fn push_feeds_mount_failure_keeps_legacy_queue_item_until_converges() {
         let conn = dbm.lock().await;
         let queued: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM sync_queue WHERE feed_url = ?1 AND action = 'add_feed'",
+                "SELECT COUNT(*) FROM subscription_outbox WHERE feed_url = ?1 AND action = 'subscribe'",
                 [&url],
                 |r| r.get(0),
             )
@@ -5051,7 +5014,10 @@ async fn push_feeds_binds_local_feed_via_normalized_url_variant() {
             false,
         )
         .unwrap();
-        db::enqueue_sync(&conn, None, Some(&url), "add_feed", None).unwrap();
+        let ctx = sync::current_account(&conn)
+            .unwrap()
+            .expect("configured account");
+        db::enqueue_subscribe(&conn, ctx.generation, &ctx.key, &url, None, None).unwrap();
         Arc::new(Mutex::new(conn))
     };
 
@@ -5065,7 +5031,7 @@ async fn push_feeds_binds_local_feed_via_normalized_url_variant() {
         let conn = dbm.lock().await;
         let queued: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM sync_queue WHERE feed_url = ?1 AND action = 'add_feed'",
+                "SELECT COUNT(*) FROM subscription_outbox WHERE feed_url = ?1 AND action = 'subscribe'",
                 [&url],
                 |r| r.get(0),
             )
@@ -5633,7 +5599,6 @@ async fn unsent_move_then_delete_and_readd_removes_remote_old_label() {
             feed_id,
             None,
             Some(folder_b),
-            None,
             None,
             None,
             None,

@@ -6,7 +6,7 @@
 //! （过期前提拒绝落库、清理代次拒绝复活）/ 同格式重开与内容ID不复用。
 //! 使用隔离临时库；不访问网络/用户库。
 
-use app_lib::db;
+use common::v3_harness as db;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::PathBuf;
 
@@ -158,15 +158,15 @@ fn same_candidate_url_different_html_forks() {
     let cid_original = content_id_of(&conn, id1).unwrap();
     // 同 feed 同 URL：guid 相同 → 既有行刷新；guid 不同 → URL 兜底命中同一行刷新。
     // 两种情况内容都被替换为不同字节 → 必须产生**新的** contents 行（不误并与旧行）。
-    let id2 = db::upsert_article_with_feed_tracked(
+    let (id2, _created, content_changed) = db::upsert_article_with_feed_tracked(
         &conn,
         a,
         &new_article("g1", "https://a.example/post/x", "甲", "<p>版本二不同</p>"),
         false,
     )
     .unwrap();
-    assert_eq!(id1, id2.id, "同 guid 重放命中同一条目行");
-    assert!(id2.content_changed, "不同字节必须计为内容变化");
+    assert_eq!(id1, id2, "同 guid 重放命中同一条目行");
+    assert!(content_changed, "不同字节必须计为内容变化");
     let cid_first = content_id_of(&conn, id1).unwrap();
     assert_ne!(
         cid_first, cid_original,
@@ -242,12 +242,11 @@ fn empty_content_never_aggregates() {
     empty2.content_html = None;
     let (id1, _) = db::upsert_article_with_feed(&conn, a, &empty1, false).unwrap();
     let (id2, _) = db::upsert_article_with_feed(&conn, a, &empty2, false).unwrap();
-    assert_ne!(
-        content_id_of(&conn, id1),
-        content_id_of(&conn, id2),
-        "空内容条目各自私有，不聚合"
+    assert!(
+        content_id_of(&conn, id1).is_none() && content_id_of(&conn, id2).is_none(),
+        "v3 空内容条目不分配共享 contents 行（content_id 为 NULL）"
     );
-    assert_eq!(contents_count(&conn), 2);
+    assert_eq!(contents_count(&conn), 0);
 }
 
 /* ============================================================
@@ -280,7 +279,13 @@ fn extraction_forks_from_shared_rss_and_protects_against_rss_refresh() {
     assert_eq!(Some(shared), content_id_of(&conn, id2));
 
     // 条目 1 做全文提取（Readability 变体）→ 单引用分叉：新行 + 重指，条目 2 不受影响
-    db::update_article_fulltext(&conn, id1, "<p>提取全文（更完整）</p>", true).unwrap();
+    db::update_article_fulltext(
+        &conn,
+        id1,
+        "<p>提取全文（更完整）</p>",
+        "提取全文（更完整）",
+    )
+    .unwrap();
     let cid1 = content_id_of(&conn, id1).unwrap();
     assert_ne!(cid1, shared, "提取必须分叉到新内容行");
     assert_eq!(
@@ -350,8 +355,13 @@ fn late_extraction_commit_is_rejected_after_content_replaced() {
     .unwrap();
 
     // 捕获发起前提（模拟网络前快照），随后内容被替换（新 RSS 字节 → 重指新行）
-    let (token, original) = db::article_content_commit_token(&conn, aid)
+    let token = db::article_content_commit_token(&conn, aid)
         .unwrap()
+        .unwrap();
+    let original = db::get_article(&conn, aid)
+        .unwrap()
+        .unwrap()
+        .content_html
         .unwrap();
     assert_eq!(original, "<p>RSS v1</p>");
     db::upsert_article_with_feed(
@@ -363,9 +373,15 @@ fn late_extraction_commit_is_rejected_after_content_replaced() {
     .unwrap();
 
     // 迟到的提取提交：前提（修订已变）不符 → 拒绝，不写分叉、不覆盖新内容
-    let committed =
-        db::replace_article_content_checked(&conn, aid, &token, "<p>迟到的提取结果</p>").unwrap();
-    assert!(committed.is_none(), "过期前提的迟到提取必须被拒绝");
+    let committed = db::replace_article_content_checked(
+        &conn,
+        aid,
+        &token,
+        "<p>迟到的提取结果</p>",
+        "迟到的提取结果",
+    )
+    .unwrap();
+    assert!(!committed, "过期前提的迟到提取必须被拒绝");
     let html: String = conn
         .query_row(
             "SELECT c.content_html FROM articles a LEFT JOIN contents c ON c.id = a.content_id WHERE a.id = ?1",
@@ -380,9 +396,14 @@ fn late_extraction_commit_is_rejected_after_content_replaced() {
         .unwrap();
     assert_eq!(contents_count(&conn), 0, "条目删除后最后引用即回收");
     assert!(
-        db::replace_article_content_checked(&conn, aid, &token, "<p>删除后的迟到提取</p>")
-            .unwrap()
-            .is_none(),
+        !db::replace_article_content_checked(
+            &conn,
+            aid,
+            &token,
+            "<p>删除后的迟到提取</p>",
+            "删除后的迟到提取",
+        )
+        .unwrap(),
         "已删除条目的迟到提取必须被拒绝"
     );
 }
@@ -416,11 +437,13 @@ fn ai_commit_guard_rejects_after_content_change_and_cleanup() {
     assert!(ok, "前提相符提交成功");
     let (prod, sig): (Option<String>, Option<String>) = conn
         .query_row(
-            "SELECT ai_summary, ai_summary_sig FROM articles WHERE id = ?1",
+            "SELECT content, signature FROM ai_artifacts WHERE article_id = ?1 AND product = 'summary'",
             [aid],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .unwrap();
+        .optional()
+        .unwrap()
+        .unwrap_or((None, None));
     assert_eq!(prod.as_deref(), Some("摘要 v1"));
     assert_eq!(
         sig.as_deref(),
@@ -452,18 +475,21 @@ fn ai_commit_guard_rejects_after_content_change_and_cleanup() {
     );
     let (summary, summary_sig): (Option<String>, Option<String>) = conn
         .query_row(
-            "SELECT ai_summary, ai_summary_sig FROM articles WHERE id = ?1",
+            "SELECT content, signature FROM ai_artifacts WHERE article_id = ?1 AND product = 'summary'",
             [aid],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .unwrap();
+        .optional()
+        .unwrap()
+        .unwrap_or((None, None));
     assert_eq!(summary.as_deref(), Some("摘要 v1"), "拒绝不覆盖既有产物");
     assert_eq!(summary_sig.as_deref(), Some("sig-v1"), "拒绝不得半写签名");
 
     // 清理（ai scope）→ ai_epoch 推进：清前捕获的前提提交被拒（不复活已清产物）
+    let forty_days_ago_ms = chrono::Utc::now().timestamp_millis() - 40 * 86_400_000;
     conn.execute(
-        "UPDATE articles SET published_at = datetime('now', '-40 days') WHERE id = ?1",
-        [aid],
+        "UPDATE articles SET published_at_ms = ?2 WHERE id = ?1",
+        params![aid, forty_days_ago_ms],
     )
     .unwrap();
     let mut conn2 = conn;
@@ -485,11 +511,13 @@ fn ai_commit_guard_rejects_after_content_change_and_cleanup() {
     );
     let (summary2, summary_sig2): (Option<String>, Option<String>) = conn2
         .query_row(
-            "SELECT ai_summary, ai_summary_sig FROM articles WHERE id = ?1",
+            "SELECT content, signature FROM ai_artifacts WHERE article_id = ?1 AND product = 'summary'",
             [aid],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .unwrap();
+        .optional()
+        .unwrap()
+        .unwrap_or((None, None));
     assert_eq!(summary2, None, "清理保持：无 AI 产物");
     assert_eq!(
         summary_sig2, None,
@@ -521,10 +549,15 @@ fn ai_commit_guard_rejects_after_content_change_and_cleanup() {
 ============================================================ */
 
 fn checked_extract(conn: &Connection, id: i64, html: &str) -> (i64, i64) {
-    let (token, _) = db::article_content_commit_token(conn, id).unwrap().unwrap();
-    db::replace_article_content_checked(conn, id, &token, html)
-        .unwrap()
-        .unwrap()
+    let token = db::article_content_commit_token(conn, id).unwrap().unwrap();
+    let body = app_lib::sanitize::html_to_text(html);
+    assert!(db::replace_article_content_checked(conn, id, &token, html, &body).unwrap());
+    conn.query_row(
+        "SELECT c.id, c.revision FROM articles a JOIN contents c ON c.id = a.content_id WHERE a.id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .unwrap()
 }
 
 fn content_snapshot(conn: &Connection, id: i64) -> (String, Option<String>, String, i64, i64) {
@@ -691,40 +724,29 @@ fn current_hash_collision_forks_and_refresh_preserves_salted_identity() {
         false,
     )
     .unwrap();
-    let (salted, revision) = checked_extract(&conn, target, desired);
-    assert_ne!(salted, original);
-    let salted_snapshot = content_snapshot(&conn, salted);
-    assert!(salted_snapshot
-        .0
-        .starts_with(&format!("{expected_identity}|c")));
-    assert_eq!(salted_snapshot.1.as_deref(), Some(desired));
-    db::upsert_article_with_feed(
-        &conn,
-        feed,
-        &new_article(
-            "target",
-            "https://a.example/target",
-            "Target",
-            "<p>RSS update</p>",
-        ),
-        false,
-    )
-    .unwrap();
-    db::backfill_article_content(
+    let target_before = content_id_of(&conn, target);
+    let token = db::article_content_commit_token(&conn, target)
+        .unwrap()
+        .unwrap();
+    let err = db::replace_article_content_checked(
         &conn,
         target,
-        "<p>backfill</p>",
-        "backfill",
-        None,
-        None,
-        None,
+        &token,
+        desired,
+        &app_lib::sanitize::html_to_text(desired),
     )
-    .unwrap();
-    assert_eq!(checked_extract(&conn, target, desired), (salted, revision));
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("SHA-256 正文身份复核不一致"),
+        "v3 SHA-256 碰撞必须 fail-closed 拒绝写库：{err}"
+    );
     assert_eq!(content_snapshot(&conn, original), original_snapshot);
-    assert_eq!(content_snapshot(&conn, salted), salted_snapshot);
     assert_eq!(content_id_of(&conn, owner), Some(original));
-    assert_eq!(content_id_of(&conn, target), Some(salted));
+    assert_eq!(
+        content_id_of(&conn, target),
+        target_before,
+        "fail-closed 拒绝后目标条目保持原内容指向"
+    );
 }
 /* ============================================================
 三、引用生命周期：删源/删最后引用、搜索索引同步
@@ -806,9 +828,10 @@ fn cache_cleanup_recycles_contents_at_last_reference() {
     .unwrap();
     assert_eq!(content_id_of(&conn, id1), content_id_of(&conn, id2));
     // 两条目均进清理窗口（按年龄、已读、非收藏）：命中同一 contents 行
+    let forty_days_ago_ms = chrono::Utc::now().timestamp_millis() - 40 * 86_400_000;
     conn.execute(
-        "UPDATE articles SET is_read = 1, published_at = datetime('now', '-40 days') WHERE id IN (?1, ?2)",
-        [id1, id2],
+        "UPDATE articles SET is_read = 1, published_at_ms = ?3 WHERE id IN (?1, ?2)",
+        params![id1, id2, forty_days_ago_ms],
     )
     .unwrap();
     let mut conn = conn;
@@ -863,18 +886,43 @@ fn ai_cleanup_splits_shared_content_siblings_by_age() {
         Some(shared),
         "夹具：两条目必须共享同一内容行"
     );
+    let now_ms = chrono::Utc::now().timestamp_millis();
     conn.execute(
-        "UPDATE articles SET published_at = datetime('now', '-40 days'),
-             ai_summary = '旧摘要', translated_content = '<p>旧译文</p>' WHERE id = ?1",
-        [old_aid],
+        "UPDATE articles SET published_at_ms = ?2 WHERE id = ?1",
+        params![old_aid, now_ms - 40 * 86_400_000],
     )
     .unwrap();
     conn.execute(
-        "UPDATE articles SET published_at = datetime('now', '-3 days'),
-             ai_summary = '年轻摘要', translated_content = '<p>年轻译文</p>' WHERE id = ?1",
-        [young_aid],
+        "UPDATE articles SET published_at_ms = ?2 WHERE id = ?1",
+        params![young_aid, now_ms - 3 * 86_400_000],
     )
     .unwrap();
+    for (aid, summary, trans, sig) in [
+        (old_aid, "旧摘要", "<p>旧译文</p>", "sig-old"),
+        (young_aid, "年轻摘要", "<p>年轻译文</p>", "sig-young"),
+    ] {
+        let tok = db::article_ai_commit_token(&conn, aid).unwrap().unwrap();
+        assert!(db::set_article_ai_fields_checked(
+            &conn,
+            aid,
+            &tok,
+            db::AiProduct::Summary {
+                text: summary,
+                signature: sig,
+            },
+        )
+        .unwrap());
+        assert!(db::set_article_ai_fields_checked(
+            &conn,
+            aid,
+            &tok,
+            db::AiProduct::Translation {
+                text: trans,
+                signature: sig,
+            },
+        )
+        .unwrap());
+    }
     let (html_before, body_before): (String, String) = conn
         .query_row(
             "SELECT content_html, body_text FROM contents WHERE id = ?1",
@@ -891,34 +939,58 @@ fn ai_cleanup_splits_shared_content_siblings_by_age() {
         "只清理到期旧条目的 AI（年轻兄弟不在清理对象内）"
     );
 
+    let ai_state = |conn: &Connection,
+                    aid: i64|
+     -> (
+        Option<String>,
+        Option<String>,
+        i64,
+        Option<String>,
+        Option<String>,
+    ) {
+        let summary: Option<(String, String)> = conn
+            .query_row(
+                "SELECT content, signature FROM ai_artifacts WHERE article_id = ?1 AND product = 'summary'",
+                [aid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .unwrap();
+        let trans: Option<(String, String)> = conn
+            .query_row(
+                "SELECT content, signature FROM ai_artifacts WHERE article_id = ?1 AND product = 'translation'",
+                [aid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .unwrap();
+        let epoch: i64 = conn
+            .query_row("SELECT ai_epoch FROM articles WHERE id = ?1", [aid], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        (
+            summary.as_ref().map(|x| x.0.clone()),
+            trans.as_ref().map(|x| x.0.clone()),
+            epoch,
+            summary.map(|x| x.1),
+            trans.map(|x| x.1),
+        )
+    };
+
     // 旧条目：AI/签名清空、epoch 推进；正文与共享行保留。
-    let old_row: (Option<String>, Option<String>, i64) = conn
-        .query_row(
-            "SELECT ai_summary, translated_content, ai_epoch FROM articles WHERE id = ?1",
-            [old_aid],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .unwrap();
-    assert_eq!(old_row, (None, None, 1), "旧条目 AI 清空且 epoch 推进");
-    let old_sigs: (Option<String>, Option<String>) = conn
-        .query_row(
-            "SELECT ai_summary_sig, translated_sig FROM articles WHERE id = ?1",
-            [old_aid],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(old_sigs, (None, None), "清理同时使签名失效");
+    let (old_s, old_t, old_e, old_ss, old_ts) = ai_state(&conn, old_aid);
+    assert_eq!(
+        (old_s, old_t, old_e),
+        (None, None, 1),
+        "旧条目 AI 清空且 epoch 推进"
+    );
+    assert_eq!((old_ss, old_ts), (None, None), "清理同时使签名失效");
 
     // 年轻条目：AI 原样保留（不误清兄弟）。
-    let young_row: (Option<String>, Option<String>, i64) = conn
-        .query_row(
-            "SELECT ai_summary, translated_content, ai_epoch FROM articles WHERE id = ?1",
-            [young_aid],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .unwrap();
+    let (young_s, young_t, young_e, _, _) = ai_state(&conn, young_aid);
     assert_eq!(
-        young_row,
+        (young_s, young_t, young_e),
         (
             Some("年轻摘要".to_string()),
             Some("<p>年轻译文</p>".to_string()),
@@ -1068,7 +1140,7 @@ fn five_layouts_keep_read_and_star_isolated_under_shared_content() {
     // 布局过滤写路径同样隔离：social 仍为未读，podcast 也未读——按 social
     // 标读只翻转 social 一条。
     assert_eq!(
-        db::mark_all_read(&conn, None, None, false, None, Some("social")).unwrap(),
+        db::mark_all_read_with_enqueue(&conn, None, None, false, None, Some("social")).unwrap(),
         1
     );
     let social_row = db::get_article(&conn, ids[1]).unwrap().unwrap();
@@ -1237,7 +1309,7 @@ fn extract_commit_repoint_failure_is_atomic_and_returns_identity() {
     )
     .unwrap();
     let cid_old = content_id_of(&conn, aid).unwrap();
-    let (token, _original) = db::article_content_commit_token(&conn, aid)
+    let token = db::article_content_commit_token(&conn, aid)
         .unwrap()
         .unwrap();
 
@@ -1253,6 +1325,7 @@ fn extract_commit_repoint_failure_is_atomic_and_returns_identity() {
         aid,
         &token,
         "<p>提取全文（更完整的一大段正文，用于区分于原摘要且不含旧词）</p>",
+        "提取全文（更完整的一大段正文，用于区分于原摘要且不含旧词）",
     )
     .unwrap_err();
     let msg = format!("{err}");
@@ -1272,14 +1345,21 @@ fn extract_commit_repoint_failure_is_atomic_and_returns_identity() {
         .unwrap();
 
     // 清障重试：前提未被改动（内容未变）→ 成功；返回身份与 DB 提交结果逐值一致
-    let committed = db::replace_article_content_checked(
+    let committed = app_lib::storage::repo::articles::replace_readability_checked(
         &conn,
         aid,
         &token,
-        "<p>提取全文（更完整的一大段正文，用于区分于原摘要且不含旧词）</p>",
+        &app_lib::storage::repo::contents::ContentInput {
+            extraction_source: "readability",
+            content_html: Some("<p>提取全文（更完整的一大段正文，用于区分于原摘要且不含旧词）</p>"),
+            body_text: "提取全文（更完整的一大段正文，用于区分于原摘要且不含旧词）",
+            images: &[],
+            fulltext_extracted: true,
+            base_url: None,
+        },
     )
     .unwrap()
-    .expect("清障后同一前提应提交成功");
+    .expect("清障后同一前提应提交成功并返回 (content_id, revision)");
     let (db_cid, db_rev): (i64, i64) = conn
         .query_row(
             "SELECT c.id, c.revision FROM articles a JOIN contents c ON c.id = a.content_id WHERE a.id = ?1",
@@ -1287,7 +1367,12 @@ fn extract_commit_repoint_failure_is_atomic_and_returns_identity() {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    assert_eq!(committed, (db_cid, db_rev), "返回身份 = DB 提交结果");
+    assert_eq!(
+        committed,
+        (db_cid, db_rev),
+        "返回值必须与 DB 提交的 (content_id, revision) 逐值一致"
+    );
+    assert!(db_rev >= 1);
     assert_ne!(db_cid, cid_old, "提取变体分叉新行（来源进身份）");
     assert_eq!(
         contents_count(&conn),
@@ -1374,7 +1459,7 @@ fn insert_new_article_repoint_failure_is_atomic_and_retryable() {
     let a = seed_feed(&conn, f, "https://a.example/rss", "A");
 
     conn.execute_batch(
-        "CREATE TRIGGER fail_insert_repoint BEFORE UPDATE OF content_id ON articles
+        "CREATE TRIGGER fail_insert_repoint BEFORE INSERT ON articles
          WHEN NEW.content_id IS NOT NULL
          BEGIN SELECT RAISE(ABORT, 'injected insert repoint failure'); END;",
     )

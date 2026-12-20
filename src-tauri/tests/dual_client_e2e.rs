@@ -1,6 +1,6 @@
 //! URL候选规范化、不同来源独立状态与未确认本地意图保护。
 
-use app_lib::db;
+use common::v3_harness as db;
 
 mod common;
 mod mock_greader;

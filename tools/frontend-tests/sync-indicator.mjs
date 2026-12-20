@@ -1,10 +1,10 @@
 // 同步灯/账户状态机与账户事实源回归。
 //
-// 契约（见 .agents/notes/implemented/feature/2026-11-04-同步灯与账户状态.md）：
+// 契约：
 // - 常驻文案只显示账户名/本地模式/同步中/同步完成/同步失败，数量只进详情；
 // - 同步中优先于旧失败；空闲后 error/队列失败才进入失败态；
 // - 成功窗口由 store 的 syncSucceededAt 驱动，到期恢复账户名；
-// - sync_status 的 account/protocol/last_sync 只写同步字段，不得复用 WebDAV 资料库状态；
+// - sync_status 的 account/protocol/last_sync 只写同步账户字段；
 // - SyncQueueStats / SubscriptionOutboxStats 都进入灯色与详情。
 export const id = 'sync-indicator';
 
@@ -22,7 +22,7 @@ export async function run(ctx) {
   } = await import('../../src/lib/syncPill.ts');
   const { api } = await import('../../src/lib/api.ts');
   const fs = await import('node:fs');
-  const baseCss = fs.readFileSync(new URL('../../src/styles/base.css', import.meta.url), 'utf8');
+  const baseCss = fs.readFileSync(new URL('../../src/components/Sidebar.module.css', import.meta.url), 'utf8');
 
   const now = 1_800_000_000_000;
   const base = {
@@ -33,7 +33,7 @@ export async function run(ctx) {
     protocol: 'greader',
     waiting: 0,
     failed: 0,
-    subscription: { pending: 0, failed: 0, local_only: 0, last_error: null },
+    subscription: { pending: 0, failed: 0, localOnly: 0, lastError: null },
     now,
   };
 
@@ -59,11 +59,11 @@ export async function run(ctx) {
     && syncPillView({ ...base, account: null }).tone === 'local'
     && syncPillView({ ...base, account: null }).title.includes('账户缺失（未验证）'));
 
-  checkNew('(sync-light-1g) 账户缺失且 outbox 未知仍是灰色本地模式，不因未知 outbox 误判为 pending',
-    syncPillLabel({ ...base, account: null, subscription: null }) === '本地模式'
-    && syncPillView({ ...base, account: null, subscription: null }).tone === 'local');
+  checkNew('(sync-light-1g) 未连接且 outbox 未加载时保持本地模式与灰灯，不误报橙灯或未确认',
+    syncPillLabel({ ...base, syncConnected: false, account: null, subscription: null }) === '本地模式'
+    && syncPillView({ ...base, syncConnected: false, account: null, subscription: null }).tone === 'local');
 
-  checkNew('(sync-light-1d) outbox 未加载不得折成 0/成功：保持橙灯并在 details/tooltip/aria 标明未知',
+  checkNew('(sync-light-1d) 已验证账户 outbox 未加载不得折成 0/成功：文案保持账户名、橙灯并在详情中标明未知',
     syncPillLabel({ ...base, subscription: null, succeededAt: now }) === 'alice'
     && syncPillView({ ...base, subscription: null }).tone === 'pending'
     && syncPillView({ ...base, subscription: null }).details.includes('订阅状态未加载（未知）')
@@ -115,8 +115,8 @@ export async function run(ctx) {
         subscription: {
           pending: 1,
           failed: 1,
-          local_only: 0,
-          last_error: '订阅写回 HTTP 500',
+          localOnly: 0,
+          lastError: '订阅写回 HTTP 500',
         },
       });
       return view.title.includes('最近错误：状态推送 HTTP 503；订阅写回 HTTP 500')
@@ -140,7 +140,7 @@ export async function run(ctx) {
     && syncPillLabel({
       ...base,
       succeededAt: now,
-      subscription: { pending: 1, failed: 0, local_only: 0, last_error: null },
+      subscription: { pending: 1, failed: 0, localOnly: 0, lastError: null },
       now,
     }) === 'alice');
 
@@ -151,7 +151,7 @@ export async function run(ctx) {
       bindableRetry: 44,
       localOnly: 2,
       expiredUnconfirmed: 3,
-      subscription: { pending: 4, failed: 0, local_only: 1, last_error: null },
+      subscription: { pending: 4, failed: 0, localOnly: 1, lastError: null },
     }) === 'alice'
     && syncPillView({
       ...base,
@@ -159,7 +159,7 @@ export async function run(ctx) {
       bindableRetry: 44,
       localOnly: 2,
       expiredUnconfirmed: 3,
-      subscription: { pending: 4, failed: 0, local_only: 1, last_error: null },
+      subscription: { pending: 4, failed: 0, localOnly: 1, lastError: null },
     }).tone === 'pending'
     && syncPillView({
       ...base,
@@ -167,11 +167,11 @@ export async function run(ctx) {
       bindableRetry: 44,
       localOnly: 2,
       expiredUnconfirmed: 3,
-      subscription: { pending: 4, failed: 0, local_only: 1, last_error: null },
+      subscription: { pending: 4, failed: 0, localOnly: 1, lastError: null },
     }).details.includes('状态待推送 7 条')
     && syncPillView({
       ...base,
-      subscription: { pending: 4, failed: 0, local_only: 1, last_error: null },
+      subscription: { pending: 4, failed: 0, localOnly: 1, lastError: null },
     }).details.includes('订阅变更待推送 4 项'));
 
   checkNew('(sync-light-3) 失败色优先；同步中不被旧队列失败抢走“同步中”文案（事件与手动轮次可共存）',
@@ -179,7 +179,7 @@ export async function run(ctx) {
     && syncPillLabel({ ...base, failed: 1 }) === '同步失败'
     && syncPillLabel({ ...base, syncStatus: 'syncing', failed: 1 }) === '同步中'
     && syncPillView({ ...base, syncStatus: 'syncing', failed: 1 }).tone === 'syncing'
-    && syncPillView({ ...base, subscription: { pending: 1, failed: 1, local_only: 0, last_error: 'x' } }).tone === 'error');
+    && syncPillView({ ...base, subscription: { pending: 1, failed: 1, localOnly: 0, lastError: 'x' } }).tone === 'error');
 
   checkNew('(sync-light-4) reduced-motion 关闭呼吸，但保留成功/待处理/失败语义色',
     baseCss.includes('@media (prefers-reduced-motion: reduce)')
@@ -192,56 +192,55 @@ export async function run(ctx) {
     syncStateSummary({
       waiting: 7,
       failed: 1,
-      retry_wait: 2,
-      local_only: 3,
-      bindable_retry: 44,
-      expired_unconfirmed: 5,
-      last_error: 'HTTP 503',
+      retryWait: 2,
+      localOnly: 3,
+      awaitingBinding: 44,
+      expired: 5,
+      lastError: 'HTTP 503',
     }, 0).includes('状态待推送 7 条')
     && syncStateSummary({
       waiting: 7,
       failed: 1,
-      retry_wait: 2,
-      local_only: 3,
-      bindable_retry: 44,
-      expired_unconfirmed: 5,
-      last_error: 'HTTP 503',
+      retryWait: 2,
+      localOnly: 3,
+      awaitingBinding: 44,
+      expired: 5,
+      lastError: 'HTTP 503',
     }, 0).includes('失败 3（HTTP 503）')
     && syncStateSummary({
       waiting: 0,
       failed: 0,
-      local_only: 3,
-      bindable_retry: 44,
-      expired_unconfirmed: 5,
-      last_error: null,
+      localOnly: 3,
+      awaitingBinding: 44,
+      expired: 5,
+      lastError: null,
     }, 0).includes('仅本机 3 条')
     && !syncStateSummary({
       waiting: 0,
       failed: 0,
-      local_only: 3,
-      bindable_retry: 44,
-      expired_unconfirmed: 5,
-      last_error: null,
+      localOnly: 3,
+      awaitingBinding: 44,
+      expired: 5,
+      lastError: null,
     }, 0).includes('后端已同步'));
 
-  /* ---------- store：sync_status 是账户事实源，不碰 WebDAV 状态 ---------- */
+  /* ---------- store：sync_status 是 RSS 同步账户事实源 ---------- */
   let statusReply = {
     connected: true,
     endpoint: 'https://reader.example/api/greader.php',
     account: 'alice',
-    last_sync: 12345,
+    lastSync: 12345,
     protocol: 'greader',
   };
   let statusFails = false;
   let queueReply = {
-    waiting: 2,
+    accountGeneration: 1,
+    awaitingBinding: 44,
+    pending: 2,
+    retryWait: 0,
     failed: 1,
-    local_only: 3,
-    bindable_retry: 44,
-    bound_pending: 2,
-    retry_wait: 0,
-    expired_unconfirmed: 5,
-    last_error: 'HTTP 503',
+    expired: 5,
+    lastError: 'HTTP 503',
   };
   const prevInvoke = globalThis.__INVOKE__;
   const restoreInvoke = overrideGlobal(globalThis, '__INVOKE__', (cmd, args) => {
@@ -254,7 +253,6 @@ export async function run(ctx) {
   });
   try {
     store.setState({
-      localSyncState: { connected: false, library_id: 'local' },
       syncAccount: null,
       syncProtocol: null,
       syncEndpoint: null,
@@ -263,14 +261,13 @@ export async function run(ctx) {
     });
     const status = await store.getState().refreshSyncStatus();
     const st1 = store.getState();
-    checkNew('(sync-light-6) refreshSyncStatus 原子写入 connected/account/protocol/endpoint/last_sync，WebDAV 资料库状态不受影响',
+    checkNew('(sync-light-6) refreshSyncStatus 原子写入 connected/account/protocol/endpoint/last_sync',
       status?.account === 'alice'
       && st1.syncConnected === true
       && st1.syncAccount === 'alice'
       && st1.syncProtocol === 'greader'
       && st1.syncEndpoint === 'https://reader.example/api/greader.php'
-      && st1.syncLastSync === 12345
-      && st1.localSyncState?.library_id === 'local');
+      && st1.syncLastSync === 12345);
 
     statusFails = true;
     await store.getState().refreshSyncStatus();
@@ -282,12 +279,11 @@ export async function run(ctx) {
     statusFails = false;
     await store.getState().refreshSyncQueueStats();
     const qs = store.getState();
-    checkNew('(sync-light-7) refreshSyncQueueStats 写入 waiting/terminal/retry/local-only/bindable/expired（单一落点与事件一致）',
+    checkNew('(sync-light-7) refreshSyncQueueStats 写入 5 态队列字段（waiting/terminal/retry/awaitingBinding/expired，2.0 远端状态队列无 localOnly）',
       qs.syncWaiting === 2
       && qs.syncTerminalFailed === 1
       && qs.syncRetryWait === 0
       && qs.syncFailed === 1
-      && qs.syncLocalOnly === 3
       && qs.syncBindableRetry === 44
       && qs.syncExpiredUnconfirmed === 5
       && qs.syncQueueLastError === 'HTTP 503');
@@ -367,40 +363,36 @@ export async function run(ctx) {
     const restore = overrideGlobal(globalThis, '__INVOKE__', (cmd, args) => {
       if (cmd === 'sync_local_feeds') {
         S.invokeCalls.push({ cmd, args });
-        if (args?.feedId === 42) return Promise.resolve({ message: '缺少 ok 字段' });
-        return Promise.resolve(args?.feedUrl
-          ? '已同步 1 个本地订阅'
-          : JSON.stringify({
-              ok: true,
-              protocol: 'greader',
-              writeBack: true,
-              queued: 1,
-              pushed: 1,
-              failed: 0,
-              errors: [],
-              message: '已同步 1 个本地订阅',
-            }));
+        return Promise.resolve({
+          ok: args?.feedId !== 42,
+          protocol: 'greader',
+          writeBack: true,
+          queued: 1,
+          pushed: args?.feedId === 42 ? 0 : 1,
+          failed: args?.feedId === 42 ? 1 : 0,
+          errors: args?.feedId === 42 ? ['订阅推送失败'] : [],
+          message: args?.feedId === 42 ? '同步失败' : '已同步 1 个本地订阅',
+        });
       }
       return prevInvoke(cmd, args);
     });
     try {
-      const legacy = await api.syncLocalFeeds({ feedUrl: 'https://new.example/rss.xml' });
-      checkNew('(sync-light-13) 旧后端纯文本回执按 unknown 处理：ok=false、structured=false、提示无法确认，目标过滤参数原样发出',
-        legacy?.ok === false
-        && legacy?.structured === false
-        && legacy?.message.includes('无法确认同步结果')
-        && legacy?.errors.includes('已同步 1 个本地订阅')
+      const structured = await api.syncLocalFeeds({ feedUrl: 'https://new.example/rss.xml' });
+      checkNew('(sync-light-13) 2.0 结构化回执直接返回 ok/pushed 并原样传递 feedUrl 过滤参数',
+        structured?.ok === true
+        && structured?.pushed === 1
+        && structured?.writeBack === true
         && S.invokeCalls.some((c) => c.cmd === 'sync_local_feeds'
           && c.args?.feedUrl === 'https://new.example/rss.xml'));
-      const structured = await api.syncLocalFeeds();
-      checkNew('(sync-light-13b) 旧后端 JSON 字符串回执仍按结构化成功解析（兼容不回退）',
-        structured?.ok === true && structured?.pushed === 1);
-      const malformed = await api.syncLocalFeeds({ feedId: 42 });
-      checkNew('(sync-light-13c) 直接对象回执缺少 boolean ok 时同按 unknown 处理，不把缺字段对象当成功',
-        malformed?.ok === false
-        && malformed?.structured === false
-        && malformed?.message.includes('无法确认同步结果')
-        && malformed?.errors.some((e) => e.includes('缺少 ok 字段')));
+      const failedResult = await api.syncLocalFeeds({ feedId: 42 });
+      checkNew('(sync-light-13b) 2.0 失败回执原样保留 ok=false/failed/errors 与 feedId 参数',
+        failedResult?.ok === false
+        && failedResult?.failed === 1
+        && failedResult?.errors.includes('订阅推送失败')
+        && S.invokeCalls.some((c) => c.cmd === 'sync_local_feeds' && c.args?.feedId === 42));
+      const fullResult = await api.syncLocalFeeds();
+      checkNew('(sync-light-13c) 无过滤参数调用全量同步返回结构化结果',
+        fullResult?.ok === true && fullResult?.pushed === 1);
       const callsBeforeBlank = S.invokeCalls.length;
       let blankError = null;
       try {

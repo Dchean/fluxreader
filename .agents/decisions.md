@@ -1,49 +1,28 @@
-# 拍板清单（产品死规矩 + 架构边界）
+> **写入契约**：本页严格二分维护「永久产品与交互红线」与「当前架构与技术契约」，是数据兼容基线与稳定契约的唯一事实源；修改红线须用户拍板，未切轨路径须紧邻标注 `[目标]`。
 
-每条 2~4 行大白话；关联源码路径可直接跳。源码顶部路标**在后续实际修改对应文件时补入**。
+# 拍板清单
 
-## A. 产品 / 界面红线（拍过板，不许被半成品代码反向抹掉）
+## 一、永久产品与交互红线
 
-1. **对比度不能降。** 普通文字 ≥4.5:1，图标/大字 ≥3:1；深色 accent 兼作前景与白字按钮底时单值无法双向达标，只按图形口径验前景，**不得降阈值关问题**。→ `src/styles/tokens.css`
-2. **列表宽度 280–420px，一个口径。** 三栏是 `260px / clamp(280px, min(--list-width,37vw), 420px) / 1fr`；放到 560 会把 980 视口阅读列压到 160。写入校验、拖拽夹取与 CSS clamp 现已同源（`LIST_WIDTH_RANGE`）；后端 `validate_app_setting` 的 `listWidth` 上限同为 420（同步/恢复的越界值在写边界被拒），历史越界值仍在读边界归一、不静默丢弃。→ `src/styles/base.css`、`src/store/settingsValidation.ts`、`src-tauri/src/db/settings.rs`
-3. **J/K 五布局统一"选中驱动焦点"。** 卡片加 `aria-current` + `.active-selected`；卡被筛掉时只在焦点落 BODY 时迁到同下标，不抢侧栏/筛选焦点。→ `src/components/Timeline.tsx`
-4. **Space 让路优先级：原生控件 > 播放器 > 卡片。** 让路白名单刻意不含 `[role=button]`。→ `src/components/shortcutYield.ts`
-5. **返回位置按「条目 ID + filterKey + 卡内偏移」记账。** 属性刷新 / 切回缓存 / 关阅读器是三条独立 nonce，不能合并成一条。→ `src/lib/readingPosition.ts`
-6. **文案先答"现在能做什么"。** 技术边界折叠；墓碑/label/no-op 改写成后果句；成功态交给可见界面，低价值 toast 清零。→ `src/lib/copyPolicy.ts`
-7. **带动作的 toast 必须同登记错误中心。** 上限 20 条、24h 惰性 TTL、不写盘；重试打的是失败时的目标，不是"当前对象"。→ `src/components/ErrorCenter.tsx`
-8. **播放器 `applyMediaAction` 是目标态语义**，只有 toggle 才切换；社交折叠固定外高、画廊按列取可见窗口。→ `src/components/PlayerBar.tsx`、`src/components/GalleryLayout.ts`
+- **对比度底线不降**：普通文字至少 4.5:1，图形与大字至少 3:1；深色 accent 兼作前景与按钮底时按图形前景口径验证，绝不降阈值关问题。入口：`src/styles/tokens.css`、`tools/check-theme-contrast.mjs`。
+- **列表宽度唯一口径（280–420px）**：三栏骨架为 `260px / clamp(280px, min(--list-width, 37vw), 420px) / 1fr`；写入校验、拖拽夹取与 CSS 共享同一整数区间 `[280, 420]`。入口：`src/App.module.css`、`src/components/Timeline.module.css`、`src/store/settingsValidation.ts`、`src-tauri/src/storage/repo/settings.rs`、`src-tauri/src/contract/settings.rs`。
+- **五布局与键盘交互语义**：保留成熟三栏骨架与五种布局（`article` / `social` / `image` / `podcast` / `notification`），不另做静态原型直接工程落地；J/K 在五布局中以选中项驱动焦点（`aria-current` + `.active-selected`），筛选后仅在焦点位于正文时迁移、不抢侧栏或筛选焦点；Space 让路顺序固定为 `原生控件 > 播放器 > 卡片`（让路白名单不含 `[role=button]`）。入口：`src/components/Timeline.tsx`、`src/components/shortcutYield.ts`。
+- **浮层、IME 与关闭询问防误触**：输入法合成期（`isComposing` 或 `keyCode === 229`）按 Escape 绝不关闭浮层；首次关闭询问弹窗（`CloseAskDialog`）点遮罩或按 Esc 仅取消本次询问（不隐藏、不退出、不写 `remember`），唯独显式按钮提交关闭动作；全部 15 类浮层统一经 `src/ui/overlayStack.ts` 按 16 档单调层级（`src/styles/tokens/layers.css`）派发顶层 Escape。
+- **返回位置与三条独立 nonce**：返回位置按「条目 ID + `filterKey` + 卡内偏移」记账（画廊布局豁免）；属性刷新、切回缓存与关闭阅读器使用三条独立 nonce，禁止合并。入口：`src/lib/readingPosition.ts`。
+- **滚出标读门控与阅读会话稳定**：`ReadingSession` 锁定当前查询成员、顺序与本地自然日，后台同步不插队重排；滚出标读须同时满足真实用户滚动手势、处于程序性滚动 150ms 抑制窗外且 `startIndex` 单调递增。入口：`src/store/readingSession.ts`、`src/components/scrollAwayRead.ts`。
+- **文案与错误中心**：文案先答「现在能做什么」，技术边界折叠为用户后果句；带动作的 toast 必须同步登记错误中心（上限 20 条、24h 惰性 TTL、不写盘，重试作用于失败时的目标）。入口：`src/lib/copyPolicy.ts`、`src/components/ErrorCenter.tsx`。
+- **媒体与布局形态**：播放器 `applyMediaAction` 为目标态幂等语义，仅 `toggle` 才翻转；社交卡片折叠保持固定外高；画廊按每列独立二分取视口并集计算可见窗口。入口：`src/components/PlayerBar.tsx`、`src/components/GalleryLayout.ts`。
+- **AI 零预设零探测与不入全文搜索**：AI 只支持 OpenAI 兼容协议，Base URL / Key / 模型由用户配置，模型为空零请求、启动零探测；AI 摘要、译文与分段绝不纳入全文搜索（`articles_fts` 仅索引文章与正文），凭据/AI 配置/AI 产物绝不进入便携备份。入口：`src-tauri/src/ai.rs`、`src-tauri/src/storage/schema.sql`。
+- **可渲染 HTML 安全单口径与外链边界**：可渲染 HTML 唯一经 `src-tauri/src/sanitize.rs::sanitize` 处理，**写入口（传入文章 `base_url`）与读边界共用**，严禁属性串拼接标签；`sanitize.rs::IFRAME_HOSTS` 与 `src-tauri/tauri.conf.json` 的 `frame-src` 必须同步修改；外链唯一经 `src/lib/external.ts::openExternalWithFeedback` 且仅放行 HTTP/HTTPS；主页面仅放行应用 origin，开发态 `tauri::is_dev()` 为真时可另放行回环 dev origin；主窗口 `visible: false` 由 `src-tauri/src/window_startup.rs::restore_and_show` 隐藏态恢复几何后再首显。
+- **凭据失败关闭与数据保护**：Windows DPAPI 加解密失败一律返回 `Err`，绝不回退明文，读取错误不等于未配置，敏感键禁止走通用设置 IPC；WebDAV 持续同步已物理清退，远端同步仅保留 Google Reader 与 Fever；空资料库提供 4 路引导（添加源 / 导入 OPML / 连接同步服务 / 从 `.flxb` 便携备份恢复，入口 `src/components/timeline/TimelineEmptyGuide.tsx`）。入口：`src-tauri/src/credentials.rs`、`src-tauri/src/navigation.rs`。
 
-## B. 数据安全与边界红线
+## 二、当前架构与技术契约
 
-1. **可渲染 HTML 只有 `sanitize()` 一个口径**，写入口与读边界共用；只做元素级替换与属性赋值，绝不把属性串 format 成标签。→ `src-tauri/src/sanitize.rs`
-2. **DPAPI 加解密失败一律 Err，不写明文；读取错误 ≠ 未配置。** 账号保存/断开的 purge + 配置同一短事务。→ `src-tauri/src/credentials.rs`
-3. **快照 `VACUUM INTO` → `.partial` → quick_check → 原子改名**，保留 10 份；不做应用内覆盖式恢复。→ `src-tauri/src/db/backup.rs`
-4. **便携 v4：预览验全容器摘要，恢复单事务替换**并重生成 actor/主键高水位、清凭据与运行队列。→ `src-tauri/src/local_sync/backup.rs`
-5. **分类墓碑按 `account_key` 写入/回收**，空 key 全局生效；读取失败就失败关闭、跳过导入。→ `src-tauri/src/db/folders.rs`
-6. **外链只经 `openExternalWithFeedback`，仅 HTTP/HTTPS**；主页面只放行应用 origin（**开发态另放行回环 dev origin**）。**红线原文见 `AGENTS.md` 全局红线 7，此处只描述实现落点。** → `src/lib/external.ts`、`src-tauri/src/navigation.rs`
-7. **预算不放大：** 图片抓取/IPC/在途预留各 25 MiB、抓取路径 16 MiB；WebDAV XML 与批 256 KiB、单次 get ≤4 MiB；本地正文 32 MiB。→ `docs/contracts.md` 的预算行
-8. **AI 只用 OpenAI 兼容协议。** Base URL / Key / 模型由用户填；**不预填默认模型、不探测端点**，模型为空则零请求。→ `src-tauri/src/ai.rs`
-9. **URL 归一化只做无损压缩。** `query` 含无法解码为 UTF-8 的百分号字节（老站点 GBK 链接）时**不重建该 query**、保留原始字节：`form_urlencoded` 解码会把 `%FF` 与 `%FE` 都换成同一个 U+FFFD，两篇不同文章因此会被判成一篇；scheme/host/path 归一照旧。→ `src-tauri/src/db/url_norm.rs`
-
-## C. 架构契约单点（改一处必须同步的面）
-
-1. **阅读中成员与顺序不变。** `ReadingSession` 捕获一次查询的完整有序 ID，后台同步不插入新成员、不重排。→ `src/store/readingSession.ts`
-2. **乐观写入按条目 × 字段版本**（`${id}|${field}`）；回滚要凭据匹配且不推进版本。→ `src/store/internals.ts`
-3. **同步冲突方向单点定义**，并守住"失败不是空集合"。→ `src-tauri/src/sync/conflict_policy.rs`
-4. **订阅写回 outbox**：合并同账号同 URL、未发送链保留链起点、账号屏障、`local_only` 终态；**入队三步在 `with_write_savepoint` 内原子**（替换旧意图 → 清兼容 `add_feed` → 写新意图，中途失败整体回退）。→ `src-tauri/src/db/outbox.rs`
-5. **AI 三层策略唯一 resolver `selectFeedConfig`**（布局/组/源）。→ `src/store/selectors.ts::selectFeedConfig`；它末尾调 `resolveAiPolicy(...)`，解析内核在 `src/store/aiPolicy.ts`
-6. **写事务入口 `db::write_transaction`（IMMEDIATE）+ `db/writer.rs` FIFO**：多语句业务事务走它；**单语句写直接取 `db::writer_guard`，与 `write_transaction` 共用同一 `acquire` FIFO 准入**；纯读、WAL 快照与 TEMP 准备不排队。锁序固定 业务锁 → writer。**红线原文见 `AGENTS.md` 全局红线 5，此处只描述实现落点。** → `src-tauri/src/db/writer.rs`
-7. **同步三通道 Content → State → Push**，每类一个运行操作；会话缓存单槽 `account_key + generation`。→ `src-tauri/src/sync/runtime.rs`
-8. **全刷 single-flight + 90s footprint + `fetch_generation` CAS**，抓取名与自定义名分域。→ `src-tauri/src/scheduler.rs`
-9. **正文/AI 实体缓存 = 内容身份 + 2000 项 LRU + contentRevision 戳。** → `src/store/bodyCache.ts`
-10. **同步投影的设置写边界复核。** `p/*` 的 Set 在 `apply_projection` 落库前复跑 `validate_setting`（与解析层同一口径）：非法值拒绝该键并记诊断，不静默夹到合法范围。→ `src-tauri/src/local_sync/database.rs`
-11. **正文清理失败必须可见。** 连续 3 次失败登记 `retention_last_failure` 并发 `retention-error`；成功一轮清标记并发 `retention-recovered`；设置页「正文保留」卡片显示失败并可「立即重试」（`retention_health` / `retention_retry`）。→ `src-tauri/src/db/body_retention.rs`、`src/components/settings/CacheCleanupSection.tsx`
-
-## D. 仍有效的流程铁律
-
-- 证据五要素：基线 SHA、命令、输入、结果、性质（运行 / 静态 / 未验证）。缺一只是线索。
-- 独立审计者只读、只交报告；登记由实现者或其指定登记者做。
-- 同类方法连败两次，带证据换方法，不反复试错。
-- **不得为变绿删测试、加 `#[ignore]` 或放宽断言。**
-- 发布说明只取 tag 附注，且只接受 tag ref；不改历史 tag 附注。
-- 文档不写行号（用"文件 + 符号名"或 `<a id>` 锚）。
+- **2.0 数据格式代际与兼容基线（已拍板清零）**：用户已拍板**完全不考虑旧库（`fluxreader.db` / `fluxreader-v2.db`）、旧便携包（`.flxb` v4）及旧明文凭据的向下兼容**，不编写任何旧格式兼容垫片或自动迁移逻辑。2.0 生产目标库为独立文件 `fluxreader-v3.db`（`PRAGMA application_id = 1179796019`、`user_version = 1`），遇到旧库或结构损坏在写入前只读拒绝并报错 `unsupportedDatabase`；本机既有 `%APPDATA%\com.fluxreader.app\fluxreader.db` 文件不作主动删除，开发与测试一律在 `.dev-data/` 或 `FLUXREADER_DATA_ROOT` 物理隔离。入口：`src-tauri/src/storage/connection.rs`、`src-tauri/src/storage/schema.sql`。
+- **便携备份 `.flxb` v5 与本机快照**：`.flxb` v5（`FLUXREADER-BK5`）预览校验整包 SHA-256，恢复校验摘要防过期并在单个 `write_transaction` 内清空重建、递增 `sync_generation` 与 `fetch_generation`、保留本机 device 设置（`autoStart` / `closePromptShown`）并降级同步账号为无密码待确认建议，失败整体回滚；Windows 预览与恢复须持只读共享文件锁（`share_mode(1)`）。本机故障快照走 `VACUUM INTO` → `.partial` → `quick_check` → 原子改名，保留 10 份，不做应用内覆盖式恢复。入口：`src-tauri/src/services/portable.rs`、`src-tauri/src/storage/backup.rs`、`docs/backup.md`。
+- **写入串行、FIFO 锁序与硬预算**：多语句业务事务只走 `write_transaction`（`BEGIN IMMEDIATE`），单语句写走 `writer_guard`，共用进程级 FIFO 准入与 fail-closed 恢复保护，锁序固定 `业务锁 → writer` 且不跨 `await` 持锁。容量与时间预算收口于 `src-tauri/src/contract/limits.rs`（图片抓取/IPC 25 MiB、在途并发 4、Feed 收体 16 MiB、本地正文 32 MiB、AI 摘要输入 64 KiB、分段 8192 B、会话缓存 600s、推送防抖 800ms、快照保留 10 份、诊断日志 256 KiB × 3、关闭确认 10s、退出排空 3s），不得无据放大。
+- **同步协议、冲突单点与双向对齐目标**：同步冲突方向唯一定义在 `src-tauri/src/sync/conflict_policy.rs`，守住「缺字段或拉取失败 ≠ 空集合」与 ACK 写后按目标 ID 读回验证；三通道 `Content → State → Push` 配单槽会话缓存（`account_key + generation`，10 分钟 TTL，401/403 单次重建重试）；端点自适应 `src-tauri/src/endpoint_resolve.rs` 仅在返回 `404` 时顺延下一候选；429/503 Retry-After 冷却按 origin 返回可重试错误码 `rateLimited`；断连单事务清远端数据并保留本地直连数据。R1 已落地 `src-tauri/src/sync/providers/` 与 `src-tauri/src/sync/reconciler.rs` 执行 L1–L4 双向分层对齐（L2 仅 GUID 唯一、L3 链接候选+7d/48h 窗+双边异 GUID 拒并、L4 Unicode 字符数 ≥4 标题+URL 守卫；Readability 绝对优先 + `display_origin` 跨源滞回防乒乓；抢先意图 `awaiting_binding → pending` 自动升格），全局默认 `syncMode = follow_remote`，未绑定远端源禁止选 `fetch_policy = remote`（表级 CHECK + 仓储双重封死），切流后退役 `SAME_RSS_GROUP`。
+- **订阅写回 outbox、分类墓碑与全刷守卫**：`subscription_outbox` 按账号隔离合并同 URL、保留未发送链起点、`local_only` 终态，入队三步在 `with_write_savepoint` 内原子成立；分类与订阅墓碑按 `account_key` 隔离，读取失败按失败关闭跳过导入；全刷维持 single-flight + 90s footprint + `fetch_generation` CAS，失败退避固定 `5 / 5 / 30 / 120 分钟` 阶梯。入口：`src-tauri/src/storage/repo/outbox.rs`、`src-tauri/src/storage/repo/feeds.rs`、`src-tauri/src/scheduler.rs`。
+- **URL 无损规范化与全文提取降级**：URL 归一化遇到无法解码为 UTF-8 的百分号字节时保留原始 query 字节不做替换符塌缩；全文提取 `src-tauri/src/extraction.rs::degradation_reason` 按 UTF-8 字节数判空或 `< 80%` 原文长度时保留原正文并如实回报 `degraded: true`。入口：`src-tauri/src/storage/url_norm.rs`、`src-tauri/src/extraction.rs`。
+- **前端乐观并发、正文缓存与 AI 生命周期**：乐观读/藏按 `条目 × 字段版本 + 写前沿` 保护，回滚不推进版本；`src/store/bodyCache.ts` 维护 2000 项 LRU、清除态与 `contentRevision` 防旧回包复活；AI 三层策略唯一由 `src/store/selectors.ts::selectFeedConfig` 与 `src/store/aiPolicy.ts` 解析；AI 缓存由 `src-tauri/src/ai.rs::ai_cache_signature` 单点验签，前端 `selectAiProductState` 严格按 `generating → complete（必验签） → stale → partial → failed` 互斥求值；播客本地续播秒数 `last_playback`（设备态、不进便携备份）在 R2b 改走前端 `localStorage`（便携恢复时清空），消除播放期写库锁竞争。
+- **待确认连接建议、正文保留失败可见性与发布契约**：`src-tauri/src/connection_suggestion.rs` 的 `pending_connection_serial` 单调递增、清空只清内容不重置序号（防 ABA），激活走 `sync_save` version CAS；已读未收藏正文保留清理采用有界分片预算（64 扫 / 8 放 / 15ms，锁忙跳过，同步清理 `summary` 与 AI 缓存），连续 3 次失败登记告警并支持手动重试（`RETENTION_VISIBLE_FAILURE_COUNT = 3`）；发布说明唯一取自 `vX.Y.Z` annotated tag 附注，不改写历史 tag 与提交史。入口：`src-tauri/src/storage/repo/contents.rs`、`docs/release.md`。

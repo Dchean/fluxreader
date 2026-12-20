@@ -95,19 +95,29 @@ async function runMotionContractCheck(cdp, evidence, motion) {
   evidence.motionContracts[motion] = result;
   try {
     result.geometry = await evalValue(cdp, `(async () => {
+      const { default: sidebarStyles } = await import('/src/components/Sidebar.module.css');
+      const { default: timelineStyles } = await import('/src/components/Timeline.module.css');
       const fixture = document.createElement('div');
       fixture.id = 'ui-motion-contract';
       fixture.style.cssText = 'position:fixed;inset:0;z-index:999999;background:white;padding:20px;overflow:hidden';
-      fixture.innerHTML = '<div class="feed-leaf-item" data-id="motion-first"><button class="feed-leaf-select">First</button><span class="feed-leaf-actions"><button class="feed-row-act-btn" data-feed-action="refresh">R</button><button class="feed-row-act-btn" data-feed-action="edit">E</button></span></div>'
-        + '<div class="feed-leaf-item" data-id="motion-second"><button class="feed-leaf-select">Second</button><span class="feed-leaf-actions"><button class="feed-row-act-btn" data-feed-action="refresh">R</button><button class="feed-row-act-btn" data-feed-action="edit">E</button></span></div>'
-        + '<div class="timeline-virtual-wrap" style="height:1500px;width:500px;position:relative"><div class="timeline-virtual-item" style="transform:translateY(100px);height:100px;width:500px"></div></div>'
-        + '<div class="social-text collapsed">Margin</div><div data-motion-animation></div>'
+      const rowCls = sidebarStyles['feed-leaf-item'];
+      const selCls = sidebarStyles['feed-leaf-select'];
+      const actWrapCls = sidebarStyles['feed-leaf-actions'];
+      const actBtnCls = sidebarStyles['feed-row-act-btn'];
+      const vWrapCls = timelineStyles['timeline-virtual-wrap'];
+      const vItemCls = timelineStyles['timeline-virtual-item'];
+      const sTextCls = timelineStyles['social-text'];
+      const sColCls = timelineStyles['collapsed'];
+      fixture.innerHTML = '<div class="' + rowCls + '" data-feed-row="true" data-id="motion-first"><button class="' + selCls + '" data-feed-select="true">First</button><span class="' + actWrapCls + '" data-feed-actions="true"><button class="' + actBtnCls + '" data-feed-action="refresh">R</button><button class="' + actBtnCls + '" data-feed-action="edit">E</button></span></div>'
+        + '<div class="' + rowCls + '" data-feed-row="true" data-id="motion-second"><button class="' + selCls + '" data-feed-select="true">Second</button><span class="' + actWrapCls + '" data-feed-actions="true"><button class="' + actBtnCls + '" data-feed-action="refresh">R</button><button class="' + actBtnCls + '" data-feed-action="edit">E</button></span></div>'
+        + '<div class="' + vWrapCls + '" data-virtual-wrap="timeline" style="height:1500px;width:500px;position:relative"><div class="' + vItemCls + '" data-virtual-item="timeline" style="transform:translateY(100px);height:100px;width:500px"></div></div>'
+        + '<div class="' + sTextCls + ' ' + sColCls + '" data-social-text="true" data-collapsed="true">Margin</div><div data-motion-animation></div>'
         + '<style>@keyframes uiMotionContract { from { opacity:0 } to { opacity:1 } } [data-motion-animation].running { animation:uiMotionContract 1s linear }</style>';
       const previousFocus = document.activeElement;
       document.body.appendChild(fixture);
-      const row = fixture.querySelector('.timeline-virtual-item');
+      const row = fixture.querySelector('[data-virtual-item="timeline"]');
       const wrap = row.parentElement;
-      const text = fixture.querySelector('.social-text');
+      const text = fixture.querySelector('[data-social-text="true"]');
       const animated = fixture.querySelector('[data-motion-animation]');
       const inspect = (node) => {
         const css = getComputedStyle(node);
@@ -122,11 +132,12 @@ async function runMotionContractCheck(cdp, evidence, motion) {
       const before = { row:inspect(row), wrap:inspect(wrap), text:inspect(text) };
       row.style.transform='translateY(200px)';
       wrap.style.height='1600px';
-      text.classList.remove('collapsed');
+      text.classList.remove(sColCls);
+      text.removeAttribute('data-collapsed');
       animated.classList.add('running');
-      fixture.querySelector('.feed-leaf-select').focus();
+      fixture.querySelector('[data-feed-select="true"]').focus();
       return { before, after:{row:inspect(row),wrap:inspect(wrap),text:inspect(text),animation:inspect(animated)},
-        actions:[...fixture.querySelectorAll('[data-id="motion-first"] .feed-row-act-btn')].map(inspect) };
+        actions:[...fixture.querySelectorAll('[data-id="motion-first"] [data-feed-action]')].map(inspect) };
     })()`);
     assert.equal(result.geometry.after.row.transform, 'matrix(1, 0, 0, 1, 0, 200)', `[${motion}] 虚拟坐标必须同步发布`);
     assert.equal(result.geometry.after.wrap.height, '1600px', `[${motion}] 虚拟总高必须同步发布`);
@@ -137,7 +148,7 @@ async function runMotionContractCheck(cdp, evidence, motion) {
     for (let index = 0; index < 2; index += 1) {
       await pressBrowserKey(cdp, 'Tab', 'Tab', 9);
       result.tabs.push(await evalValue(cdp, `({
-        row:document.activeElement.closest('.feed-leaf-item')?.dataset.id,
+        row:document.activeElement.closest('[data-feed-row="true"]')?.dataset.id,
         action:document.activeElement.dataset.feedAction,
       })`));
     }
@@ -692,9 +703,9 @@ async function startBrowser(profileDir) {
 async function readBootstrapError(cdp) {
   try {
     return await evalValue(cdp, `(() => {
-      const node = document.querySelector('.bootstrap-error');
+      const node = document.querySelector('[data-bootstrap-error="true"]');
       if (!node) return null;
-      const text = node.querySelector('.bootstrap-error-text')?.textContent
+      const text = node.querySelector('[data-bootstrap-error-text="true"]')?.textContent
         ?? node.textContent
         ?? '';
       return text.trim().slice(0, 500) || '存在 .bootstrap-error，但无文本';
@@ -709,9 +720,9 @@ async function readStartupPageState(cdp) {
     return await evalValue(cdp, `({
       readyState: document.readyState,
       url: location.href,
-      root: !!document.querySelector('.app-root'),
-      splash: !!document.querySelector('.app-loading-splash'),
-      bootstrapError: !!document.querySelector('.bootstrap-error'),
+      root: !!document.querySelector('#appRoot'),
+      splash: !!document.querySelector('[data-loading-splash="true"]'),
+      bootstrapError: !!document.querySelector('[data-bootstrap-error="true"]'),
       bodyText: document.body.innerText.slice(0, 300),
       fault: window.__uiLayoutFault ? {
         scheduledAt: window.__uiLayoutFault.scheduledAt,
@@ -799,14 +810,17 @@ async function installStartupFault(cdp, delayMs) {
     setTimeout(() => {
       const error = document.createElement('div');
       error.className = 'bootstrap-error';
+      error.dataset.bootstrapError = 'true';
       const text = document.createElement('div');
       text.className = 'bootstrap-error-text';
+      text.dataset.bootstrapErrorText = 'true';
       text.textContent = '故障注入：启动失败（ui-layout）';
       error.appendChild(text);
       document.body.appendChild(error);
-      if (!document.querySelector('.app-loading-splash')) {
+      if (!document.querySelector('[data-loading-splash="true"]')) {
         const splash = document.createElement('div');
         splash.className = 'app-loading-splash';
+        splash.dataset.loadingSplash = 'true';
         splash.textContent = '故障注入：保留 splash';
         document.body.appendChild(splash);
       }
@@ -825,7 +839,7 @@ async function applyRuntimeMutation(cdp) {
       const NativeResizeObserver = window.ResizeObserver;
       window.ResizeObserver = class extends NativeResizeObserver {
         observe(target, options) {
-          if (target?.classList?.contains('social-text-inner')) return;
+          if (target?.matches?.('[data-social-text-inner]')) return;
           return super.observe(target, options);
         }
       };
@@ -833,8 +847,8 @@ async function applyRuntimeMutation(cdp) {
       const mediaEventNames = ['load', 'error', 'loadedmetadata', 'loadeddata', 'durationchange'];
       EventTarget.prototype.addEventListener = function (type, listener, options) {
         const isSocialMediaTarget = this instanceof Element
-          && (this.classList.contains('social-text-inner')
-            || this.closest('.social-text-inner') !== null);
+          && (this.matches('[data-social-text-inner]')
+            || this.closest('[data-social-text-inner]') !== null);
         if (isSocialMediaTarget
           && mediaEventNames.includes(type)
           && !listener?.__socialAuditRecorder) return;
@@ -845,9 +859,9 @@ async function applyRuntimeMutation(cdp) {
     return;
   }
   const css = MUTATION === 'no-social-clamp'
-    ? '.social-text.collapsed { max-height: none !important; -webkit-line-clamp: unset !important; overflow: visible !important; }'
+    ? '[data-social-text][data-collapsed="true"] { max-height: none !important; -webkit-line-clamp: unset !important; overflow: visible !important; }'
     : MUTATION === 'no-flex-shrink'
-      ? '.timeline-virtual-wrap, .gallery-masonry-grid { flex-shrink: 1 !important; }'
+      ? '[data-virtual-wrap] { flex-shrink: 1 !important; }'
       : null;
   if (!css) throw new Error(`未知 UI_LAYOUT_MUTATION：${MUTATION}`);
   await evalValue(cdp, `(() => {
@@ -890,7 +904,6 @@ async function installLayoutFixture(cdp) {
           title: def.layout + ' 条目 ' + String(index + 1).padStart(2, '0') + '：用于验证虚拟列表和底栏位置',
           snippet: '这是摘要文本，用来让卡片保持稳定高度。'.repeat(index % 6 === 0 ? 8 : 2),
           publishedAt: now - index * 60_000,
-          source: 'direct',
           isRead: index % 3 === 0,
           isStarred: index % 4 === 0,
           tags: [],
@@ -942,8 +955,8 @@ async function installLayoutFixture(cdp) {
 async function measureLayoutTop(cdp, layout) {
   return evalValue(cdp, `(() => {
     const scroller = document.querySelector('#timelineContentScroll');
-    const wrap = document.querySelector('.timeline-virtual-wrap, .gallery-masonry-grid');
-    const footer = document.querySelector('.timeline-load-more');
+    const wrap = document.querySelector('[data-virtual-wrap]');
+    const footer = document.querySelector('[data-load-more="true"]');
     const scrollerRect = scroller?.getBoundingClientRect();
     const wrapRect = wrap?.getBoundingClientRect();
     const footerRect = footer?.getBoundingClientRect();
@@ -964,7 +977,7 @@ async function measureLayoutTop(cdp, layout) {
       footerInScrollerViewport: footerRect && scrollerRect
         ? footerRect.top < scrollerRect.bottom && footerRect.bottom > scrollerRect.top
         : null,
-      mountedCards: document.querySelectorAll('.timeline-virtual-item, .gallery-virtual-item').length,
+      mountedCards: document.querySelectorAll('[data-virtual-item]').length,
     };
   })()`);
 }
@@ -982,7 +995,7 @@ async function scrollLayoutToBottom(cdp) {
       previous = scroller.scrollTop;
       if (stable >= 2) break;
     }
-    const footer = document.querySelector('.timeline-load-more');
+    const footer = document.querySelector('[data-load-more="true"]');
     const scrollerRect = scroller.getBoundingClientRect();
     const footerRect = footer?.getBoundingClientRect();
     return {
@@ -998,7 +1011,7 @@ async function scrollLayoutToBottom(cdp) {
         ? footerRect.top < scrollerRect.bottom && footerRect.bottom > scrollerRect.top
         : null,
       footerText: footer?.textContent ?? null,
-      mountedCards: document.querySelectorAll('.timeline-virtual-item, .gallery-virtual-item').length,
+      mountedCards: document.querySelectorAll('[data-virtual-item]').length,
     };
   })()`);
 }
@@ -1052,9 +1065,9 @@ async function runGalleryLoadingCheck(cdp, evidence, viewportLabel, media) {
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     window.__galleryReadAnchor = (id) => {
       const rootRect = root.getBoundingClientRect();
-      const cards = [...root.querySelectorAll('.gallery-virtual-item')].map((element) => {
+      const cards = [...root.querySelectorAll('[data-virtual-item="gallery"]')].map((element) => {
         const rect = element.getBoundingClientRect();
-        const card = element.querySelector('.gallery-card');
+        const card = element.querySelector('[data-card-layout="image"]');
         const image = element.querySelector('img');
         const imageRect = image?.getBoundingClientRect();
         return {
@@ -1130,7 +1143,7 @@ async function runGalleryLoadingCheck(cdp, evidence, viewportLabel, media) {
     await waitFor(cdp, `(() => {
     const root = document.querySelector('#timelineContentScroll');
     const bounds = root.getBoundingClientRect();
-    const visibleImages = [...root.querySelectorAll('.gallery-card img')].filter((image) => {
+    const visibleImages = [...root.querySelectorAll('[data-card-layout="image"] img')].filter((image) => {
       const rect = image.getBoundingClientRect();
       return rect.bottom > bounds.top && rect.top < bounds.bottom;
     });
@@ -1198,7 +1211,7 @@ async function runGalleryWindowCheck(cdp, evidence, viewportLabel) {
         }
         for(let frame=0;frame<12;frame++) await new Promise(requestAnimationFrame);
         const rect=root.getBoundingClientRect();
-        const cards=[...root.querySelectorAll('.gallery-virtual-item')].map((element)=>{
+        const cards=[...root.querySelectorAll('[data-virtual-item="gallery"]')].map((element)=>{
           const bounds=element.getBoundingClientRect();const target=element.querySelector('[data-card-index]');
           return {index:Number(element.dataset.index),lane:Number(element.dataset.galleryLane),top:bounds.top-rect.top,bottom:bounds.bottom-rect.top,height:bounds.height,tab:target?.tabIndex,decoded:element.querySelector('img')?.naturalWidth>0};
         });
@@ -1215,12 +1228,12 @@ async function runGalleryWindowCheck(cdp, evidence, viewportLabel) {
       assert.ok(sample.scrollWidth <= sample.clientWidth + 1, `[${viewportLabel}/${shape}] 不可横向溢出`);
       assert.equal(sample.cards.filter((card) => card.tab === 0).length, 1, `[${viewportLabel}/${shape}] 恰有一个Tab入口`);
     }
-    await evalValue(cdp, `document.querySelector('.timeline-control-bar button[title="将当前列表全部标为已读"]').focus({preventScroll:true})`);
+    await evalValue(cdp, `document.querySelector('[data-timeline-control-bar="true"] button[title="将当前列表全部标为已读"]').focus({preventScroll:true})`);
     const beforeTab = await evalValue(cdp, `(() => {
       const root=document.querySelector('#timelineContentScroll'),rect=root.getBoundingClientRect();
       const target=root.querySelector('[data-card-index][tabindex="0"]');
-      const card=target?.closest('.gallery-card');
-      const wrapper=target?.closest('.gallery-virtual-item');
+      const card=target?.closest('[data-card-layout="image"]');
+      const wrapper=target?.closest('[data-virtual-item="gallery"]');
       const bounds=wrapper?.getBoundingClientRect();
       return {
         scrollTop:root.scrollTop,
@@ -1238,7 +1251,7 @@ async function runGalleryWindowCheck(cdp, evidence, viewportLabel) {
     const keyboard = await evalValue(cdp, `(async()=>{
       for(let frame=0;frame<12;frame++) await new Promise(requestAnimationFrame);
       const root=document.querySelector('#timelineContentScroll'),rect=root.getBoundingClientRect();
-      const focused=document.activeElement,card=focused?.closest('.gallery-card'),bounds=focused?.getBoundingClientRect();
+      const focused=document.activeElement,card=focused?.closest('[data-card-layout="image"]'),bounds=focused?.getBoundingClientRect();
       return {id:card?.dataset.id,index:Number(focused?.dataset.cardIndex),top:bounds?.top-rect.top,bottom:bounds?.bottom-rect.top,scrollTop:root.scrollTop,clientHeight:root.clientHeight};
     })()`);
     runs.push({ shape, samples, beforeTab, keyboard });
@@ -1321,10 +1334,10 @@ async function runKeyboardA11yChecks(cdp, evidence, viewportLabel, media) {
       innerWidth,
       innerHeight,
       scrollWidth: document.documentElement.scrollWidth,
-      app: rect('.app-root'),
-      sidebar: rect('.sidebar'),
-      timeline: rect('.timeline-col'),
-      reader: rect('.reader-col'),
+      app: rect('#appRoot'),
+      sidebar: rect('[data-sidebar="true"]'),
+      timeline: rect('[data-timeline-col="true"]'),
+      reader: rect('[data-reader-col="true"]'),
     };
   })()`);
   result.responsiveGeometry = geometry;
@@ -1359,7 +1372,7 @@ async function runKeyboardA11yChecks(cdp, evidence, viewportLabel, media) {
         focusId: owner?.getAttribute?.('data-id') ?? null,
         focusTag: active?.tagName ?? null,
         ariaCurrent: active?.getAttribute?.('aria-current') ?? null,
-        selectedIds: [...document.querySelectorAll('.active-selected')].map((node) => node.getAttribute('data-id')),
+        selectedIds: [...document.querySelectorAll('[data-selected="true"]')].map((node) => node.getAttribute('data-id')),
         focusInViewport: rect ? rect.top < innerHeight && rect.bottom > 0 : null,
         focusTop: rect?.top ?? null,
         focusBottom: rect?.bottom ?? null,
@@ -1402,8 +1415,8 @@ async function runKeyboardA11yChecks(cdp, evidence, viewportLabel, media) {
   const migrationBefore = await evalValue(cdp, `window.__uiLayoutVisible().map(({ id, title }) => ({ id, title }))`);
   assert.ok(migrationBefore.length >= 2, `[${viewportLabel}] 收藏筛选夹具至少 2 条`);
   await evalValue(cdp, `(() => {
-    const card = document.querySelector('.social-card');
-    const star = card?.querySelector('.social-act-item.starred');
+    const card = document.querySelector('[data-card-layout="social"]');
+    const star = card?.querySelector('[data-social-star="starred"]');
     star?.focus();
     star?.click();
     return Boolean(star);
@@ -1445,7 +1458,7 @@ async function runKeyboardA11yChecks(cdp, evidence, viewportLabel, media) {
   const galleryMigrationBefore = await evalValue(cdp, `window.__uiLayoutVisible().map(({ id, title }) => ({ id, title }))`);
   assert.ok(galleryMigrationBefore.length >= 2, `[${viewportLabel}] 画廊收藏筛选夹具至少 2 条`);
   await evalValue(cdp, `(() => {
-    const star = document.querySelector('.gallery-card .gallery-meta button[title="取消收藏"]');
+    const star = document.querySelector('[data-card-layout="image"] [data-gallery-meta="true"] button[title="取消收藏"]');
     star?.focus();
     star?.click();
     return Boolean(star);
@@ -1472,7 +1485,7 @@ async function runKeyboardA11yChecks(cdp, evidence, viewportLabel, media) {
   await screenshot(cdp, path.join(EVIDENCE_DIR, `${viewportLabel}-focus-migration-gallery.png`));
 
   const sidebarStructure = await evalValue(cdp, `(() => {
-    const sidebar = document.querySelector('.sidebar');
+    const sidebar = document.querySelector('[data-sidebar="true"]');
     const nested = [];
     for (const button of sidebar?.querySelectorAll('button') ?? []) {
       if (button.parentElement?.closest('button, [role="button"]')) {
@@ -1489,7 +1502,7 @@ async function runKeyboardA11yChecks(cdp, evidence, viewportLabel, media) {
     `[${viewportLabel}] Sidebar 不再有 role=button 容器`);
 
   const sidebarObject = await cdp.send('Runtime.evaluate', {
-    expression: `document.querySelector('.sidebar')`,
+    expression: `document.querySelector('[data-sidebar="true"]')`,
     returnByValue: false,
   });
   assert.ok(sidebarObject.result.objectId, `[${viewportLabel}] Sidebar 应可查询 AX 树`);
@@ -1515,11 +1528,11 @@ async function runKeyboardA11yChecks(cdp, evidence, viewportLabel, media) {
       tag: node.tagName, id: node.id, className: node.className,
       role: node.getAttribute('role'), tabIndex: node.tabIndex,
       action: node.getAttribute('data-feed-action'), label: node.getAttribute('aria-label'),
-      rowId: node.closest('.feed-leaf-item')?.dataset.id ?? null,
+      rowId: node.closest('[data-feed-row="true"]')?.dataset.id ?? null,
     }) : null;
-    const row = document.querySelector('.feed-leaf-item[data-id]');
-    const select = row?.querySelector('.feed-leaf-select');
-    const actions = row?.querySelector('.feed-leaf-actions');
+    const row = document.querySelector('[data-feed-row="true"][data-id]');
+    const select = row?.querySelector('[data-feed-select="true"]');
+    const actions = row?.querySelector('[data-feed-actions="true"]');
     const beforeFocus = describe(document.activeElement);
     select?.focus();
     return {
@@ -1531,7 +1544,7 @@ async function runKeyboardA11yChecks(cdp, evidence, viewportLabel, media) {
       afterFocus: describe(document.activeElement),
       selectionFocused: document.activeElement === select,
       buttons: [...(row?.querySelectorAll('button') ?? [])].map(describe),
-      openOverlays: [...document.querySelectorAll('.modal-overlay.open')].map(describe),
+      openOverlays: [...document.querySelectorAll('[data-overlay-open="true"], .modal-overlay.open')].map(describe),
       visibility: actions ? getComputedStyle(actions).visibility : null,
       opacity: actions ? getComputedStyle(actions).opacity : null,
       transition: actions ? getComputedStyle(actions).transition : null,
@@ -1553,7 +1566,7 @@ async function runKeyboardA11yChecks(cdp, evidence, viewportLabel, media) {
         tag: active?.tagName ?? null, id: active?.id ?? null, className: active?.className ?? null,
         role: active?.getAttribute?.('role') ?? null, tabIndex: active?.tabIndex ?? null,
         action: active?.getAttribute?.('data-feed-action') ?? null,
-        rowId: active?.closest?.('.feed-leaf-item')?.dataset.id ?? null,
+        rowId: active?.closest?.('[data-feed-row="true"]')?.dataset.id ?? null,
       };
     })()`);
     await pressBrowserKey(cdp, 'Tab', 'Tab', 9);
@@ -1567,10 +1580,10 @@ async function runKeyboardA11yChecks(cdp, evidence, viewportLabel, media) {
         className: active?.className ?? null,
         role: active?.getAttribute?.('role') ?? null,
         tabIndex: active?.tabIndex ?? null,
-        rowId: active?.closest?.('.feed-leaf-item')?.dataset.id ?? null,
+        rowId: active?.closest?.('[data-feed-row="true"]')?.dataset.id ?? null,
         action: active?.getAttribute?.('data-feed-action') ?? null,
         label: active?.getAttribute?.('aria-label') ?? null,
-        visibility: getComputedStyle(document.querySelector('.feed-leaf-actions')).visibility,
+        visibility: getComputedStyle(document.querySelector('[data-feed-actions="true"]')).visibility,
       };
     })()`) });
   }
@@ -1581,14 +1594,14 @@ async function runKeyboardA11yChecks(cdp, evidence, viewportLabel, media) {
   await screenshot(cdp, path.join(EVIDENCE_DIR, `${viewportLabel}-sidebar-actions-tab.png`));
 
   await evalValue(cdp, `(async () => {
-    const row = document.querySelector('.feed-leaf-item[data-id]');
+    const row = document.querySelector('[data-feed-row="true"][data-id]');
     row?.scrollIntoView({ block: 'center' });
     await new Promise((resolve) => requestAnimationFrame(resolve));
     return Boolean(row);
   })()`);
   const paddingTarget = await evalValue(cdp, `(() => {
-    const row = document.querySelector('.feed-leaf-item[data-id]');
-    const select = row?.querySelector('.feed-leaf-select');
+    const row = document.querySelector('[data-feed-row="true"][data-id]');
+    const select = row?.querySelector('[data-feed-select="true"]');
     if (!row || !select) return null;
     const rowRect = row.getBoundingClientRect();
     const selectRect = select.getBoundingClientRect();
@@ -1695,7 +1708,7 @@ async function runKeyboardA11yChecks(cdp, evidence, viewportLabel, media) {
       },
       playerExpanded: false,
     });
-    return { feedId: document.querySelector('.feed-leaf-item[data-id]')?.getAttribute('data-id') ?? null };
+    return { feedId: document.querySelector('[data-feed-row="true"][data-id]')?.getAttribute('data-id') ?? null };
   })()`);
   assert.ok(playerProbe.feedId, `[${viewportLabel}] Space 探针需要订阅源行`);
   await waitFor(cdp, `(() => {
@@ -1707,7 +1720,7 @@ async function runKeyboardA11yChecks(cdp, evidence, viewportLabel, media) {
   result.spaceLocalMetadata = await evalValue(cdp, 'window.__uiLayoutReadSpaceState()');
 
   await evalValue(cdp, `(() => {
-    const button = document.querySelector('.sidebar-search-pill');
+    const button = document.querySelector('[data-search-pill="true"]');
     button?.focus();
     return Boolean(button);
   })()`);
@@ -1715,7 +1728,7 @@ async function runKeyboardA11yChecks(cdp, evidence, viewportLabel, media) {
   await delay(220);
   const searchAfterSpace = await evalValue(cdp, `(() => ({
     searchOpen: window.__uiLayoutStore.getState().searchOpen,
-    overlayOpen: Boolean(document.querySelector('.modal-overlay.open')),
+    overlayOpen: Boolean(document.querySelector('[data-overlay-open="true"], .modal-overlay.open')),
     isPlaying: window.__uiLayoutStore.getState().player.isPlaying,
   }))()`);
   assert.equal(searchAfterSpace.searchOpen, true, `[${viewportLabel}] Sidebar 搜索按钮 Space 应打开搜索`);
@@ -1726,9 +1739,9 @@ async function runKeyboardA11yChecks(cdp, evidence, viewportLabel, media) {
   await delay(180);
 
   const enterSelection = await evalValue(cdp, `(() => {
-    const primary = document.querySelector('.feed-leaf-item[data-id] .feed-leaf-select');
+    const primary = document.querySelector('[data-feed-row="true"][data-id] [data-feed-select="true"]');
     primary?.focus();
-    return primary?.closest('.feed-leaf-item')?.getAttribute('data-id') ?? null;
+    return primary?.closest('[data-feed-row="true"]')?.getAttribute('data-id') ?? null;
   })()`);
   await pressBrowserKey(cdp, 'Enter', 'Enter', 13, '\r');
   await delay(180);
@@ -1737,9 +1750,9 @@ async function runKeyboardA11yChecks(cdp, evidence, viewportLabel, media) {
 
   const spaceSelection = await evalValue(cdp, `(() => {
     window.__uiLayoutStore.setState({ activeFeedFilter: 'all' });
-    const primary = document.querySelector('.feed-leaf-item[data-id] .feed-leaf-select');
+    const primary = document.querySelector('[data-feed-row="true"][data-id] [data-feed-select="true"]');
     primary?.focus();
-    return primary?.closest('.feed-leaf-item')?.getAttribute('data-id') ?? null;
+    return primary?.closest('[data-feed-row="true"]')?.getAttribute('data-id') ?? null;
   })()`);
   await pressBrowserKey(cdp, ' ', 'Space', 32);
   await delay(220);
@@ -1750,7 +1763,7 @@ async function runKeyboardA11yChecks(cdp, evidence, viewportLabel, media) {
     `[${viewportLabel}] 源行主选择 Space 不得切换播放`);
 
   await evalValue(cdp, `(() => {
-    document.querySelector('.feed-leaf-item[data-id] [data-feed-action="refresh"]')?.focus();
+    document.querySelector('[data-feed-row="true"][data-id] [data-feed-action="refresh"]')?.focus();
     return true;
   })()`);
   await pressBrowserKey(cdp, ' ', 'Space', 32);
@@ -1765,7 +1778,7 @@ async function runKeyboardA11yChecks(cdp, evidence, viewportLabel, media) {
     `[${viewportLabel}] 刷新按钮 Space 不得切换播放`);
 
   await evalValue(cdp, `(() => {
-    document.querySelector('.feed-leaf-item[data-id] [data-feed-action="edit"]')?.focus();
+    document.querySelector('[data-feed-row="true"][data-id] [data-feed-action="edit"]')?.focus();
     return true;
   })()`);
   await pressBrowserKey(cdp, ' ', 'Space', 32);
@@ -1802,10 +1815,11 @@ async function runKeyboardA11yChecks(cdp, evidence, viewportLabel, media) {
     playerActive: window.__uiLayoutStore.getState().player.isActive,
     focusTag: document.activeElement?.tagName ?? null,
     focusClass: document.activeElement?.className ?? null,
+    focusIsArticleCard: document.activeElement?.getAttribute('data-card-layout') === 'article',
   }))()`);
   result.cardSpace = { ...cardSpace, observation: await evalValue(cdp, 'window.__uiLayoutReadSpaceState()') };
   await evalValue(cdp, 'window.__uiLayoutStopSpaceTrace?.()');
-  assert.match(String(cardSpace.focusClass), /article-card/,
+  assert.equal(cardSpace.focusIsArticleCard, true,
     `[${viewportLabel}] 卡片 Space 探针应聚焦在文章卡`);
   assert.equal(cardSpace.isPlaying, true,
     `[${viewportLabel}] 卡片焦点上的 Space 仍应切换播放`);
@@ -1854,9 +1868,9 @@ async function runKeyboardA11yChecks(cdp, evidence, viewportLabel, media) {
     };
     return {
       innerWidth,
-      modal: rect('.settings-modal'),
-      sidebar: rect('.settings-sidebar'),
-      pane: rect('.settings-content-pane'),
+      modal: rect('[data-settings-modal="true"]'),
+      sidebar: rect('[data-settings-sidebar="true"]'),
+      pane: rect('[data-settings-content="true"]'),
       bodyOverflow: getComputedStyle(document.body).overflow,
     };
   })()`);
@@ -1872,11 +1886,11 @@ async function runKeyboardA11yChecks(cdp, evidence, viewportLabel, media) {
   result.settingsGeometry = settingsGeometry;
 
   const settingsAx = {};
-  for (const tab of ['general', 'appearance', 'reading', 'feeds', 'ai', 'sync', 'shortcuts', 'about']) {
+  for (const tab of ['general', 'reading', 'feeds', 'sync', 'ai', 'about']) {
     await evalValue(cdp, `window.__uiLayoutStore.getState().switchSettingsTab(${JSON.stringify(tab)})`);
     await delay(220);
     const paneObject = await cdp.send('Runtime.evaluate', {
-      expression: `document.querySelector('.modal-overlay.open .settings-content-pane')`,
+      expression: `document.querySelector('[data-overlay-open="true"] [data-settings-content="true"]')`,
       returnByValue: false,
     });
     const objectId = paneObject.result.objectId;
@@ -1884,7 +1898,7 @@ async function runKeyboardA11yChecks(cdp, evidence, viewportLabel, media) {
     const tree = await cdp.send('Accessibility.queryAXTree', { objectId });
     const controls = [];
     for (const node of tree.nodes.filter((item) => !item.ignored
-      && ['checkbox', 'slider', 'textbox', 'combobox', 'searchbox'].includes(item.role?.value))) {
+      && ['checkbox', 'switch', 'slider', 'textbox', 'combobox', 'searchbox'].includes(item.role?.value))) {
       const role = node.role?.value;
       const name = String(node.name?.value ?? '').replace(/\s+/g, ' ').trim();
       let currentValue = String(node.value?.value ?? '').trim();
@@ -1896,7 +1910,7 @@ async function runKeyboardA11yChecks(cdp, evidence, viewportLabel, media) {
         const valueResult = await cdp.send('Runtime.callFunctionOn', {
           objectId: controlObjectId,
           functionDeclaration: `function () {
-            const label = this.querySelector?.('.flux-dropdown-label');
+            const label = this.querySelector?.('[data-dropdown-label], .flux-dropdown-label');
             if (label) return (label.textContent ?? '').trim();
             if (this.tagName === 'SELECT') return (this.selectedOptions?.[0]?.textContent ?? '').trim();
             return (this.textContent ?? '').trim();
@@ -2004,7 +2018,6 @@ async function installSocialFixture(cdp, baseId, mediaBaseUrl) {
           : '短摘要：正文是否含图与折叠外高无关。',
         imageUrl: kind === 'image' ? svg(800, 1100) : null,
         publishedAt: now - index * 60_000,
-        source: 'direct',
         isRead: index % 2 === 1,
         isStarred: true,
         tags: [],
@@ -2032,25 +2045,34 @@ async function installSocialFixture(cdp, baseId, mediaBaseUrl) {
       window.__socialAudit.apiCalls.getArticlesResolvedAt = performance.now();
       return ids.map((id) => ({
         id,
-        feed_id: -1,
+        feedId: -1,
         title: '社交条目',
         author: 'Sam Altman',
         snippet: 'snippet',
-        image_url: null,
-        enclosure_url: null,
-        enclosure_mime: null,
-        duration_sec: null,
-        ai_summary: null,
-        source: 'direct',
-        published_at: new Date(now).toISOString(),
-        is_read: false,
-        is_starred: true,
+        imageUrl: null,
+        galleryFirstImageUrl: null,
+        imageCount: 0,
+        mediaRevision: 0,
+        retained: true,
+        bodyMissing: false,
+        images: [],
+        enclosureUrl: null,
+        enclosureMime: null,
+        durationSec: null,
+        aiSummary: null,
+        firstSource: 'direct',
+        displayOrigin: 'direct',
+        remoteId: null,
+        publishedAt: new Date(now).toISOString(),
+        publishedAtSource: 'feed',
+        isRead: false,
+        isStarred: true,
         url: 'https://example.invalid/article/' + id,
-        content_html: bodyOf(kindOf(id)),
-        translated_content: '',
-        fulltext_extracted: false,
-        content_id: id,
-        content_revision: 1,
+        contentHtml: bodyOf(kindOf(id)),
+        translatedContent: '',
+        fulltextExtracted: false,
+        contentId: id,
+        contentRevision: 1,
       }));
     };
     const rectOf = (rect) => rect ? {
@@ -2063,7 +2085,7 @@ async function installSocialFixture(cdp, baseId, mediaBaseUrl) {
       if (!rect || !rect.width || !rect.height) return false;
       const centerX = rect.x + rect.width / 2;
       const centerY = rect.y + rect.height / 2;
-      return [...document.querySelectorAll('.social-text-inner')].some((node) => {
+      return [...document.querySelectorAll('[data-social-text-inner="true"]')].some((node) => {
         const bodyRect = node.getBoundingClientRect();
         return centerX >= bodyRect.left && centerX <= bodyRect.right
           && centerY >= bodyRect.top && centerY <= bodyRect.bottom;
@@ -2077,7 +2099,7 @@ async function installSocialFixture(cdp, baseId, mediaBaseUrl) {
           return {
             node: source.node ? (source.node.className || source.node.nodeName) : null,
             insideSocialBody: source.node instanceof Element
-              ? Boolean(source.node.closest('.social-text-inner'))
+              ? Boolean(source.node.closest('[data-social-text-inner="true"]'))
               : centerInsideSocialBody(currentRect) || centerInsideSocialBody(previousRect),
             previousRect,
             currentRect,
@@ -2098,8 +2120,7 @@ async function installSocialFixture(cdp, baseId, mediaBaseUrl) {
         if (record.type !== 'attributes' || record.attributeName !== 'style') continue;
         const target = record.target;
         if (!(target instanceof HTMLElement)) continue;
-        if (!target.classList.contains('timeline-virtual-item')
-          && !target.classList.contains('timeline-virtual-wrap')) continue;
+        if (!target.matches('[data-virtual-item="timeline"], [data-virtual-wrap="timeline"]')) continue;
         if (window.__socialAudit.styleMutations.length >= 5000) return;
         window.__socialAudit.styleMutations.push({
           t,
@@ -2161,7 +2182,7 @@ async function installSocialFixture(cdp, baseId, mediaBaseUrl) {
     const scanMediaRecorder = (root = document) => {
       if (root instanceof HTMLImageElement || root instanceof HTMLVideoElement) attachMediaRecorder(root);
       if (!(root instanceof Document) && !(root instanceof Element)) return;
-      for (const node of root.querySelectorAll('.social-text-inner img, .social-text-inner video')) {
+      for (const node of root.querySelectorAll('[data-social-text-inner="true"] img, [data-social-text-inner="true"] video')) {
         attachMediaRecorder(node);
       }
     };
@@ -2190,16 +2211,16 @@ async function installSocialFixture(cdp, baseId, mediaBaseUrl) {
 
     const inspectCard = (outer) => {
       const inner = outer.firstElementChild;
-      const text = inner?.querySelector('.social-text');
-      const textInner = text?.querySelector('.social-text-inner');
+      const text = inner?.querySelector('[data-social-text="true"]');
+      const textInner = text?.querySelector('[data-social-text-inner="true"]');
       const textRect = text?.getBoundingClientRect();
       const textInnerRect = textInner?.getBoundingClientRect();
       const image = text?.querySelector('img');
       const imageRect = image?.getBoundingClientRect();
       const video = text?.querySelector('video');
       const videoRect = video?.getBoundingClientRect();
-      const button = inner?.querySelector('.social-expand-btn');
-      const slot = inner?.querySelector('.social-expand-slot');
+      const button = inner?.querySelector('[data-social-expand-btn="true"]');
+      const slot = inner?.querySelector('[data-social-expand-slot="true"]');
       const slotRect = slot?.getBoundingClientRect();
       const computed = text ? getComputedStyle(text) : null;
       const rect = outer.getBoundingClientRect();
@@ -2236,7 +2257,7 @@ async function installSocialFixture(cdp, baseId, mediaBaseUrl) {
         cardStyleHeight: inner?.style.height ?? null,
         innerHeight: textInnerRect?.height ?? null,
         contentChars: text?.textContent?.length ?? 0,
-        placeholder: inner?.querySelector('.hydrate-placeholder')?.textContent ?? null,
+        placeholder: inner?.querySelector('[data-hydrate-placeholder="true"]')?.textContent ?? null,
         imageSrcScheme: mediaSrcScheme(imageSrc),
         imageSrcPath: mediaSrcPath(imageSrc),
         imageComplete: image?.complete ?? null,
@@ -2263,11 +2284,11 @@ async function installSocialFixture(cdp, baseId, mediaBaseUrl) {
       };
     };
 
-    window.__socialAudit.capturePlaceholder = () => [...document.querySelectorAll('.timeline-virtual-item')]
+    window.__socialAudit.capturePlaceholder = () => [...document.querySelectorAll('[data-virtual-item="timeline"]')]
       .map(inspectCard);
     const snapshot = () => {
       const scroller = document.querySelector('#timelineContentScroll');
-      const cards = [...document.querySelectorAll('.timeline-virtual-item')].map(inspectCard);
+      const cards = [...document.querySelectorAll('[data-virtual-item="timeline"]')].map(inspectCard);
       let overlapCount = 0;
       const ordered = [...cards].sort((left, right) => left.top - right.top);
       for (let index = 1; index < ordered.length; index++) {
@@ -2294,7 +2315,7 @@ async function installSocialFixture(cdp, baseId, mediaBaseUrl) {
       window.__socialAudit.samples.push(snapshot());
     };
     const getVirtualItem = (index) => document.querySelector(
-      '.timeline-virtual-item[data-index="' + index + '"]'
+      '[data-virtual-item="timeline"][data-index="' + index + '"]'
     );
     const scrollToIndex = async (index) => {
       const scroller = document.querySelector('#timelineContentScroll');
@@ -2328,16 +2349,16 @@ async function installSocialFixture(cdp, baseId, mediaBaseUrl) {
       /* 视频在滚动/虚拟项复用后可能重新触发 poster/metadata；先等目标视频
          回到可测量状态，并等 poster 高度连续两次取样稳定，避免展开动作
          与迟到的媒体解码叠在同一段逐帧采样里。 */
-      if (item.querySelector('.social-text-inner video')) {
+      if (item.querySelector('[data-social-text-inner="true"] video')) {
         const deadline = performance.now() + 15000;
         let stableVideoHeight = null;
         let settled = false;
         while (performance.now() < deadline) {
           const current = getVirtualItem(index);
-          const currentVideo = current?.querySelector('.social-text-inner video');
+          const currentVideo = current?.querySelector('[data-social-text-inner="true"] video');
           const videoHeight = currentVideo?.getBoundingClientRect().height ?? 0;
           if (currentVideo?.readyState >= 1
-            && current?.querySelector('.social-expand-btn')
+            && current?.querySelector('[data-social-expand-btn="true"]')
             && videoHeight > 500
             && stableVideoHeight != null
             && Math.abs(videoHeight - stableVideoHeight) < 0.5) {
@@ -2349,14 +2370,14 @@ async function installSocialFixture(cdp, baseId, mediaBaseUrl) {
         }
         if (!settled) {
           const current = getVirtualItem(index);
-          const currentVideo = current?.querySelector('.social-text-inner video');
+          const currentVideo = current?.querySelector('[data-social-text-inner="true"] video');
           throw new Error(
             '视频在展开前未完成 poster/元数据布局: readyState=' + (currentVideo?.readyState ?? 'null')
             + ', height=' + (currentVideo?.getBoundingClientRect().height ?? 'null')
           );
         }
       }
-      const card = item.querySelector('.social-card');
+      const card = item.querySelector('[data-card-layout="social"]');
       if (!card) throw new Error('目标社交卡未挂载: ' + index);
       const id = card.dataset.id;
       const cardState = () => {
@@ -2365,7 +2386,7 @@ async function installSocialFixture(cdp, baseId, mediaBaseUrl) {
       };
       const findButton = () => {
         const current = getVirtualItem(index);
-        return current?.querySelector('.social-expand-btn') ?? null;
+        return current?.querySelector('[data-social-expand-btn="true"]') ?? null;
       };
       const before = cardState();
       const scrollTopBefore = scroller.scrollTop;
@@ -2409,7 +2430,7 @@ async function installSocialFixture(cdp, baseId, mediaBaseUrl) {
            字体/重排）在该帧 RO 回调里已被测量+坐标直写收敛，paint 前完成，
            用户不可见；在 rAF 相位采样会记录一个从未上屏的中间态。延到渲染
            步进结束（setTimeout(0)）再采样，在本帧 RO 收敛后采样，过滤相位中间态；重叠阈值仍为 0。
-           Note: 采样语义与坐标单一写入者 — 见 .agents/notes/implemented/architecture/2026-11-13-界面布局与启动时序.md */
+           Note: 采样语义与坐标单一写入者 */
         requestAnimationFrame(() => setTimeout(() => {
           if (!running) return;
           recordFrame();
@@ -2452,9 +2473,9 @@ async function installSocialFixture(cdp, baseId, mediaBaseUrl) {
       applyBodyRow(
         key,
         {
-          content_html: bodyOf(kind),
-          translated_content: current?.translatedContent ?? '',
-          ai_summary: current?.aiSummary ?? '',
+          contentHtml: bodyOf(kind),
+          translatedContent: current?.translatedContent ?? '',
+          aiSummary: current?.aiSummary ?? '',
         },
         current?.contentRevision ?? 0,
         {
@@ -2464,8 +2485,8 @@ async function installSocialFixture(cdp, baseId, mediaBaseUrl) {
       );
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       await new Promise((resolve) => setTimeout(resolve, 120));
-      const card = document.querySelector('.social-card[data-id="' + key + '"]');
-      const item = card?.closest('.timeline-virtual-item');
+      const card = document.querySelector('[data-card-layout="social"][data-id="' + key + '"]');
+      const item = card?.closest('[data-virtual-item="timeline"]');
       return item ? inspectCard(item) : null;
     };
 
@@ -2501,8 +2522,8 @@ async function runSocialCheck(cdp, evidence, viewportLabel, baseId, media) {
   })`);
   await screenshot(cdp, path.join(EVIDENCE_DIR, `${viewportLabel}-social-hydration-placeholder.png`));
   await waitFor(cdp, `(() => {
-    const item = document.querySelector('.timeline-virtual-item[data-index="0"]');
-    const video = item?.querySelector('.social-text-inner video');
+    const item = document.querySelector('[data-virtual-item="timeline"][data-index="0"]');
+    const video = item?.querySelector('[data-social-text-inner="true"] video');
     return !!item && item.textContent.includes('VIDEO_BODY_MARKER')
       && video?.readyState === 0;
   })()`, HYDRATE_DELAY_MS + 5000);
@@ -2512,8 +2533,8 @@ async function runSocialCheck(cdp, evidence, viewportLabel, baseId, media) {
   assert.equal(videoInitial?.videoReadyState, 0, '[social] 释放视频前必须实际观察 readyState=0');
   media.releaseMediaPhase(mediaStages.videoPhase);
   await waitFor(cdp, `(() => {
-    const item = document.querySelector('.timeline-virtual-item[data-index="0"]');
-    const video = item?.querySelector('.social-text-inner video');
+    const item = document.querySelector('[data-virtual-item="timeline"][data-index="0"]');
+    const video = item?.querySelector('[data-social-text-inner="true"] video');
     return video?.readyState >= 1;
   })()`, HYDRATE_DELAY_MS + 10000);
   await evalValue(cdp, `new Promise((resolve) => requestAnimationFrame(
@@ -2526,8 +2547,8 @@ async function runSocialCheck(cdp, evidence, viewportLabel, baseId, media) {
   assert.equal(videoMetadata?.videoHeight, 144, '[social] 释放poster前必须观察真实视频自然高度');
   media.releaseMediaPhase(mediaStages.posterPhase);
   await waitFor(cdp, `(() => {
-    const item = document.querySelector('.timeline-virtual-item[data-index="0"]');
-    const video = item?.querySelector('.social-text-inner video');
+    const item = document.querySelector('[data-virtual-item="timeline"][data-index="0"]');
+    const video = item?.querySelector('[data-social-text-inner="true"] video');
     return video?.readyState >= 1 && video.getBoundingClientRect().height > 500;
   })()`, 15000);
   await evalValue(cdp, `new Promise((resolve) => requestAnimationFrame(
@@ -2542,10 +2563,10 @@ async function runSocialCheck(cdp, evidence, viewportLabel, baseId, media) {
      一帧测量窗口取最终快照；这里不要求按钮已经出现，否则判红会落在等待
      超时而绕过 no-social-media-remeasure 的视频专项断言。 */
   await waitFor(cdp, `(() => {
-    const cards = [...document.querySelectorAll('.social-card')];
+    const cards = [...document.querySelectorAll('[data-card-layout="social"]')];
     return cards.every((card) => {
       if (!card.textContent.includes('VIDEO_BODY_MARKER')) return true;
-      const video = card.querySelector('.social-text-inner video');
+      const video = card.querySelector('[data-social-text-inner="true"] video');
       return !video || video.readyState === 0 || video.error != null
         || video.getBoundingClientRect().height > 500;
     });
@@ -2567,26 +2588,26 @@ async function runSocialCheck(cdp, evidence, viewportLabel, baseId, media) {
   const variantCaptures = {};
   const variants = [
     ['bodyimage', 1, `(() => {
-      const item = document.querySelector('.timeline-virtual-item[data-index="1"]');
-      const image = item?.querySelector('.social-text-inner img');
+      const item = document.querySelector('[data-virtual-item="timeline"][data-index="1"]');
+      const image = item?.querySelector('[data-social-text-inner="true"] img');
       return !!item && image?.complete === true && image.naturalWidth > 0;
     })()`],
     ['short', 4, `(() => {
-      const item = document.querySelector('.timeline-virtual-item[data-index="4"]');
+      const item = document.querySelector('[data-virtual-item="timeline"][data-index="4"]');
       return !!item && item.textContent.includes('SHORT_BODY_MARKER');
     })()`],
     ['empty', 5, `(() => {
-      const item = document.querySelector('.timeline-virtual-item[data-index="5"]');
+      const item = document.querySelector('[data-virtual-item="timeline"][data-index="5"]');
       return !!item && item.textContent.includes('暂无正文');
     })()`],
     ['imagefail', 6, `(() => {
-      const item = document.querySelector('.timeline-virtual-item[data-index="6"]');
-      const image = item?.querySelector('.social-text-inner img');
+      const item = document.querySelector('[data-virtual-item="timeline"][data-index="6"]');
+      const image = item?.querySelector('[data-social-text-inner="true"] img');
       return !!item && image?.complete === true && image.naturalWidth === 0;
     })()`],
     ['video', 0, `(() => {
-      const item = document.querySelector('.timeline-virtual-item[data-index="0"]');
-      const video = item?.querySelector('.social-text-inner video');
+      const item = document.querySelector('[data-virtual-item="timeline"][data-index="0"]');
+      const video = item?.querySelector('[data-social-text-inner="true"] video');
       return !!item && ((video?.readyState >= 1
         && video.getBoundingClientRect().height > 500) || video?.error != null);
     })()`],
@@ -2601,16 +2622,16 @@ async function runSocialCheck(cdp, evidence, viewportLabel, baseId, media) {
   if (MUTATION !== 'no-social-media-remeasure') {
     await evalValue(cdp, `window.__socialAudit.replaceBody(${baseId + 4}, 'long')`);
     await waitFor(cdp, `(() => {
-      const item = document.querySelector('.timeline-virtual-item[data-index="4"]');
+      const item = document.querySelector('[data-virtual-item="timeline"][data-index="4"]');
       return !!item && item.textContent.includes('LONG_BODY_MARKER')
-        && !!item.querySelector('.social-expand-btn');
+        && !!item.querySelector('[data-social-expand-btn="true"]');
     })()`, 2000);
     variantCaptures.replacedLong = await evalValue(cdp, `window.__socialAudit.captureCardAt(4)`);
     await evalValue(cdp, `window.__socialAudit.replaceBody(${baseId + 4}, 'short')`);
     await waitFor(cdp, `(() => {
-      const item = document.querySelector('.timeline-virtual-item[data-index="4"]');
+      const item = document.querySelector('[data-virtual-item="timeline"][data-index="4"]');
       return !!item && item.textContent.includes('SHORT_BODY_MARKER')
-        && !item.querySelector('.social-expand-btn');
+        && !item.querySelector('[data-social-expand-btn="true"]');
     })()`, 2000);
     variantCaptures.replacedShort = await evalValue(cdp, `window.__socialAudit.captureCardAt(4)`);
     for (const [name, index] of [['bodyimage', 1], ['long', 2], ['video', 0]]) {
@@ -3486,18 +3507,18 @@ async function main() {
         const pageDeadline = pageStartedAt + STARTUP_TIMEOUT_MS;
         const firstMount = await waitForStartupPhase(
           cdp,
-          `document.querySelector('.app-root') !== null`,
+          `document.querySelector('#appRoot') !== null`,
           '页面首挂载',
           pageDeadline - performance.now(),
         );
         const splashGone = await waitForStartupPhase(
           cdp,
           faultActive
-            ? `document.querySelector('.app-root') !== null
-              && document.querySelector('.app-loading-splash') === null
+            ? `document.querySelector('#appRoot') !== null
+              && document.querySelector('[data-loading-splash="true"]') === null
               && window.__uiLayoutFault?.allowSplash === true`
-            : `document.querySelector('.app-root') !== null
-              && document.querySelector('.app-loading-splash') === null`,
+            : `document.querySelector('#appRoot') !== null
+              && document.querySelector('[data-loading-splash="true"]') === null`,
           'splash 消失',
           pageDeadline - performance.now(),
         );
@@ -3726,8 +3747,8 @@ async function main() {
           title: document.title,
           url: location.href,
           bodyText: document.body.innerText.slice(0, 1000),
-          root: !!document.querySelector('.app-root'),
-          splash: !!document.querySelector('.app-loading-splash'),
+          root: !!document.querySelector('#appRoot'),
+          splash: !!document.querySelector('[data-loading-splash="true"]'),
           spaceProbe: window.__uiLayoutReadSpaceState?.() ?? null,
           resources: performance.getEntriesByType('resource').slice(-30).map((entry) => ({
             name: entry.name,

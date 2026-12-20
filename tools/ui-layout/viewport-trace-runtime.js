@@ -21,7 +21,7 @@
     events.push({ sequence: ++sequence, at: performance.now(), phase, type, ...detail });
   };
   const relevant = (element) => element?.matches?.(
-    '.gallery-virtual-item,.gallery-masonry-grid,.timeline-virtual-item,.timeline-virtual-wrap,#timelineContentScroll,.viewport-trace-selfcheck',
+    '[data-virtual-item],[data-virtual-wrap],#timelineContentScroll,.viewport-trace-selfcheck',
   );
   const describe = (element) => ({
     nodeId: nodeId(element),

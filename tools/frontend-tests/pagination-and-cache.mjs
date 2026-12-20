@@ -5,17 +5,18 @@ export const id='pagination-and-cache';
 export async function run(ctx) {
   const {S,store,checkNew,nTick,resetStore,waitUntil,mkRow,NOW,iso,bodyOf,getBodyEntry}=ctx;
   ctx.useMainBackend();
-  const {QueryScope,ARTICLES_PAGE_SIZE,viewEntriesCache}=await import('../../dist-test/store/internals.js');
+  const { QueryScope, ARTICLES_PAGE_SIZE } = await import('../../dist-test/store/queryScope.js');
+  const { viewEntriesCache } = await import('../../dist-test/store/viewCache.js');
   const {awaitLocalFlagWriteFrontier}=await import('../../dist-test/lib/api.js');
   const ids=()=>ctx.selectVisibleEntries(store.getState()).map(row=>row.id);
   const calls=cmd=>S.invokeCalls.filter(call=>call.cmd===cmd);
   const ready=()=>waitUntil(()=>store.getState().readingSession?.ready&&store.getState().backendReloadsInFlight===0,'会话就绪');
   const navigate=async fn=>{fn();await ready();};
-  const rows=(n,start=1000,feed=10)=>Array.from({length:n},(_,i)=>mkRow({id:start+i,feed_id:feed,title:`entry-${start+i}`,is_starred:true,published_at:iso(NOW-i*1000)}));
+  const rows=(n,start=1000,feed=10)=>Array.from({length:n},(_,i)=>mkRow({id:start+i,feedId:feed,title:`entry-${start+i}`,isStarred:true,publishedAt:iso(NOW-i*1000)}));
   const setup=async(data,extra={})=>{await resetStore(extra);S.backendRows=data;S.feedCountsImpl=ctx.countsFromRows;await store.getState().reloadFromBackend();};
-  const updates=pending=>({items:S.backendRows.filter(row=>pending.ids.includes(row.id)),missing_ids:pending.ids.filter(id=>!S.backendRows.some(row=>row.id===id))});
+  const updates=pending=>({items:S.backendRows.filter(row=>pending.ids.includes(row.id)),missingIds:pending.ids.filter(id=>!S.backendRows.some(row=>row.id===id))});
   checkNew('(t110-0) 首屏/续页共享500轻属性预算',ARTICLES_PAGE_SIZE===500);
-  checkNew('(s0/t109) QueryScope范围/布局/排序派生与公开缓存键',JSON.stringify(QueryScope.args('cat-2','oldest','social'))===JSON.stringify({feed_id:null,folder_id:2,newest_first:false,layout:'social'})&&QueryScope.args('feed-12','newest','article').feed_id===12&&QueryScope.pageKey('10','article')==='article|10'&&QueryScope.viewKey('article','starred','10')==='article|starred|10');
+  checkNew('(s0/t109) QueryScope范围/布局/排序派生与公开缓存键',JSON.stringify(QueryScope.args('cat-2','oldest','social'))===JSON.stringify({feedId:null,folderId:2,newestFirst:false,layout:'social'})&&QueryScope.args('feed-12','newest','article').feedId===12&&QueryScope.pageKey('10','article')==='article|10'&&QueryScope.viewKey('article','starred','10')==='article|starred|10');
 
   await setup(rows(503));
   checkNew('(g) 首屏只读500属性但已捕获503成员，进度/锁/未到底一致',ids().length===500&&store.getState().readingSession.memberIds.length===503&&store.getState().articlesLimit===500&&!store.getState().articlesExhausted&&!store.getState().articlesLoading);
@@ -68,7 +69,7 @@ export async function run(ctx) {
   for(const scope of ['10','cat-1']) {
     await setup([...rows(600,4000,10),...rows(600,5000,12),...rows(600,6000,20)],{activeFeedFilter:scope});
     const first=ids();const captured=[...store.getState().readingSession.memberIds];
-    checkNew(`(s1/s2/A1/A2) ${scope}首屏查询范围正确且完整成员有分区边界`,calls('list_article_member_ids').at(-1).args.args[scope==='10'?'feed_id':'folder_id']===Number(scope.replace('cat-',''))&&captured.length===(scope==='10'?600:1200)&&captured.every(id=>Number(id)<6000));
+    checkNew(`(s1/s2/A1/A2) ${scope}首屏查询范围正确且完整成员有分区边界`,calls('list_article_member_ids').at(-1).args.args[scope==='10'?'feedId':'folderId']===Number(scope.replace('cat-',''))&&captured.length===(scope==='10'?600:1200)&&captured.every(id=>Number(id)<6000));
     S.invokeCalls.length=0;await store.getState().loadMoreArticles();
     checkNew(`(s1/s2/A1/A2) ${scope}续页精确消费该范围尾片，无前页重复`,JSON.stringify(calls('get_article_updates')[0].args.ids.map(String))===JSON.stringify(captured.slice(500,1000))&&ids().slice(500).every(id=>!first.includes(id)));
     checkNew(`(s1/s2/A1/A2) ${scope}实体来源无串范围且进度匹配`,store.getState().entries.every(e=>scope==='10'?e.feedId==='10':['10','12'].includes(e.feedId))&&store.getState().articlesLimit===Math.min(1000,captured.length));
@@ -81,8 +82,8 @@ export async function run(ctx) {
   // 读取时当前全部ID都在固定范围；已看与未看读/藏变化均不能使尾部消失。
   for(const view of ['unread','starred']) {
     await setup(rows(1200),{activeViewFilter:view});const captured=[...store.getState().readingSession.memberIds];
-    for(const row of S.backendRows) {if(view==='unread')row.is_read=true;else row.is_starred=false;}
-    S.backendRows.unshift(mkRow({id:90000,is_starred:true,published_at:iso(NOW+1000)}));
+    for(const row of S.backendRows) {if(view==='unread')row.isRead=true;else row.isStarred=false;}
+    S.backendRows.unshift(mkRow({id:90000,isStarred:true,publishedAt:iso(NOW+1000)}));
     await store.getState().reloadFromBackend({keepReadingPosition:true});
     checkNew(`(t110/t117) ${view}后台属性变化不重筛首屏、不插入新成员`,ids().join(',')===captured.slice(0,500).join(','));
     await store.getState().loadMoreArticles();
@@ -92,7 +93,7 @@ export async function run(ctx) {
     await navigate(()=>store.getState().selectView(view));
     checkNew(`(t110/t117) ${view}显式重筛才接纳新数据、移除过时筛选成员`,ids().join(',')==='90000');
   }
-  await setup(rows(600).map(row=>({...row,published_at:iso(NOW)})));
+  await setup(rows(600).map(row=>({...row,publishedAt:iso(NOW)})));
   checkNew('(t117 tie) 同秒首屏ID降序且完整成员全序确定',ids()[0]==='1599'&&ids().at(-1)==='1100');await store.getState().loadMoreArticles();
   checkNew('(t117 tie) 同秒跨页600不重不漏',ids().at(-1)==='1000'&&ids().length===600&&new Set(ids()).size===600);
   await navigate(()=>store.getState().toggleTimelineSort());await store.getState().loadMoreArticles();
@@ -109,8 +110,8 @@ export async function run(ctx) {
   S.pendingMembers[2].resolve([1002]);await ready();S.pendingMembers[1].resolve([1001]);S.pendingMembers[0].resolve([1000]);await first;await nTick();S.memberPlan=null;
   checkNew('(t119 A/B/A) 旧A和B晚到不覆盖最新A',ids().join(',')==='1002');
   S.updatesPlan={mode:'defer'};const r1=store.getState().reloadFromBackend();await waitUntil(()=>S.pendingUpdates.length===1);const r2=store.getState().reloadFromBackend();await waitUntil(()=>S.pendingUpdates.length===2);
-  S.pendingUpdates[1].resolve({items:[mkRow({id:1002,title:'fresh'})],missing_ids:[]});await r2;
-  S.pendingUpdates[0].resolve({items:[mkRow({id:1002,title:'stale'})],missing_ids:[]});await r1;S.updatesPlan=null;
+  S.pendingUpdates[1].resolve({items:[mkRow({id:1002,title:'fresh'})],missingIds:[]});await r2;
+  S.pendingUpdates[0].resolve({items:[mkRow({id:1002,title:'stale'})],missingIds:[]});await r1;S.updatesPlan=null;
   checkNew('(t119 same query) 同会话两次属性回读逆序只接受更新请求',store.getState().entries[0].title==='fresh');
 
   await setup(rows(600));S.updatesPlan={mode:'defer'};const heldPage=store.getState().loadMoreArticles();await waitUntil(()=>S.pendingUpdates.length===1);const stalePage=S.pendingUpdates[0];S.updatesPlan=null;
@@ -121,7 +122,7 @@ export async function run(ctx) {
   // 读取/本地写前沿：旧属性与计数不能把已确认写反转。
   await setup(rows(2));S.updatesPlan={mode:'defer'};const read=store.getState().reloadFromBackend();await waitUntil(()=>S.pendingUpdates.length===1);const oldRows=S.backendRows.map(row=>({...row}));
   store.getState().toggleEntryFlag('1000','isStarred');await awaitLocalFlagWriteFrontier();
-  S.pendingUpdates[0].resolve({items:oldRows,missing_ids:[]});await read;S.updatesPlan=null;
+  S.pendingUpdates[0].resolve({items:oldRows,missingIds:[]});await read;S.updatesPlan=null;
   checkNew('(t119-3 read frontier) 读取期间成功的收藏写不被旧属性翻回',store.getState().entries.find(e=>e.id==='1000').isStarred===false);
 
   // 旧导航失败全部具有catch：实际监听unhandled，而非数源码里的10处catch外形。
@@ -141,7 +142,7 @@ export async function run(ctx) {
     }
   } finally {S.memberPlan=null;process.removeListener('unhandledRejection',handler);}
 
-  await setup(rows(3));S.getArticlesPlan={rows:[{...S.backendRows.find(row=>row.id===1000),content_html:'<p>正文不丢</p>'}]};store.getState().hydrateArticleContent(['1000']);await nTick();const cachedBody=getBodyEntry('1000');S.getArticlesPlan=null;
+  await setup(rows(3));S.getArticlesPlan={rows:[{...S.backendRows.find(row=>row.id===1000),contentHtml:'<p>正文不丢</p>'}]};store.getState().hydrateArticleContent(['1000']);await nTick();const cachedBody=getBodyEntry('1000');S.getArticlesPlan=null;
   await navigate(()=>store.getState().selectFeed('12'));await navigate(()=>store.getState().selectFeed('10'));
   checkNew('(s4/s4b/t109) 源往返重新查询成员但正文缓存引用不丢',getBodyEntry('1000')===cachedBody&&bodyOf(store.getState(),'1000').content==='<p>正文不丢</p>'&&ids().length===3);
   checkNew('(s6 cache) 范围与视图键不混用，真实all和单源快照独立',!!viewEntriesCache.get('article|all|all')&&!!viewEntriesCache.get('article|all|10')&&viewEntriesCache.get('article|all|all')!==viewEntriesCache.get('article|all|10'));
@@ -191,13 +192,13 @@ export async function run(ctx) {
   await waitUntil(() => S.pendingCounts.length === 1);
   const oldCounts = ctx.countsFromRows();
   checkNew('(t119-3) 600/1全读已提交，权威0快照在途而乐观未读599',
-    oldCounts.find((row) => row.feed_id === 10).unread === 0
+    oldCounts.find((row) => row.feedId === 10).unread === 0
     && store.getState().feedCounts.get('10').unread === 599);
   S.feedCountsPlan = { mode: 'defer' };
   store.getState().toggleEntryFlag('1000', 'isRead');
   await waitUntil(() => S.pendingCounts.length === 2);
   checkNew('(t119-3) 后续改回未读已提交，旧计数未接受前本地意图仍可见',
-    !store.getState().entries[0].isRead && !S.backendRows[0].is_read
+    !store.getState().entries[0].isRead && !S.backendRows[0].isRead
     && store.getState().feedCounts.get('10').unread === 600);
   S.feedCountsPlan = { mode: 'defer' };
   S.pendingCounts[0].resolve(oldCounts);
@@ -231,7 +232,7 @@ export async function run(ctx) {
   S.updatesPlan = null;
   store.setState({ settings: { ...store.getState().settings, markReadOnOpen: false } });
   await store.getState().anchorToArticle('2001');
-  S.pendingUpdates[1].resolve({ items: S.backendRows.filter((row) => row.feed_id === 12).map((row) => ({ ...row, title: '旧锚定前属性' })), missing_ids: [] });
+  S.pendingUpdates[1].resolve({ items: S.backendRows.filter((row) => row.feedId === 12).map((row) => ({ ...row, title: '旧锚定前属性' })), missingIds: [] });
   await oldAnchorRead;
   checkNew('(t119-5 anchor) 锚定使先发属性回读过期，选中/原窗口/属性都不被迟到响应覆盖',
     store.getState().activeArticleId === '2001' && ids().join(',') === '2000,2001'

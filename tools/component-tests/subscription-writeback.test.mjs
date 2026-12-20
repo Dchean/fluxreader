@@ -17,7 +17,7 @@ import assert from 'node:assert/strict';
 import { componentTest, mount, unmount, flush, waitFor, resetStore, useAppStore } from './harness.mjs';
 import { installBackend, seedFromRows, mkRow, clearInvokeCalls, setPlan, resetPlan, FOLDERS, syncRunFixture } from './fixtures.mjs';
 
-const ROWS = [mkRow({ id: 101, feed_id: 10, title: 'A1 文章' })];
+const ROWS = [mkRow({ id: 101, feedId: 10, title: 'A1 文章' })];
 
 /* 与后端 subscription_capabilities 同形的夹具（字段名/枚举值逐字对应 Rust
    serde 输出；detail 文案与 Rust 侧保持一致，但文案本体由 Rust 单测锁定）。 */
@@ -34,22 +34,22 @@ function capsFixture(protocol) {
     subscribe: cap(greader
       ? '会添加到同步账户；发送失败会自动重试，离线或重启后仍会继续。'
       : '仅本地：新订阅只保存在本机，同步服务不会改变。'),
-    edit_title: cap(greader
+    editTitle: cap(greader
       ? '标题变更会写入同步账户；发送失败会自动重试，离线或重启后仍会继续。'
       : '仅本地：编辑只保存在本机，同步服务不会改变。'),
-    move_folder: cap(greader
+    moveFolder: cap(greader
       ? '会加入目标分类并移出原分类；发送失败会自动重试。'
       : '仅本地：分类变化只保存在本机，同步服务不会改变。'),
     unsubscribe: cap(greader
       ? '删除会尝试从同步账户退订；离线或重启后仍会继续，直到账户确认。'
       : '仅本地：删除只移除本机订阅，同步服务中的订阅保持不变。'),
-    rename_folder: cap(greader
+    renameFolder: cap(greader
       ? '分类改名会按成员逐源处理：为每个订阅加入新分类并移出旧分类；空分类只在本机生效。'
       : '仅本地：分类改名只在本机生效，同步服务不会改变。'),
-    delete_folder: cap(greader
+    deleteFolder: cap(greader
       ? '删除分类会按成员逐源退订；同步服务中的分类在成员全部移除后消失。'
       : '仅本地：分类删除只在本机生效，同步服务中的订阅与分类保持不变。'),
-    empty_folder_remote: cap(greader
+    emptyFolderRemote: cap(greader
       ? '空分类只在本机删除或改名；同步服务没有可对应的分类变更。'
       : '仅本地：空分类只从本机删除或改名，同步服务没有对应变更。'),
     limitations: greader
@@ -92,7 +92,7 @@ componentTest('OPT-009 B3 FeedsTab：删除源确认弹窗如实呈现账户退�
     assert.ok(delBtn, '源行删除按钮存在');
     await act(async () => { delBtn.click(); });
     await flush(2);
-    const msg = document.body.querySelector('.confirm-message')?.textContent ?? '';
+    const msg = document.body.querySelector('[data-layer="confirm"] .confirmContent p')?.textContent ?? '';
     assert.ok(msg.includes('删除订阅源'), `确认弹窗已打开：${msg}`);
     assert.ok(!remoteLineOf(msg), `不得再写「同步服务端不受影响」：${msg}`);
     assert.ok(msg.includes('退订'), `必须反映账户退订动作：${msg}`);
@@ -109,7 +109,7 @@ componentTest('OPT-009 B3 FeedsTab：分类删除弹窗覆盖成员逐源退订�
   seedFromRows(ROWS, { layout: 'article' });
   const foldersWithEmpty = [
     ...FOLDERS,
-    { id: 99, name: '空分类', layout: 'article', auto_summary: false, auto_translate: false, collapsed: false },
+    { id: 99, name: '空分类', layout: 'article', collapsed: false },
   ];
   setPlan({
     subscription_capabilities: () => Promise.resolve(capsFixture('greader')),
@@ -131,7 +131,7 @@ componentTest('OPT-009 B3 FeedsTab：分类删除弹窗覆盖成员逐源退订�
     /* 有成员的分类：成员逐源退订语义 */
     await act(async () => { boxOf('技术').querySelector('.group-mgr-controls .btn-danger-text').click(); });
     await flush(2);
-    const msg1 = document.body.querySelector('.confirm-message')?.textContent ?? '';
+    const msg1 = document.body.querySelector('[data-layer="confirm"] .confirmContent p')?.textContent ?? '';
     assert.ok(msg1.includes('确定删除分类'), `分类删除弹窗已打开：${msg1}`);
     assert.ok(!remoteLineOf(msg1), `不得写「同步服务端不受影响」：${msg1}`);
     assert.ok(msg1.includes('成员') && msg1.includes('退订'), `必须说明成员逐源退订：${msg1}`);
@@ -139,7 +139,7 @@ componentTest('OPT-009 B3 FeedsTab：分类删除弹窗覆盖成员逐源退订�
     /* 空分类：本地-only 边界（不编造成员退订） */
     await act(async () => { boxOf('空分类').querySelector('.group-mgr-controls .btn-danger-text').click(); });
     await flush(2);
-    const msg2 = document.body.querySelector('.confirm-message')?.textContent ?? '';
+    const msg2 = document.body.querySelector('[data-layer="confirm"] .confirmContent p')?.textContent ?? '';
     assert.ok(msg2.includes('确定删除分类'), `空分类删除弹窗已打开：${msg2}`);
     assert.ok(msg2.includes('空分类') && msg2.includes('本机'),
       `空分类必须如实说明无可表达的远端改动（本地-only 边界）：${msg2}`);
@@ -173,7 +173,7 @@ componentTest('OPT-009 B3 FeedsTab：Fever 连接下能力提示「仅本地」�
     const delBtn = entry.container.querySelector('.group-mgr-feed-controls .btn-danger-text');
     await act(async () => { delBtn.click(); });
     await flush(2);
-    const msg = document.body.querySelector('.confirm-message')?.textContent ?? '';
+    const msg = document.body.querySelector('[data-layer="confirm"] .confirmContent p')?.textContent ?? '';
     assert.ok(msg.includes('仅本地'), `Fever 删除弹窗必须说明仅本地：${msg}`);
     assert.ok(!msg.includes('持久退订意图') && !msg.includes('直到服务端确认'),
       `Fever 不得宣称远端退订持久重试：${msg}`);
@@ -189,7 +189,7 @@ componentTest('OPT-009 B3：subscription-outbox-changed 事件链驱动 SyncTab 
   seedFromRows(ROWS, { layout: 'article' });
   setPlan({
     subscription_capabilities: () => Promise.resolve(capsFixture('fever')),
-    subscription_outbox_stats: () => Promise.resolve({ pending: 0, failed: 0, local_only: 0, last_error: null }),
+    subscription_outbox_stats: () => Promise.resolve({ pending: 0, failed: 0, localOnly: 0, lastError: null }),
   });
   try {
     const { createElement, act } = await import('react');
@@ -202,9 +202,9 @@ componentTest('OPT-009 B3：subscription-outbox-changed 事件链驱动 SyncTab 
     const syncEntry = await mount(createElement(SyncTab));
     await flush(8);
     const cardDesc = (title) => {
-      const card = [...syncEntry.container.querySelectorAll('.setting-card')]
-        .find((c) => c.querySelector('h5')?.textContent === title);
-      return card?.querySelector('p')?.textContent ?? '';
+      const card = [...syncEntry.container.querySelectorAll('[data-setting-row], .setting-card')]
+        .find((c) => (c.querySelector('.settingTitle, h5')?.textContent ?? '') === title);
+      return card?.querySelector('.settingDescription, p')?.textContent ?? '';
     };
 
     /* 无待办：不新增噪音行（X3 口径） */
@@ -214,19 +214,19 @@ componentTest('OPT-009 B3：subscription-outbox-changed 事件链驱动 SyncTab 
     /* 事件链：真实 App 监听器消费事件 → store → 摘要卡刷新 */
     let listeners = 0;
     await act(async () => {
-      listeners = globalThis.__DISPATCH_TAURI_EVENT__('subscription-outbox-changed', {
-        pending: 2, failed: 1, local_only: 0, last_error: '订阅推送失败: HTTP 500',
+      listeners = globalThis.__DISPATCH_TAURI_EVENT__('sync:outbox', {
+        pending: 2, failed: 1, localOnly: 0, lastError: '订阅推送失败: HTTP 500',
       });
     });
     await flush(3);
-    assert.ok(listeners >= 1, 'subscription-outbox-changed 必须存在在册监听器（App.tsx 事件接线）');
+    assert.ok(listeners >= 1, 'sync:outbox 必须存在在册监听器（App.tsx 事件接线）');
     assert.ok(cardDesc('同步状态').includes('订阅写回：订阅变更待推送 2 项，其中 1 项失败（订阅推送失败: HTTP 500）'),
       `事件必须驱动摘要卡显示等待/失败与最近错误：${cardDesc('同步状态')}`);
 
     /* Fever：local_only 项必须显式「仅本地」，不得写成成功也不得隐藏 */
     await act(async () => {
-      globalThis.__DISPATCH_TAURI_EVENT__('subscription-outbox-changed', {
-        pending: 0, failed: 0, local_only: 3, last_error: null,
+      globalThis.__DISPATCH_TAURI_EVENT__('sync:outbox', {
+        pending: 0, failed: 0, localOnly: 3, lastError: null,
       });
     });
     await flush(3);
@@ -237,8 +237,8 @@ componentTest('OPT-009 B3：subscription-outbox-changed 事件链驱动 SyncTab 
 
     /* 回空：噪音行随事件消失 */
     await act(async () => {
-      globalThis.__DISPATCH_TAURI_EVENT__('subscription-outbox-changed', {
-        pending: 0, failed: 0, local_only: 0, last_error: null,
+      globalThis.__DISPATCH_TAURI_EVENT__('sync:outbox', {
+        pending: 0, failed: 0, localOnly: 0, lastError: null,
       });
     });
     await flush(3);
@@ -260,11 +260,11 @@ componentTest('OPT-020 P1-C1：SyncTab 阶段失败只重跑同步阶段，不�
   setPlan({
     sync_save: (args) => {
       saves.push(args);
-      return Promise.resolve(JSON.stringify({
+      return Promise.resolve({
         message: '已保存',
         firstConnect: false,
         unboundLocalFeeds: 0,
-      }));
+      });
     },
     sync_run: syncRunFixture(() => {
       phaseCalls += 1;
@@ -356,9 +356,9 @@ componentTest('OPT-020 P1-C1：save 失败重试仍保留入口，旧草稿成�
   setPlan({
     sync_pending_connection: () => Promise.resolve({
       version: 77,
-      sync_protocol: 'greader',
-      greader_endpoint: 'https://a.example',
-      greader_username: 'alice',
+      syncProtocol: 'greader',
+      greaderEndpoint: 'https://a.example',
+      greaderUsername: 'alice',
     }),
     sync_save: (args) => {
       saveCalls += 1;
@@ -366,23 +366,23 @@ componentTest('OPT-020 P1-C1：save 失败重试仍保留入口，旧草稿成�
       if (saveCalls <= 2) {
         return Promise.reject({ message: `保存失败 ${saveCalls}` });
       }
-      return Promise.resolve(JSON.stringify({
+      return Promise.resolve({
         message: '已保存',
         firstConnect: false,
         unboundLocalFeeds: 0,
-      }));
+      });
     },
     sync_status: () => Promise.resolve({
       connected: saveCalls >= 3,
       endpoint: saveCalls >= 3 ? 'https://b.example' : null,
       account: saveCalls >= 4 ? 'bob' : (saveCalls >= 3 ? 'alice' : null),
-      last_sync: 0,
+      lastSync: 0,
       protocol: 'greader',
     }),
     sync_run: syncRunFixture(() => {
       phaseCalls += 1;
       if (phaseCalls === 1) return Promise.reject({ message: '同步阶段失败' });
-      return Promise.resolve({ errors: [], removed_feeds: 0 });
+      return Promise.resolve({ errors: [], removedFeeds: 0 });
     }),
   });
 
@@ -398,8 +398,8 @@ componentTest('OPT-020 P1-C1：save 失败重试仍保留入口，旧草稿成�
     const saveButton = () => [...entry.container.querySelectorAll('button')]
       .find((b) => b.textContent.includes('保存并同步'));
     const connectionTag = () => {
-      const card = [...entry.container.querySelectorAll('.setting-card')]
-        .find((c) => c.querySelector('h5')?.textContent === '连接状态');
+      const card = [...entry.container.querySelectorAll('[data-setting-row], .setting-card')]
+        .find((c) => (c.querySelector('.settingTitle, h5')?.textContent ?? '') === '连接状态');
       return card?.querySelector('.about-arch-tag')?.textContent ?? '';
     };
 
@@ -496,16 +496,16 @@ componentTest('OPT-020 P1-C1：最新提交代际使旧 save/phase action 跨重
     sync_save: () => {
       saveCalls += 1;
       if (saveCalls === 1) return Promise.reject({ message: 'A1 保存失败' });
-      return Promise.resolve(JSON.stringify({
+      return Promise.resolve({
         message: '已保存',
         firstConnect: false,
         unboundLocalFeeds: 0,
-      }));
+      });
     },
     sync_run: syncRunFixture(() => {
       phaseCalls += 1;
       if (phaseCalls === 1) return Promise.reject({ message: 'A2 阶段失败' });
-      return Promise.resolve({ errors: [], removed_feeds: 0 });
+      return Promise.resolve({ errors: [], removedFeeds: 0 });
     }),
   });
 
@@ -617,11 +617,11 @@ componentTest('OPT-020 P1-C1：sync_save 在途编辑字段仍保持全局忙锁
     assert.equal(saveCalls, 1, '忙锁期间按钮不可用，不能发起第二次 sync_save');
 
     await act(async () => {
-      resolveSave(JSON.stringify({
+      resolveSave({
         message: '已保存',
         firstConnect: false,
         unboundLocalFeeds: 0,
-      }));
+      });
     });
     await waitFor(() => !saveButton().disabled && phaseCalls === 1,
       { label: 'save+phase settle 后忙锁释放', timeout: 8000 });
@@ -645,11 +645,11 @@ componentTest('OPT-020 P1-C1：stale draft 重试挂起时全局忙锁阻止 B �
       if (saveCalls === 2) {
         return new Promise((resolve) => { resolveStaleRetry = resolve; });
       }
-      return Promise.resolve(JSON.stringify({
+      return Promise.resolve({
         message: '新保存',
         firstConnect: false,
         unboundLocalFeeds: 0,
-      }));
+      });
     },
     sync_run: syncRunFixture(),
   });
@@ -687,11 +687,11 @@ componentTest('OPT-020 P1-C1：stale draft 重试挂起时全局忙锁阻止 B �
     assert.equal(saveCalls, 2, 'stale retry 在途时再点保存必须 0 新 IPC');
 
     await act(async () => {
-      resolveStaleRetry(JSON.stringify({
+      resolveStaleRetry({
         message: 'A 重试保存成功',
         firstConnect: false,
         unboundLocalFeeds: 0,
-      }));
+      });
     });
     await waitFor(() => !saveButton().disabled,
       { label: 'stale retry settle 后忙锁释放', timeout: 8000 });
@@ -719,18 +719,18 @@ componentTest('OPT-020 P1-C1：A 在途卸载重挂仍持锁，A settle 后 B �
       if (saveCalls === 1) {
         return new Promise((resolve) => { resolveInFlightSave = resolve; });
       }
-      return Promise.resolve(JSON.stringify({
+      return Promise.resolve({
         message: 'B 已保存',
         firstConnect: false,
         unboundLocalFeeds: 0,
-      }));
+      });
     },
     sync_run: syncRunFixture(() => {
       phaseCalls += 1;
       if (phaseCalls === 1) {
         return new Promise((resolve) => { resolveInFlightPhase = resolve; });
       }
-      return Promise.resolve({ errors: [], removed_feeds: 0 });
+      return Promise.resolve({ errors: [], removedFeeds: 0 });
     }),
   });
 
@@ -765,11 +765,11 @@ componentTest('OPT-020 P1-C1：A 在途卸载重挂仍持锁，A settle 后 B �
     assert.equal(saveCalls, 1, 'A settle 前 B 不得发 sync_save');
 
     await act(async () => {
-      resolveInFlightSave(JSON.stringify({
+      resolveInFlightSave({
         message: 'A 已保存',
         firstConnect: false,
         unboundLocalFeeds: 0,
-      }));
+      });
     });
     await waitFor(() => phaseCalls === 1,
       { label: 'A 进入 phase 且仍持锁', timeout: 8000 });
@@ -777,7 +777,7 @@ componentTest('OPT-020 P1-C1：A 在途卸载重挂仍持锁，A settle 后 B �
       'A 的 phase 在途时 B 仍必须被全局忙锁挡住');
 
     await act(async () => {
-      resolveInFlightPhase({ errors: [], removed_feeds: 0 });
+      resolveInFlightPhase({ errors: [], removedFeeds: 0 });
     });
     await waitFor(() => !secondSave().disabled,
       { label: 'A 的 save+phase settle 后释放全局忙锁', timeout: 8000 });
@@ -838,11 +838,11 @@ componentTest('OPT-020 P3：全局忙锁拒绝 retry 时按原 key 重报可重�
       'begin 被全局忙锁拒绝时必须按原 key 重报入口，不能因 retryError 已消费而丢失');
 
     await act(async () => {
-      resolveBlockingSave(JSON.stringify({
+      resolveBlockingSave({
         message: '阻塞操作完成',
         firstConnect: false,
         unboundLocalFeeds: 0,
-      }));
+      });
     });
     await waitFor(() => !saveButton().disabled,
       { label: '阻塞操作 settle', timeout: 8000 });
@@ -865,26 +865,26 @@ componentTest('OPT-022 P1-1：SyncTab 保存后同步使用统一 generation，�
       account: 'alice',
       endpoint: 'https://a.example',
       protocol: 'greader',
-      last_sync: 0,
+      lastSync: 0,
     }),
     sync_save: () => {
       saveCalls += 1;
-      return Promise.resolve(JSON.stringify({
+      return Promise.resolve({
         message: '已保存',
         firstConnect: false,
         unboundLocalFeeds: 0,
-      }));
+      });
     },
     sync_run: syncRunFixture(() => Promise.resolve({
-      pushed_states: 0,
-      pushed_feeds: 0,
-      pulled_feeds: 0,
-      pulled_entries: 0,
-      merged_states: 0,
-      removed_feeds: 0,
+      pushedStates: 0,
+      pushedFeeds: 0,
+      pulledFeeds: 0,
+      pulledEntries: 0,
+      mergedStates: 0,
+      removedFeeds: 0,
       errors: [],
     })),
-    refresh_all_feeds: () => Promise.resolve({ new_articles: 0, failed_feeds: 0 }),
+    refresh_all_feeds: () => Promise.resolve({ newArticles: 0, failedFeeds: 0 }),
   });
 
   const oldToken = useAppStore.getState().beginSyncActivity('manual');
@@ -947,23 +947,23 @@ componentTest('OPT-022 P1：SyncTab 保存链 refresh reject（含空消息）�
       account: 'alice',
       endpoint: 'https://a.example',
       protocol: 'greader',
-      last_sync: 0,
+      lastSync: 0,
     }),
     sync_save: () => {
       saveCalls += 1;
-      return Promise.resolve(JSON.stringify({
+      return Promise.resolve({
         message: '已保存',
         firstConnect: false,
         unboundLocalFeeds: 0,
-      }));
+      });
     },
     sync_run: syncRunFixture(() => Promise.resolve({
-      pushed_states: 0,
-      pushed_feeds: 0,
-      pulled_feeds: 0,
-      pulled_entries: 0,
-      merged_states: 0,
-      removed_feeds: 0,
+      pushedStates: 0,
+      pushedFeeds: 0,
+      pulledFeeds: 0,
+      pulledEntries: 0,
+      mergedStates: 0,
+      removedFeeds: 0,
       errors: [],
     })),
     refresh_all_feeds: () => {
@@ -1054,11 +1054,11 @@ componentTest('OPT-022 P1-2：deferred sync_run pending 时跨挂载显示未返
     sync_run: syncRunFixture((args) => {
       if (args?.which === 'feeds') {
         return Promise.resolve({
-          pushed_states: 0,
-          pushed_feeds: 0,
-          pulled_feeds: 0,
-          pulled_entries: 0,
-          merged_states: 0,
+          pushedStates: 0,
+          pushedFeeds: 0,
+          pulledFeeds: 0,
+          pulledEntries: 0,
+          mergedStates: 0,
           errors: [],
         });
       }
@@ -1066,7 +1066,7 @@ componentTest('OPT-022 P1-2：deferred sync_run pending 时跨挂载显示未返
     }),
     refresh_all_feeds: () => {
       refreshCalls += 1;
-      return Promise.resolve({ new_articles: 0, failed_feeds: 0 });
+      return Promise.resolve({ newArticles: 0, failedFeeds: 0 });
     },
   });
 
@@ -1076,13 +1076,13 @@ componentTest('OPT-022 P1-2：deferred sync_run pending 时跨挂载显示未返
     const { createElement, act } = await import('react');
     const { SyncTab } = await import('../../src/components/settings/SyncTab.tsx');
     const cardDesc = (entry) => {
-      const card = [...entry.container.querySelectorAll('.setting-card')]
-        .find((c) => c.querySelector('h5')?.textContent === '同步状态');
-      return card?.querySelector('p')?.textContent ?? '';
+      const card = [...entry.container.querySelectorAll('[data-setting-row], .setting-card')]
+        .find((c) => (c.querySelector('.settingTitle, h5')?.textContent ?? '') === '同步状态');
+      return card?.querySelector('.settingDescription, p')?.textContent ?? '';
     };
     const cardTag = (entry) => {
-      const card = [...entry.container.querySelectorAll('.setting-card')]
-        .find((c) => c.querySelector('h5')?.textContent === '同步状态');
+      const card = [...entry.container.querySelectorAll('[data-setting-row], .setting-card')]
+        .find((c) => (c.querySelector('.settingTitle, h5')?.textContent ?? '') === '同步状态');
       return card?.querySelector('.about-arch-tag')?.textContent ?? '';
     };
 
@@ -1092,7 +1092,9 @@ componentTest('OPT-022 P1-2：deferred sync_run pending 时跨挂载显示未返
     );
     token = useAppStore.getState().syncActivityToken;
     useAppStore.getState().updateSyncActivity(token, { stage: 'states' });
-    useAppStore.getState().applySyncQueueChanged({ waiting: 0, failed: 0, last_error: null });
+    useAppStore.getState().applySyncQueueChanged({
+      accountGeneration: 1, awaitingBinding: 0, pending: 0, retryWait: 0, failed: 0, expired: 0, lastError: null,
+    });
     await act(async () => {
       useAppStore.setState({ syncStartedAt: Date.now() - 65_000 });
     });
@@ -1118,11 +1120,11 @@ componentTest('OPT-022 P1-2：deferred sync_run pending 时跨挂载显示未返
     await act(async () => {
       statesResolved = true;
       resolveStates({
-        pushed_states: 0,
-        pushed_feeds: 0,
-        pulled_feeds: 0,
-        pulled_entries: 0,
-        merged_states: 0,
+        pushedStates: 0,
+        pushedFeeds: 0,
+        pulledFeeds: 0,
+        pulledEntries: 0,
+        mergedStates: 0,
         errors: [],
       });
       await pending;
@@ -1140,11 +1142,11 @@ componentTest('OPT-022 P1-2：deferred sync_run pending 时跨挂载显示未返
   } finally {
     if (!statesResolved && resolveStates) {
       resolveStates({
-        pushed_states: 0,
-        pushed_feeds: 0,
-        pulled_feeds: 0,
-        pulled_entries: 0,
-        merged_states: 0,
+        pushedStates: 0,
+        pushedFeeds: 0,
+        pulledFeeds: 0,
+        pulledEntries: 0,
+        mergedStates: 0,
         errors: [],
       });
       await Promise.resolve(pending).catch(() => {});

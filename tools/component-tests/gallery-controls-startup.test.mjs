@@ -5,12 +5,12 @@ import { installBackend, seedFromRows, setCurrentRows, mkRow, setPlan, resetPlan
 componentTest('U2：下拉键盘活动项与唯一option ID关联，Home/End/Enter/Esc/Tab不混淆焦点与选中', {timeout:20000}, async()=>{
   resetStore();
   const {createElement,Fragment,act}=await import('react');
-  const {FluxDropdown}=await import('../../src/components/primitives.tsx');
+  const {Dropdown}=await import('../../src/ui/index.ts');
   const selected=[];
   const options=['A','B','C','D'].map(x=>({value:x,label:x}));
   const entry=await mount(createElement(Fragment,null,
-    createElement(FluxDropdown,{options,value:'B',ariaLabel:'Dropdown one',onChange:x=>selected.push(x)}),
-    createElement(FluxDropdown,{options,value:'A',ariaLabel:'Dropdown two',onChange:x=>selected.push(x)}),
+    createElement(Dropdown,{options,value:'B',ariaLabel:'Dropdown one',onChange:x=>selected.push(x)}),
+    createElement(Dropdown,{options,value:'A',ariaLabel:'Dropdown two',onChange:x=>selected.push(x)}),
     createElement('button',{id:'after-dropdown'},'After'),
   ));
   const trigger=entry.container.querySelector('[aria-label="Dropdown one"]');
@@ -39,56 +39,55 @@ componentTest('U2：下拉键盘活动项与唯一option ID关联，Home/End/Ent
 
 componentTest('About真实设置入口：取得本地版本后点击检查、下载走真实opener，失败可恢复', {timeout:25000}, async()=>{
   installBackend();resetPlan();resetStore();clearInvokeCalls();seedFromRows([mkRow({id:101})]);
-  globalThis.__APP_VERSION_FOR_TESTS__=Promise.resolve('0.18.7');
+  useAppStore.setState({appVersion:'0.18.7'});
   globalThis.__OPEN_URLS__=[];
   let fail=false;
   setPlan({check_for_updates:()=>fail?Promise.reject(new Error('fixture unavailable')):Promise.resolve({version:'0.18.8',url:'https://github.com/Dchean/fluxreader/releases/tag/v0.18.8'})});
   const {createElement,act}=await import('react');
   const {SettingsModal}=await import('../../src/components/SettingsModal.tsx');
   try{
-    const entry=await mount(createElement(SettingsModal));
+    await mount(createElement(SettingsModal));
     await act(async()=>useAppStore.getState().openSettings());
-    const about=[...entry.container.querySelectorAll('.settings-nav-item')].find(b=>b.textContent==='关于');
+    const about=[...document.body.querySelectorAll('.settings-nav-item')].find(b=>b.textContent==='数据与关于');
     assert.ok(about);await act(async()=>about.click());await flush(3);
-    assert.match(entry.container.querySelector('.settings-content-pane').textContent,/FluxReader v0.18.7/);
-    const check=()=>[...entry.container.querySelectorAll('button')].find(b=>b.textContent==='检查更新');
+    assert.match(document.body.querySelector('.settings-content-pane').textContent,/FluxReader v0.18.7/);
+    const check=()=>[...document.body.querySelectorAll('button')].find(b=>b.textContent==='检查更新');
     fail=true;await act(async()=>check().click());await flush(3);
-    assert.match(entry.container.querySelector('.settings-content-pane').textContent,/检查失败/);
+    assert.match(document.body.querySelector('.settings-content-pane').textContent,/检查失败/);
     fail=false;await act(async()=>check().click());await flush(3);
-    const download=[...entry.container.querySelectorAll('button')].find(b=>b.textContent.includes('0.18.8 可用'));
+    const download=[...document.body.querySelectorAll('button')].find(b=>b.textContent.includes('0.18.8 可用'));
     assert.ok(download);await act(async()=>download.click());await flush(2);
     assert.deepEqual(globalThis.__OPEN_URLS__,['https://github.com/Dchean/fluxreader/releases/tag/v0.18.8']);
     assert.equal(invokeCount('check_for_updates'),2);
-  }finally{delete globalThis.__APP_VERSION_FOR_TESTS__;resetPlan();}
+  }finally{resetPlan();}
 });
 
 componentTest('设置内容卸载：About版本回包迟到、已打开dropdown切页后不留portal或错误', {timeout:20000}, async()=>{
   installBackend();resetPlan();resetStore();
-  const pending=deferred();globalThis.__APP_VERSION_FOR_TESTS__=pending.promise;
   const {createElement,act}=await import('react');
   const {SettingsModal}=await import('../../src/components/SettingsModal.tsx');
   try{
     const entry=await mount(createElement(SettingsModal));
     await act(async()=>useAppStore.getState().openSettingsTab('about'));
     await act(async()=>useAppStore.getState().switchSettingsTab('reading'));
-    await act(async()=>pending.resolve('0.18.7'));
-    const trigger=entry.container.querySelector('[role="combobox"]');assert.ok(trigger);trigger.focus();
+    await act(async()=>useAppStore.setState({appVersion:'0.18.7'}));
+    const trigger=document.body.querySelector('[role="combobox"]');assert.ok(trigger);trigger.focus();
     await act(async()=>trigger.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true})));
-    assert.ok(document.querySelector('.flux-dropdown-menu'));
-    await act(async()=>useAppStore.getState().switchSettingsTab('shortcuts'));
-    assert.equal(document.querySelector('.flux-dropdown-menu'),null);
-    assert.match(entry.container.querySelector('.settings-content-pane').textContent,/Ctrl\+K/);
+    assert.ok(document.querySelector('[data-dropdown-menu]'));
+    await act(async()=>useAppStore.getState().switchSettingsTab('about'));
+    assert.equal(document.querySelector('[data-dropdown-menu]'),null);
+    assert.match(document.body.querySelector('.settings-content-pane').textContent,/Ctrl\+K/);
     const before=actWarnings.length;
     await unmount(entry);await flush(2);
-    assert.equal(actWarnings.length,before,'受控迟到回包和卸载清理均在act内');
-  }finally{delete globalThis.__APP_VERSION_FOR_TESTS__;resetPlan();}
+    assert.equal(actWarnings.length,before,'受控版本更新和卸载清理均在act内');
+  }finally{resetPlan();}
 });
 
 for (const navigation of ['switch', 'close']) {
   for (const outcome of ['resolve', 'reject']) {
     componentTest(`About检查在途后${navigation}/${outcome}：迟到结果不污染新页或重开实例`, {timeout:20000}, async()=>{
       installBackend();resetPlan();resetStore();clearInvokeCalls();
-      globalThis.__APP_VERSION_FOR_TESTS__=Promise.resolve('0.18.7');
+      useAppStore.setState({appVersion:'0.18.7'});
       const pending=deferred();
       setPlan({check_for_updates:()=>pending.promise});
       const {createElement,act}=await import('react');
@@ -96,12 +95,12 @@ for (const navigation of ['switch', 'close']) {
       try{
         const entry=await mount(createElement(SettingsModal));
         await act(async()=>useAppStore.getState().openSettingsTab('about'));await flush(2);
-        const check=[...entry.container.querySelectorAll('button')].find(b=>b.textContent==='检查更新');
+        const check=[...document.body.querySelectorAll('button')].find(b=>b.textContent==='检查更新');
         await act(async()=>check.click());await flush(2);
         assert.equal(invokeCount('check_for_updates'),1);
-        assert.match(entry.container.querySelector('.settings-content-pane').textContent,/正在检查/);
+        assert.match(document.body.querySelector('.settings-content-pane').textContent,/正在检查/);
         await act(async()=>navigation==='switch'
-          ? useAppStore.getState().switchSettingsTab('shortcuts') : useAppStore.getState().closeSettings());
+          ? useAppStore.getState().switchSettingsTab('general') : useAppStore.getState().closeSettings());
         const beforeWarnings=actWarnings.length;
         await act(async()=>outcome==='resolve'
           ? pending.resolve({version:'0.18.8',url:'https://github.com/Dchean/fluxreader/releases/tag/v0.18.8'})
@@ -109,15 +108,15 @@ for (const navigation of ['switch', 'close']) {
         await flush(3);
         assert.equal(actWarnings.length,beforeWarnings,'受控回包及清理不新增act警告');
         if(navigation==='switch'){
-          assert.match(entry.container.querySelector('.settings-content-pane').textContent,/Ctrl\+K/);
-          assert.doesNotMatch(entry.container.querySelector('.settings-content-pane').textContent,/0\.18\.8|检查失败/);
+          assert.match(document.body.querySelector('.settings-content-pane').textContent,/自动刷新/);
+          assert.doesNotMatch(document.body.querySelector('.settings-content-pane').textContent,/0\.18\.8|检查失败/);
           await act(async()=>useAppStore.getState().switchSettingsTab('about'));await flush(2);
-          assert.ok([...entry.container.querySelectorAll('button')].some(b=>b.textContent==='检查更新'),
+          assert.ok([...document.body.querySelectorAll('button')].some(b=>b.textContent==='检查更新'),
             '切回的新About实例保持空闲，不接受已卸载实例状态');
         }else{
           assert.equal(useAppStore.getState().settingsOpen,false,'回包不重开设置');
           await act(async()=>useAppStore.getState().openSettings());
-          assert.match(entry.container.querySelector('.settings-content-pane').textContent,
+          assert.match(document.body.querySelector('.settings-content-pane').textContent,
             outcome==='resolve' ? /0\.18\.8 可用/ : /检查失败/,
             '关闭设置保留常驻面板，重开能看到本次用户检查的终态');
         }
@@ -125,7 +124,7 @@ for (const navigation of ['switch', 'close']) {
         if(outcome==='reject')assert.ok(useAppStore.getState().toasts.some(t=>t.text.includes('fixture check failed after navigation')),
           '用户已发检查的失败仍报告，不伪装成功');
         await unmount(entry);
-      }finally{delete globalThis.__APP_VERSION_FOR_TESTS__;resetPlan();}
+      }finally{resetPlan();}
     });
   }
 }
@@ -134,25 +133,32 @@ componentTest('NF4条件时序防御：设置未落定时后台接手也等门�
   installBackend();resetPlan();resetStore();clearInvokeCalls();
   const {resetAppSettingsWriteStateForTests}=await import('../../dist-test/store/slices/settings.js');resetAppSettingsWriteStateForTests();
   seedFromRows([],{layout:'article'});
-  const rows=Array.from({length:1001},(_,i)=>mkRow({id:10001+i,feed_id:10,title:`startup-${i}`,is_read:i>=501,published_at:new Date(Date.UTC(2026,9,1)+i*1000).toISOString()}));
+  const rows=Array.from({length:1001},(_,i)=>mkRow({id:10001+i,feedId:10,title:`startup-${i}`,isRead:i>=501,publishedAt:new Date(Date.UTC(2026,9,1)+i*1000).toISOString()}));
   setCurrentRows(rows);
   const settings=deferred(),queries=[];
-  setPlan({get_setting:({key})=>key==='app_settings'?settings.promise:Promise.resolve(null),list_article_member_ids:({args})=>{
-    queries.push({...args});let selected=[...rows].sort((a,b)=>b.id-a.id);if(args.only_unread)selected=selected.filter(row=>!row.is_read);return Promise.resolve(selected.map(row=>row.id));
+  setPlan({app_bootstrap:()=>settings.promise,list_article_member_ids:({args})=>{
+    queries.push({...args});let selected=[...rows].sort((a,b)=>b.id-a.id);if(args.onlyUnread)selected=selected.filter(row=>!row.isRead);return Promise.resolve(selected.map(row=>row.id));
   }});
-  useAppStore.setState(s=>({activeViewFilter:'all',timelineFilter:'all',settings:{...s.settings,smartDedup:false},dataLoading:true,entries:[],articlesCursor:{}}));
+  useAppStore.setState(s=>({activeViewFilter:'all',timelineFilter:'all',settings:{...s.settings},dataLoading:true,entries:[],articlesCursor:{}}));
   const {createElement,act}=await import('react');const {default:App}=await import('../../src/App.tsx');
   try{
     const entry=await mount(createElement(App));await flush(3);
     let listeners;
-    await act(async()=>{listeners=globalThis.__DISPATCH_TAURI_EVENT__('feeds-updated',{new_articles:0,failed_feeds:0,merged_states:1});});await flush(3);
+    await act(async()=>{listeners=globalThis.__DISPATCH_TAURI_EVENT__('library:updated',{kind:'remoteSync',pulledEntries:0,mergedStates:1});});await flush(3);
     assert.equal(listeners,1);assert.ok(invokeCount('list_folders')>=2,'启动与事件接手的元数据读取均已并行发出');
     assert.equal(queries.length,0,'设置未接受时不能用默认筛选捕获完整成员');
     assert.equal(useAppStore.getState().entries.length,0,'设置在途时不能按默认all落地');
-    await act(async()=>settings.resolve(JSON.stringify({startupView:'unread',hideReadOnStartup:true,smartDedup:false})));
+    await act(async()=>settings.resolve({
+      appVersion:'0.20.0-test',
+      settings:{startupView:'unread',hideReadOnStartup:true},
+      settingsSchema:{settings:[]},
+      defaultPrompts:{summaryPrompt:'',translatePrompt:''},
+      startupNotices:[],
+      retentionHealth:{healthy:true,consecutiveFailures:0,lastFailure:null},
+    }));
     await waitFor(()=>entry.container.querySelectorAll('.article-card').length>0,{label:'未读启动视图自动首拉',timeout:8000});
     assert.equal(useAppStore.getState().activeViewFilter,'unread');
-    assert.ok(queries.some(q=>q.only_unread===true),'真实发出未读谓词首拉');
+    assert.ok(queries.some(q=>q.onlyUnread===true),'真实发出未读谓词首拉');
     assert.equal(useAppStore.getState().dataLoading,false);
     assert.ok(useAppStore.getState().entries.some(e=>!e.isRead));
     assert.equal(invokeCalls.some(c=>c.cmd==='ai_translate'||c.cmd==='ai_summarize'),false);

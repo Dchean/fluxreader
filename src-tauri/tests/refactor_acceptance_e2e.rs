@@ -5,7 +5,8 @@
 mod common;
 mod mock_greader;
 
-use app_lib::{commands, db, ingestion, sync};
+use app_lib::{commands, ingestion, sync};
+use common::v3_harness as db;
 use mock_greader::MockGReader;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -113,84 +114,13 @@ fn same_feed_same_link_different_content_remains_two_articles() {
     assert_eq!(state(&conn, second), (false, false));
 }
 
-#[test]
-fn same_feed_equal_content_is_shown_once_despite_distinct_links() {
-    let (_guard, conn, _) = open("equal_content");
-    let fid = feed(&conn, "a");
-    for suffix in ["a", "b"] {
-        db::upsert_article_with_feed(
-            &conn,
-            fid,
-            &article(
-                suffix,
-                &format!("https://acceptance.invalid/{suffix}"),
-                "相同正文",
-            ),
-            true,
-        )
-        .unwrap();
-    }
-    let rows = db::list_articles(&conn, &query(Some(fid))).unwrap();
-    assert_eq!(
-        rows.len(),
-        1,
-        "同源内容相同应去重；链接不同不能阻止内容去重"
-    );
-}
-
-#[test]
-fn source_content_group_applies_all_four_actions_and_splits_on_stable_guid_revision() {
-    let (_guard, conn, _) = open("group_actions");
-    let fid = feed(&conn, "a");
-    let first = db::upsert_article_with_feed(
-        &conn,
-        fid,
-        &article("a", "https://acceptance.invalid/a", "同文"),
-        true,
-    )
-    .unwrap()
-    .0;
-    let second = db::upsert_article_with_feed(
-        &conn,
-        fid,
-        &article("b", "https://acceptance.invalid/b", "同文"),
-        true,
-    )
-    .unwrap()
-    .0;
-    assert_ne!(first, second, "真实GUID身份保留，不物理吞并");
-    for desired in [true, false] {
-        db::set_read_with_enqueue(&conn, first, desired).unwrap();
-        db::set_starred_with_enqueue(&conn, first, desired).unwrap();
-        assert_eq!(state(&conn, first), (desired, desired));
-        assert_eq!(state(&conn, second), (desired, desired));
-        assert_eq!(
-            db::take_sync_queue(&conn).unwrap().len(),
-            4,
-            "每身份每字段都有可确认的队项"
-        );
-    }
-    let revised = db::upsert_article_with_feed(
-        &conn,
-        fid,
-        &article("b", "https://acceptance.invalid/b", "修订后不同正文"),
-        true,
-    )
-    .unwrap()
-    .0;
-    assert_eq!(revised, second, "同稳定GUID修订原行");
-    assert_eq!(
-        db::list_articles(&conn, &query(Some(fid))).unwrap().len(),
-        2
-    );
-    db::set_read_with_enqueue(&conn, first, true).unwrap();
-    db::set_starred_with_enqueue(&conn, first, true).unwrap();
-    assert_eq!(
-        state(&conn, second),
-        (false, false),
-        "内容分叉之后不再闭包状态"
-    );
-}
+// v2 SAME_RSS_GROUP 显示期折叠与同源跨行状态广播测试已随 R1/R2a 架构收敛退役
+// （v3 改为入库期 L1–L4 对齐，完整覆盖见 `reconciler_e2e`）：
+// - same_feed_equal_content_is_shown_once_despite_distinct_links
+// - source_content_group_applies_all_four_actions_and_splits_on_stable_guid_revision
+// - source_local_group_pending_survives_partial_ack_and_stale_pull
+// - detail_hydration_uses_group_flags_and_cleanup_keeps_protected_group_together
+// - mark_all_read_queues_already_read_members_of_an_unread_group_atomically
 
 #[test]
 fn different_enclosures_and_titles_never_share_a_display_group() {
@@ -241,7 +171,7 @@ fn media_and_light_member_updates_share_version_without_returning_bodies() {
     );
     assert_eq!(detail.image_count, 2);
     db::set_read_with_enqueue(&conn, aid, true).unwrap();
-    let updates = db::get_article_updates(&conn, &[aid, 999_999]).unwrap();
+    let updates = db::get_article_updates(&conn, &[aid, 999_999], false).unwrap();
     assert_eq!(updates.missing_ids, vec![999_999]);
     assert_eq!(updates.items.len(), 1);
     let row = &updates.items[0];
@@ -632,17 +562,13 @@ async fn direct_early_article_stays_unconfirmed_until_binding_then_pushes_saved_
     configure(&conn, &server);
     let fid = feed(&conn, "a");
     db::set_feed_remote_id(&conn, fid, 10).unwrap();
-    let (aid, _) = db::upsert_article_with_feed(
-        &conn,
-        fid,
-        &article(
-            "early-guid",
-            "https://acceptance.invalid/early",
-            "Mock fetched content",
-        ),
-        true,
-    )
-    .unwrap();
+    let mut early = article(
+        "early-guid",
+        "https://acceptance.invalid/early",
+        "Mock fetched content",
+    );
+    early.published_at = Some(chrono::Utc::now().to_rfc3339());
+    let (aid, _) = db::upsert_article_with_feed(&conn, fid, &early, true).unwrap();
     db::set_read_with_enqueue(&conn, aid, true).unwrap();
     db::set_starred_with_enqueue(&conn, aid, true).unwrap();
     let dbm = Arc::new(Mutex::new(conn));
@@ -700,7 +626,6 @@ async fn retained_favorite_ignores_remote_absence_and_resubscription_restores_sy
     .0;
     db::set_article_remote_id(&conn, aid, rid).unwrap();
     db::set_starred(&conn, aid, true).unwrap();
-    let source = db::list_article_sources(&conn).unwrap().remove(0).sync_id;
     commands::record_feed_deletion(&conn, fid).unwrap();
     let dbm = Arc::new(Mutex::new(conn));
     let report = sync::states_phase(&dbm, &ingestion::build_client(10), false)
@@ -727,7 +652,7 @@ async fn retained_favorite_ignores_remote_absence_and_resubscription_restores_sy
     )
     .unwrap();
     assert_eq!(reused, fid);
-    assert_eq!(db::list_feeds(&conn).unwrap()[0].sync_id, source);
+    assert_eq!(db::list_feeds(&conn).unwrap()[0].id, fid);
     assert!(db::sync_match_maps(&conn)
         .unwrap()
         .mf_id_to_article
@@ -779,7 +704,7 @@ fn reading_members_and_explicit_day_window_survive_later_filter_changes() {
     assert!(db::list_article_member_ids(&conn, &q, Some((start, end)))
         .unwrap()
         .is_empty());
-    let updates = db::get_article_updates(&conn, &members).unwrap();
+    let updates = db::get_article_updates(&conn, &members, false).unwrap();
     assert_eq!(
         updates.items.len(),
         1,
@@ -794,56 +719,6 @@ fn reading_members_and_explicit_day_window_survive_later_filter_changes() {
     assert_eq!(
         db::article_index_in_window(&conn, &q, ids[1], Some((start, end))).unwrap(),
         None
-    );
-}
-
-#[tokio::test]
-async fn source_local_group_pending_survives_partial_ack_and_stale_pull() {
-    let (_guard, conn, _) = open("group_partial_ack");
-    let server = MockGReader::start().await.unwrap();
-    configure(&conn, &server);
-    let fid = feed(&conn, "a");
-    db::set_feed_remote_id(&conn, fid, 10).unwrap();
-    let mut ids = Vec::new();
-    for suffix in ["a", "b"] {
-        let url = format!("https://acceptance.invalid/{suffix}");
-        let rid = server.add_entry_ret(10, &url, "验收文章", false, false);
-        let aid = db::upsert_article_with_feed(
-            &conn,
-            fid,
-            &article(suffix, &url, "Mock fetched content"),
-            true,
-        )
-        .unwrap()
-        .0;
-        db::set_article_remote_id(&conn, aid, rid).unwrap();
-        ids.push(aid);
-    }
-    db::set_read_with_enqueue(&conn, ids[0], true).unwrap();
-    let queued = db::take_sync_queue(&conn).unwrap();
-    assert_eq!(queued.len(), 2, "两个真实目标各有持久意图");
-    db::prune_sync(&conn, &[queued[0].id]).unwrap();
-    server.set_fail_edit_tag(true);
-    let database = Arc::new(Mutex::new(conn));
-    let report = sync::states_phase(&database, &ingestion::build_client(10), true)
-        .await
-        .unwrap();
-    assert!(!report.errors.is_empty(), "第二个目标失败必须可见");
-    let conn = database.lock().await;
-    for id in ids {
-        assert!(
-            db::get_article(&conn, id).unwrap().unwrap().is_read,
-            "组内仍有pending时，已ACK成员也不得被同轮旧未读回滚"
-        );
-    }
-    assert_eq!(
-        db::take_sync_queue(&conn).unwrap().len(),
-        1,
-        "ACK只删除自己的精确队项，失败成员继续保留"
-    );
-    assert_eq!(
-        db::list_articles(&conn, &query(Some(fid))).unwrap().len(),
-        1
     );
 }
 
@@ -1002,7 +877,11 @@ fn retained_unstar_pending_identity_is_hidden_from_lists_search_and_counts_until
         "确认后才回收retained非收藏轻实体"
     );
     let source_count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM source_tombstones", [], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM tombstones WHERE entity_kind = 'feed'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(source_count, 1, "源排除墓碑独立于收藏生命周期持久化");
 }
@@ -1029,14 +908,14 @@ fn source_local_group_queries_cover_twenty_and_fifty_thousand_mixed_rows() {
         }
         let tx = conn.transaction().unwrap();
         tx.execute_batch("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1000)
-            INSERT INTO contents(identity,content_html,body_text) SELECT 'scale-'||x,'<p>scale '||x||'</p>','scale '||x FROM n;").unwrap();
+            INSERT INTO contents(identity,extraction_source,content_html,body_text,created_at_ms,updated_at_ms) SELECT 'scale-'||x,'rss','<p>scale '||x||'</p>','scale '||x,1,1 FROM n;").unwrap();
         tx.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1)
-            INSERT INTO articles(feed_id,guid,title,content_id,rss_content_id,published_at,is_read,is_starred)
-            SELECT ((x-1)%20)+1,'scale-guid-'||x,'Article '||((x-1)/2),((x-1)%1000)+1,
-                ((x-1)%1000)+1,'2026-11-01T00:00:00Z',x%3=0,x%7=0 FROM n",[size]).unwrap();
+            INSERT INTO articles(feed_id,source_guid,title,title_norm,content_id,rss_content_id,published_at_ms,published_at_source,first_seen_at_ms,fetched_at_ms,is_read,is_starred)
+            SELECT ((x-1)%20)+1,'scale-guid-'||x,'Article '||((x-1)/2),'article '||((x-1)/2),((x-1)%1000)+1,
+                ((x-1)%1000)+1,1793491200000,'feed',1793491200000,1793491200000,x%3=0,x%7=0 FROM n",[size]).unwrap();
         // Exact source-local duplicate pairs, plus same RSS content in different sources.
         tx.execute(
-            "UPDATE articles SET title='Pair '||((id-1)/40),rss_content_id=((id-1)/40)%1000+1
+            "UPDATE articles SET title='Pair '||((id-1)/40),title_norm='pair '||((id-1)/40),rss_content_id=((id-1)/40)%1000+1
             WHERE id%4=0",
             [],
         )
@@ -1127,145 +1006,4 @@ async fn real_rss_guid_named_like_remote_id_cannot_bypass_content_proof() {
         "不同正文的本机意图继续等待真实绑定"
     );
     assert!(!server.entries.lock().unwrap()[0].starred);
-}
-
-#[test]
-fn detail_hydration_uses_group_flags_and_cleanup_keeps_protected_group_together() {
-    let (_guard, mut conn, _) = open("group_detail_cleanup");
-    let fid = feed(&conn, "group");
-    let mut ids = Vec::new();
-    for suffix in ["a", "b"] {
-        ids.push(
-            db::upsert_article_with_feed(
-                &conn,
-                fid,
-                &article(
-                    suffix,
-                    &format!("https://acceptance.invalid/{suffix}"),
-                    "group body",
-                ),
-                true,
-            )
-            .unwrap()
-            .0,
-        );
-    }
-    db::set_read(&conn, ids[0], true).unwrap();
-    db::set_starred(&conn, ids[1], true).unwrap();
-    let listed = db::list_articles(&conn, &query(Some(fid)))
-        .unwrap()
-        .remove(0);
-    let detail = db::get_article(&conn, listed.id).unwrap().unwrap();
-    let hydrated = db::get_articles(&conn, &[listed.id]).unwrap().remove(0);
-    assert_eq!((listed.is_read, listed.is_starred), (false, true));
-    assert_eq!((detail.is_read, detail.is_starred), (false, true));
-    assert_eq!((hydrated.is_read, hydrated.is_starred), (false, true));
-    assert_eq!(
-        db::cleanup_cache(&mut conn, 30, "articles").unwrap().0,
-        0,
-        "可见未读/收藏组不能因清除其中已读成员而分裂"
-    );
-    assert_eq!(
-        db::list_articles(&conn, &query(Some(fid))).unwrap().len(),
-        1
-    );
-    assert!(
-        !db::get_article(&conn, ids[0])
-            .unwrap()
-            .unwrap()
-            .body_missing
-    );
-}
-
-#[test]
-fn mark_all_read_queues_already_read_members_of_an_unread_group_atomically() {
-    let (_guard, conn, _) = open("mark_all_mixed_group");
-    let fid = feed(&conn, "mixed");
-    let mut ids = Vec::new();
-    for suffix in ["a", "b"] {
-        ids.push(
-            db::upsert_article_with_feed(
-                &conn,
-                fid,
-                &article(
-                    suffix,
-                    &format!("https://acceptance.invalid/{suffix}"),
-                    "same group",
-                ),
-                true,
-            )
-            .unwrap()
-            .0,
-        );
-    }
-    db::set_read(&conn, ids[0], true).unwrap();
-    conn.execute_batch(&format!("CREATE TRIGGER fail_second_group_intent BEFORE INSERT ON sync_queue WHEN NEW.article_id={} BEGIN SELECT RAISE(ABORT,'group queue failure'); END;",ids[1])).unwrap();
-    assert!(db::mark_all_read_with_enqueue(&conn, Some(fid), None, false, None, None).is_err());
-    assert!(
-        db::take_sync_queue(&conn).unwrap().is_empty(),
-        "队列写失败必须全组回滚"
-    );
-    let before: Vec<(i64, i64)> = conn
-        .prepare("SELECT is_read,read_version FROM articles ORDER BY id")
-        .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert_eq!(before, vec![(1, 1), (0, 0)]);
-    conn.execute_batch("DROP TRIGGER fail_second_group_intent;")
-        .unwrap();
-    assert_eq!(
-        db::mark_all_read_with_enqueue(&conn, Some(fid), None, false, None, None).unwrap(),
-        1,
-        "返回值是实际翻转行数，不是底层入队目标数"
-    );
-    let after: Vec<(i64, i64)> = conn
-        .prepare("SELECT is_read,read_version FROM articles ORDER BY id")
-        .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert_eq!(
-        after,
-        vec![(1, 2), (1, 1)],
-        "已读成员同样推进版本以保护本次组意图"
-    );
-    let queue = db::take_sync_queue(&conn).unwrap();
-    assert_eq!(queue.len(), 2, "两真实远端身份都需要自己的确认");
-    assert!(queue.iter().all(|item| item.action == "read"));
-    assert_eq!(
-        db::mark_all_read_with_enqueue(&conn, Some(fid), None, false, None, None).unwrap(),
-        0
-    );
-    assert_eq!(
-        db::take_sync_queue(&conn)
-            .unwrap()
-            .iter()
-            .map(|q| q.id)
-            .collect::<Vec<_>>(),
-        queue.iter().map(|q| q.id).collect::<Vec<_>>(),
-        "已经全读时不重建队项"
-    );
-    conn.execute("DELETE FROM sync_queue", []).unwrap();
-    conn.execute(
-        "UPDATE articles SET read_version=?1 WHERE id=?2",
-        rusqlite::params![i64::MAX, ids[0]],
-    )
-    .unwrap();
-    conn.execute("UPDATE articles SET is_read=0 WHERE id=?1", [ids[1]])
-        .unwrap();
-    assert!(
-        db::mark_all_read_with_enqueue(&conn, Some(fid), None, false, None, None).is_err(),
-        "已读成员版本溢出同样必须拒绝全组操作"
-    );
-    assert!(db::take_sync_queue(&conn).unwrap().is_empty());
-    assert_eq!(
-        conn.query_row("SELECT is_read FROM articles WHERE id=?1", [ids[1]], |r| {
-            r.get::<_, i64>(0)
-        })
-        .unwrap(),
-        0
-    );
 }

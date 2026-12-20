@@ -12,7 +12,7 @@
 // - jsdom 的布局/网络 API 与外部 IPC 使用明确 fake，不代替真实 Tauri/Edge。
 //
 // Note: 业务组件与runner自检各保留原ref看门狗和完整收尾；总入口不漏组、失败继续并聚合。
-// 见 .agents/notes/implemented/testing/2026-09-16-测试门禁与断言纪律.md
+// 见 .agents/decisions.md
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -127,7 +127,9 @@ if (args.length === 0) {
     /* 2026-11-02：关闭态浮层输入不抢焦——ModalOverlay 常驻挂载 + 条件 autoFocus
        的真实挂载回归（jsdom 不尊崇 inert，修前该通道必红）。 */
     await import('./component-tests/modal-autofocus.test.mjs');
+    await import('./component-tests/ui-primitives.test.mjs');
     await import('./component-tests/ai-config-race.test.mjs');
+    await import('./component-tests/r4b-features.test.mjs');
   } else {
     await import('./component-tests/runner-selfcheck.test.mjs');
   }

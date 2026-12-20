@@ -41,16 +41,25 @@ jobs:
         if: ${{ (success() || failure()) && steps.checkout.outcome == 'success' && steps.node.outcome == 'success' }}
         run: node --test tools/release/release.test.mjs
 
-      # Note: 文档结构门禁——索引覆盖、相对链接、锚点、docs/ 内禁止行号。
-      # 它只守结构，不判内容与代码是否一致（那靠 docs/maintenance.md 的流程与审计）。
-      - name: Docs index & links
+      - name: Documentation governance
         if: ${{ (success() || failure()) && steps.checkout.outcome == 'success' && steps.node.outcome == 'success' }}
         run: npm run docs:check
 
+      - name: Documentation checker regression
+        if: ${{ (success() || failure()) && steps.checkout.outcome == 'success' && steps.node.outcome == 'success' }}
+        run: node --test tools/docs-check.test.mjs
+
+      - name: Theme contrast check
+        if: ${{ (success() || failure()) && steps.checkout.outcome == 'success' && steps.node.outcome == 'success' }}
+        run: npm run check:contrast
+
+      - name: Design & IPC contract check (all rules)
+        if: ${{ (success() || failure()) && steps.checkout.outcome == 'success' && steps.node.outcome == 'success' }}
+        run: npm run check:design
+
       # Note: 四个前端门禁各自可跑、失败信息指向自身——lint/build 的任一失败不得
       # 挡住后面的状态与挂载回归；安装失败时后续步骤没有可执行前提，才统一跳过。
-      # 任一失败仍让 job 变红，不用 continue-on-error 掩盖。理由与断言纪律见
-      # .agents/notes/implemented/testing/2026-09-16-测试门禁与断言纪律.md
+      # 任一失败仍让 job 变红，不用 continue-on-error 掩盖。理由与断言纪律见 .agents/LESSONS.md。
       - name: Lint (oxlint)
         if: ${{ (success() || failure()) && steps.checkout.outcome == 'success' && steps.node.outcome == 'success' && steps.install.outcome == 'success' }}
         run: npm run lint
@@ -144,7 +153,7 @@ jobs:
       # 均带明确执行条件：前置门禁无论成功或失败都继续（success() || failure()），
       # 但只在 checkout 与 toolchain 正常时运行——否则错误会指向缺失的工程而非真实
       # 原因；任一失败步骤都会让 job 变红，不用 continue-on-error 掩盖。理由与断言
-      # 纪律见 .agents/notes/implemented/testing/2026-09-16-测试门禁与断言纪律.md
+      # 纪律见 .agents/LESSONS.md。
       - name: Format (cargo fmt --check)
         if: ${{ (success() || failure()) && steps.checkout.outcome == 'success' && steps.toolchain.outcome == 'success' }}
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check

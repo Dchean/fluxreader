@@ -18,9 +18,9 @@
 
 mod common;
 
-use app_lib::db;
 use app_lib::fever::FeverClient;
 use app_lib::sync;
+use common::v3_harness as db;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1093,26 +1093,30 @@ fn bound_remote_id(conn: &rusqlite::Connection, remote_id: i64) -> bool {
         == 1
 }
 
-/// 读 Fever 历史状态原始值（内部 settings，无 schema 版本）。
-/// None = 键缺失（Unknown）；"pending:<id>" = 未完成；"complete" = 已取尽。
-/// 测试直接断言原始编码，便于看清「状态没被提前当完成」。
+/// 读 Fever 历史状态原始值（v3 存储在 sync_cursors，JSON 编码）。
+/// None = 键缺失（Unknown）；"pending:<id>" = 未完成；"complete" = 已取尽；损坏值原样返回。
 fn history_state(conn: &rusqlite::Connection) -> Option<String> {
-    conn.query_row(
-        "SELECT value FROM settings WHERE key = 'fever_history_state'",
-        [],
-        |r| r.get::<_, String>(0),
-    )
-    .ok()
+    let raw: String = conn
+        .query_row(
+            "SELECT value FROM sync_cursors WHERE key = 'fever_history_state'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()?;
+    match serde_json::from_str::<app_lib::storage::repo::sync_state::FeverHistoryState>(&raw) {
+        Ok(state) if state.complete => Some("complete".to_string()),
+        Ok(state) => state.next_max_id.map(|id| format!("pending:{id}")),
+        Err(_) => Some(raw),
+    }
 }
 
-/// 注入：settings 中指定 key 的写入失败（**真 DB trigger**）。settings 写入是
-/// UPSERT，INSERT/UPDATE 两条触发路径都覆盖，确保任何写尝试都被 ABORT。
+/// 注入：sync_cursors 中指定 key 的写入失败（**真 DB trigger**）。
 fn install_settings_write_failure(conn: &rusqlite::Connection, key: &str) {
     conn.execute_batch(&format!(
-        "CREATE TRIGGER opt005_fail_settings_ins BEFORE INSERT ON settings \
+        "CREATE TRIGGER opt005_fail_settings_ins BEFORE INSERT ON sync_cursors \
          WHEN NEW.key = '{key}' \
          BEGIN SELECT RAISE(ABORT, 'injected settings write failure'); END;
-         CREATE TRIGGER opt005_fail_settings_upd BEFORE UPDATE ON settings \
+         CREATE TRIGGER opt005_fail_settings_upd BEFORE UPDATE ON sync_cursors \
          WHEN NEW.key = '{key}' \
          BEGIN SELECT RAISE(ABORT, 'injected settings write failure'); END;"
     ))
@@ -1127,15 +1131,16 @@ fn remove_settings_write_failure(conn: &rusqlite::Connection) {
     .unwrap();
 }
 
-/// 注入：指定 guid 的文章 INSERT 失败（真 DB trigger）。
+/// 注入：指定 guid（或 `remote-<id>`）的文章 INSERT 失败（真 DB trigger）。
 fn install_article_insert_failure(conn: &rusqlite::Connection, guid: &str) {
-    let guid = guid
-        .strip_prefix("remote-")
-        .map(db::remote_identity_guid)
-        .unwrap_or_else(|| guid.to_string());
+    let cond = if let Some(id) = guid.strip_prefix("remote-") {
+        format!("NEW.remote_id = {id}")
+    } else {
+        format!("NEW.source_guid = '{guid}'")
+    };
     conn.execute_batch(&format!(
         "CREATE TRIGGER opt005_fail_article_ins BEFORE INSERT ON articles \
-         WHEN NEW.guid = '{guid}' \
+         WHEN {cond} \
          BEGIN SELECT RAISE(ABORT, 'injected article insert failure'); END;"
     ))
     .unwrap();
@@ -1146,17 +1151,18 @@ fn remove_article_insert_failure(conn: &rusqlite::Connection) {
         .unwrap();
 }
 
-/// 注入：指定 guid 的文章 UPDATE 失败（真 DB trigger）。R3 失败页标记测试用——
+/// 注入：指定 guid（或 `remote-<id>`）的文章 UPDATE 失败（真 DB trigger）。R3 失败页标记测试用——
 /// 重放/回填路径对既有行走 UPDATE（INSERT 注入打不到），触发器随页事务一起
 /// 阻断并回滚。
 fn install_article_update_failure(conn: &rusqlite::Connection, guid: &str) {
-    let guid = guid
-        .strip_prefix("remote-")
-        .map(db::remote_identity_guid)
-        .unwrap_or_else(|| guid.to_string());
+    let cond = if let Some(id) = guid.strip_prefix("remote-") {
+        format!("OLD.remote_id = {id}")
+    } else {
+        format!("OLD.source_guid = '{guid}'")
+    };
     conn.execute_batch(&format!(
         "CREATE TRIGGER opt007_fail_article_upd BEFORE UPDATE ON articles \
-         WHEN OLD.guid = '{guid}' \
+         WHEN {cond} \
          BEGIN SELECT RAISE(ABORT, 'injected article update failure'); END;"
     ))
     .unwrap();
@@ -2031,7 +2037,11 @@ async fn fever_binding_failure_blocks_separate_states_phase() {
         db::set_last_sync_ts(&conn, 690_002).unwrap();
         db::set_fever_history_pending(&conn, 55).unwrap();
         conn.execute_batch(
-            "CREATE TRIGGER opt019_fever_fail_remote_11
+            "CREATE TRIGGER opt019_fever_fail_remote_11_ins
+             BEFORE INSERT ON feeds
+             WHEN NEW.remote_id = 11
+             BEGIN SELECT RAISE(ABORT, 'injected Fever remote 11 failure'); END;
+             CREATE TRIGGER opt019_fever_fail_remote_11
              BEFORE UPDATE OF remote_id ON feeds
              WHEN NEW.remote_id = 11
              BEGIN SELECT RAISE(ABORT, 'injected Fever remote 11 failure'); END;",
@@ -2732,13 +2742,18 @@ async fn failed_page_rollback_leaves_no_data_change_marker() {
             .unwrap();
         // 现场改造 2：清空 90 的正文（重放会 backfill 补回 → 页内真实变化）。
         conn.execute(
-            "UPDATE contents SET content_html = NULL, body_text = ''
-             WHERE id IN (SELECT content_id FROM articles WHERE remote_id = 90)",
+            "UPDATE articles SET content_id = NULL, rss_content_id = NULL WHERE remote_id = 90",
             [],
         )
         .unwrap();
         // 触发顶部重放：历史状态重置为 Unknown（拉取仍从顶部走）。
         db::reset_fever_history_state(&conn).unwrap();
+        // v3 跳过字段无变化的空写 UPDATE；先改旧标题确保重放时真正触发 UPDATE 故障注入。
+        conn.execute(
+            "UPDATE articles SET title = 'old-85' WHERE remote_id = 85",
+            [],
+        )
+        .unwrap();
         // 注入：remote-85 的既有行 UPDATE 失败（重放/回填路径 = UPDATE）。
         install_article_update_failure(&conn, "remote-85");
     }
@@ -2795,7 +2810,7 @@ async fn unknown_history_state_with_existing_since_auto_backfills() {
     {
         let conn = db.lock().await;
         seed_bound_feed(&conn);
-        db::set_setting(&conn, "sync_last_entry_id", "100").unwrap();
+        db::set_last_sync_entry_id(&conn, 100).unwrap();
         // 旧库形态：无 fever_history_state 键（Unknown）。
     }
     let report = sync::states_phase(&db, &http(), false)
@@ -2823,15 +2838,19 @@ async fn corrupt_history_state_errors_without_touching_cursor() {
     {
         let conn = db.lock().await;
         seed_bound_feed(&conn);
-        db::set_setting(&conn, "sync_last_entry_id", "100").unwrap();
-        db::set_setting(&conn, "fever_history_state", "garbage-value").unwrap();
+        db::set_last_sync_entry_id(&conn, 100).unwrap();
+        app_lib::storage::repo::sync_state::set_cursor(
+            &conn,
+            "fever_history_state",
+            "garbage-value",
+        )
+        .unwrap();
     }
     let report = sync::states_phase(&db, &http(), false).await.expect("sync");
     assert!(
-        report
-            .errors
-            .iter()
-            .any(|e| e.contains("fever_history_state") || e.contains("损坏")),
+        report.errors.iter().any(|e| {
+            e.contains("fever_history_state") || e.contains("损坏") || e.contains("历史状态不可读")
+        }),
         "损坏状态必须显式报错：{:?}",
         report.errors
     );
@@ -2922,9 +2941,9 @@ async fn since_short_page_after_hook_filter_continues_to_empty() {
     {
         let conn = db.lock().await;
         seed_bound_feed(&conn);
-        db::set_setting(&conn, "sync_last_entry_id", "150").unwrap();
+        db::set_last_sync_entry_id(&conn, 150).unwrap();
         // 历史已完成：本用例只测增量短页继续（Unknown 会自动补历史，混淆前提）。
-        db::set_setting(&conn, "fever_history_state", "complete").unwrap();
+        db::set_fever_history_complete(&conn).unwrap();
     }
     let report = sync::states_phase(&db, &http(), false)
         .await
@@ -3022,9 +3041,9 @@ async fn incremental_failure_cursor_not_pushed_by_with_ids_backfill() {
     {
         let conn = db.lock().await;
         seed_bound_feed(&conn);
-        db::set_setting(&conn, "sync_last_entry_id", "100").unwrap();
+        db::set_last_sync_entry_id(&conn, 100).unwrap();
         // 历史已完成：本用例只测增量游标隔离（Unknown 会自动补历史，会污染前提）。
-        db::set_setting(&conn, "fever_history_state", "complete").unwrap();
+        db::set_fever_history_complete(&conn).unwrap();
     }
     let http_client = http();
     let report = sync::states_phase(&db, &http_client, false)
@@ -3315,7 +3334,7 @@ async fn page_failure_then_rebuild_map_error_terminates_round() {
     {
         let conn = db.lock().await;
         seed_bound_feed(&conn);
-        db::set_setting(&conn, "sync_last_entry_id", "50").unwrap();
+        db::set_last_sync_entry_id(&conn, 50).unwrap();
         // 页 2 的 120 号 INSERT 失败（真 DB trigger）。
         install_article_insert_failure(&conn, "remote-120");
         // 锚文章：url_norm 初始正常（首读成功），页 1 首条（51）落库的 AFTER
@@ -3323,7 +3342,7 @@ async fn page_failure_then_rebuild_map_error_terminates_round() {
         let anchor = seed_anchor_article(&conn);
         conn.execute_batch(&format!(
             "CREATE TRIGGER opt005_r3_pollute AFTER INSERT ON articles \
-             WHEN NEW.guid = char(1)||'fluxreader:remote'||char(1)||'51' \
+             WHEN NEW.remote_id = 51 \
              BEGIN UPDATE articles SET read_version = x'00' WHERE id = {anchor}; END;"
         ))
         .unwrap();
@@ -3460,7 +3479,11 @@ async fn fever_cross_feed_same_url_keeps_independent_entries() {
             enclosure_url: None,
             enclosure_mime: None,
             duration_sec: None,
-            published_at: Some(chrono::Utc::now().to_rfc3339()),
+            published_at: Some(
+                chrono::DateTime::from_timestamp(1_700_000_000, 0)
+                    .unwrap()
+                    .to_rfc3339(),
+            ),
             source: "direct".into(),
         };
         db::upsert_article_with_feed(&conn, feed10, &article("g-f10"), false).unwrap();
@@ -3644,7 +3667,11 @@ async fn seed_cross_feed_pair(
             enclosure_url: None,
             enclosure_mime: None,
             duration_sec: None,
-            published_at: Some(chrono::Utc::now().to_rfc3339()),
+            published_at: Some(
+                chrono::DateTime::from_timestamp(1_700_000_000, 0)
+                    .unwrap()
+                    .to_rfc3339(),
+            ),
             source: "direct".into(),
         };
         db::upsert_article_with_feed(&conn, feed10, &article("g-f10"), false).unwrap();
@@ -3656,7 +3683,7 @@ async fn seed_cross_feed_pair(
 /// 队列里 `read` 动作的队项数。
 fn queued_read_count(conn: &rusqlite::Connection) -> i64 {
     conn.query_row(
-        "SELECT COUNT(*) FROM sync_queue WHERE action = 'read'",
+        "SELECT COUNT(*) FROM sync_queue WHERE field = 'read' AND desired_state = 1",
         [],
         |r| r.get(0),
     )
@@ -3906,8 +3933,8 @@ ACK 写回确认（2026-11-03）：Fever mark=item 的宽松 200 不得直接出
 
 fn seed_ack_article(conn: &rusqlite::Connection, remote_id: i64) -> i64 {
     conn.execute(
-        "INSERT OR IGNORE INTO feeds (feed_url, title)
-         VALUES ('https://fever-ack.example/rss', 'ACK')",
+        "INSERT OR IGNORE INTO feeds (feed_url, feed_url_norm, title, fetched_title, created_at_ms, updated_at_ms)
+         VALUES ('https://fever-ack.example/rss', 'https://fever-ack.example/rss', 'ACK', 'ACK', 1, 1)",
         [],
     )
     .unwrap();
@@ -3919,8 +3946,8 @@ fn seed_ack_article(conn: &rusqlite::Connection, remote_id: i64) -> i64 {
         )
         .unwrap();
     conn.execute(
-        "INSERT INTO articles (feed_id, guid, title, url)
-         VALUES (?1, ?2, 'ACK', ?3)",
+        "INSERT INTO articles (feed_id, source_guid, title, title_norm, url, published_at_ms, published_at_source, first_seen_at_ms, fetched_at_ms)
+         VALUES (?1, ?2, 'ACK', 'ack', ?3, 1700000000000, 'feed', 1700000000000, 1700000000000)",
         rusqlite::params![
             feed_id,
             format!("fever-ack-{remote_id}"),

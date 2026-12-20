@@ -59,10 +59,10 @@ export async function run(ctx) {
 
   /* 2026-11-04：全刷入口必须随 syncMode 如实描述源集合。 */
   const { refreshAllLabel } = await import('../../dist-test/lib/copyPolicy.js');
-  checkNew('刷新文案：direct 显示「刷新全部订阅源」',
-    refreshAllLabel('direct') === '刷新全部订阅源');
-  checkNew('刷新文案：hybrid 显示「刷新本地订阅源」',
-    refreshAllLabel('hybrid') === '刷新本地订阅源');
+  checkNew('刷新文案：local_direct 显示「刷新全部订阅源」',
+    refreshAllLabel('local_direct') === '刷新全部订阅源');
+  checkNew('刷新文案：follow_remote 显示「刷新本地订阅源」',
+    refreshAllLabel('follow_remote') === '刷新本地订阅源');
 
   /* ============================================================
      TASK-059：Endpoint 自动适配（只填域名）
@@ -230,8 +230,8 @@ export async function run(ctx) {
   checkNew('(f4) 有同步失败时，失败文案**前置**于「已刷新…」（否则第一眼读到的是成功）',
     /\$\{syncFailures\.join\('，'\)\}，\$\{base\}/.test(syncSliceSrc));
   checkNew('(f4) 无同步失败时走 `base` 原分支：既有三条成功文案逐字保留（含顺序与分隔符）',
-    /已刷新，新增 \$\{summary\.new_articles\} 条，\$\{summary\.failed_feeds\} 个源直连失败/.test(syncSliceSrc)
-    && /已刷新，新增 \$\{summary\.new_articles\} 条`/.test(syncSliceSrc)
+    /已刷新，新增 \$\{summary\.newArticles\} 条，\$\{summary\.failedFeeds\} 个源直连失败/.test(syncSliceSrc)
+    && /已刷新，新增 \$\{summary\.newArticles\} 条`/.test(syncSliceSrc)
     && syncSliceSrc.includes("'已刷新，无新文章'"));
   checkNew('(f4) 提示为纯函数：同输入两次结果一致、不改动入参',
     (() => {
@@ -248,39 +248,25 @@ export async function run(ctx) {
      两类场景：(a) 同步无失败 ⇒ 必须与旧文案逐字相同；
               (b) 同步有失败 ⇒ 失败必须出现，且**前置**于「已刷新…」。 */
   const syncPhasePlan = { feeds: { errors: [] }, states: { errors: [] } };
-  const refreshPlan = { value: { new_articles: 3, failed_feeds: 0 } };
+  const refreshPlan = { value: { newArticles: 3, failedFeeds: 0 } };
   // R1：__INVOKE__ 覆盖必须 finally 复原（成功/异常都保全原值）
   const restoreInvokeF5 = overrideGlobal(globalThis, '__INVOKE__', (cmd, args) => {
     S.invokeCalls.push({ cmd, args });
     switch (cmd) {
       case 'sync_run': {
         const phase = (which) => ({
-          pushed_states: 0, pushed_feeds: 0, pulled_feeds: 0, pulled_entries: 0,
-          merged_states: 0, errors: syncPhasePlan[which].errors,
+          pushedStates: 0, pushedFeeds: 0, pulledFeeds: 0, pulledEntries: 0,
+          mergedStates: 0, errors: syncPhasePlan[which].errors,
         });
-        return Promise.resolve({ activity_id: 1, feeds: phase('feeds'), states: phase('states'), error: null });
-      }
-      case 'sync_phase': {
-        /* api.syncPhase 的调用形态是 `inv('sync_phase', { which, full })`——
-           第二参数**就是** args 对象本身（不像 list_articles 那样再包一层 `{ args }`）。
-           此处曾误写成 `args.args.which`，导致两个阶段都回落到 'feeds'，
-           于是 states 阶段的消费点**完全没有被 (f5) 覆盖**（审查 FINDING 实测：
-           删掉 states 的消费后全套仍 275/275）。 */
-        const which = (args && args.which) || 'feeds';
-        return Promise.resolve({
-          pushed_states: 0, pushed_feeds: 0, pulled_feeds: 0, pulled_entries: 0,
-          merged_states: 0,
-          errors: (syncPhasePlan[which] && syncPhasePlan[which].errors) || [],
-        });
+        return Promise.resolve({ activityId: 1, feeds: phase('feeds'), states: phase('states'), error: null });
       }
       case 'refresh_all_feeds': return Promise.resolve(refreshPlan.value);
       case 'list_folders': return Promise.resolve([]);
       case 'list_feeds': return Promise.resolve([]);
       case 'list_article_sources': return Promise.resolve([]);
       case 'list_article_member_ids': return Promise.resolve([]);
-      case 'get_article_updates': return Promise.resolve({ items: [], missing_ids: [] });
-      case 'list_articles': return Promise.resolve([]);
-      case 'article_counts': return Promise.resolve({});
+      case 'get_article_updates': return Promise.resolve({ items: [], missingIds: [] });
+      case 'counts_snapshot': return Promise.resolve({ feeds: [], scope: null });
       default: return Promise.resolve(null);
     }
   });
@@ -297,7 +283,7 @@ export async function run(ctx) {
   // (a) 无失败：文案必须与改动前逐字相同
   syncPhasePlan.feeds = { errors: [] };
   syncPhasePlan.states = { errors: [] };
-  refreshPlan.value = { new_articles: 3, failed_feeds: 0 };
+  refreshPlan.value = { newArticles: 3, failedFeeds: 0 };
   let toasts = await captureToasts(async () => {
     store.getState().triggerManualSync();
     for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 5));
@@ -305,7 +291,7 @@ export async function run(ctx) {
   checkNew('(f5) 运行时·无失败：最终 toast 逐字为「已刷新，新增 3 条」（与改动前相同）',
     toasts.includes('已刷新，新增 3 条'), JSON.stringify(toasts));
 
-  refreshPlan.value = { new_articles: 3, failed_feeds: 2 };
+  refreshPlan.value = { newArticles: 3, failedFeeds: 2 };
   toasts = await captureToasts(async () => {
     store.getState().triggerManualSync();
     for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 5));
@@ -324,7 +310,7 @@ export async function run(ctx) {
   // (b) 有失败：必须出现，且前置
   syncPhasePlan.feeds = { errors: ['拉取订阅 http://x/a.xml 建本地失败: boom'] };
   syncPhasePlan.states = { errors: [] };
-  refreshPlan.value = { new_articles: 3, failed_feeds: 0 };
+  refreshPlan.value = { newArticles: 3, failedFeeds: 0 };
   toasts = await captureToasts(async () => {
     store.getState().triggerManualSync();
     for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 5));
@@ -341,7 +327,7 @@ export async function run(ctx) {
      消费后本断言仍会通过；加上它之后该缺陷即被捕获。 */
   syncPhasePlan.feeds = { errors: [] };
   syncPhasePlan.states = { errors: ['状态阶段失败: [db] states boom'] };
-  refreshPlan.value = { new_articles: 4, failed_feeds: 0 };
+  refreshPlan.value = { newArticles: 4, failedFeeds: 0 };
   toasts = await captureToasts(async () => {
     store.getState().triggerManualSync();
     for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 5));
@@ -357,7 +343,7 @@ export async function run(ctx) {
      右对齐元素向左溢出 → 实测应用最小宽度（980px 窗口 / 847px 视口）下溢出 **315px**，
      **恰好把「有 N 项失败」这个标记本身推到屏幕外**——本任务要交付的可见性在窄窗失效。
      修法：layer 加 `max-width: min(460px, calc(100vw - 40px))`、pill 改为可换行。 */
-  const cssSrc = fs.readFileSync(new URL('../../src/styles/base.css', import.meta.url), 'utf8');
+  const cssSrc = fs.readFileSync(new URL('../../src/components/Overlays.module.css', import.meta.url), 'utf8');
   checkNew('(f6) toast 层宽度受视口约束（防窄窗口下长提示溢出屏幕左侧）',
     /\.toast-layer\s*\{[^}]*max-width:\s*min\(460px,\s*calc\(100vw - 40px\)\)/s.test(cssSrc));
   checkNew('(f6) toast 文案允许换行（防长失败提示被截断而看不到原因）',
@@ -377,11 +363,12 @@ export async function run(ctx) {
      未消毒（rawTranslatedIds 命中）→ 纯文本插值；消毒后 → dangerouslySetInnerHTML。
      修前卡片为纯文本插值（无分支、无 dangerouslySetInnerHTML）→ 断言失败。
      ============================================================ */
-  const tlSrc = fs.readFileSync(new URL('../../src/components/Timeline.tsx', import.meta.url), 'utf8');
+  const socialCardSrc = fs.readFileSync(new URL('../../src/components/timeline/SocialCard.tsx', import.meta.url), 'utf8');
+  const notifCardSrc = fs.readFileSync(new URL('../../src/components/timeline/NotifCard.tsx', import.meta.url), 'utf8');
   const readerSrc = fs.readFileSync(new URL('../../src/components/Reader.tsx', import.meta.url), 'utf8');
-  const socialBlock = tlSrc.slice(tlSrc.indexOf('social-translated-block'), tlSrc.indexOf('social-actions-bar'));
-  const notifStart = tlSrc.indexOf('notif-translated-block');
-  const notifBlock = notifStart < 0 ? '' : tlSrc.slice(notifStart, tlSrc.indexOf('notif-expand-btn', notifStart));
+  const socialBlock = socialCardSrc.slice(socialCardSrc.indexOf('social-translated-block'), socialCardSrc.indexOf('social-actions-bar'));
+  const notifStart = notifCardSrc.indexOf('notif-translated-block');
+  const notifBlock = notifStart < 0 ? '' : notifCardSrc.slice(notifStart, notifCardSrc.indexOf('notif-expand-btn', notifStart));
   checkNew('(n8) SocialCard 译文块按 rawTranslated 分支：消毒后 dangerouslySetInnerHTML（修前纯文本插值）',
     socialBlock.includes('rawTranslated ? (') && socialBlock.includes('dangerouslySetInnerHTML'));
   checkNew('(n8) NotifCard 译文块同样分支（修前纯文本插值显示字面标签）',
@@ -410,7 +397,7 @@ export async function run(ctx) {
      收藏/标读按钮不得在组件层弹本地假成功 toast——成功态由卡片自身状态呈现，
      失败提示由 store 收口（optimisticEntryFlagToggle 的失败 toast）。切片取
      social-actions-bar 到翻译按钮之间（恰为收藏/标读两个按钮）。 */
-  const socialBarSrc = tlSrc.slice(tlSrc.indexOf('social-actions-bar'), tlSrc.indexOf("showTranslate ? 'active-translate'"));
+  const socialBarSrc = socialCardSrc.slice(socialCardSrc.indexOf('social-actions-bar'), socialCardSrc.indexOf("showTranslate ? styles['active-translate']"));
   checkNew('(p3-f4) SocialCard 收藏/标读按钮不弹本地假成功 toast（M7 变红：恢复组件层 toast 即红）',
     socialBarSrc.length > 0
     && socialBarSrc.includes("toggleEntryFlag(item.id, 'isStarred')")
@@ -444,29 +431,30 @@ export async function run(ctx) {
       publishedAt: Date.parse('2026-09-19T01:00:00+08:00'),
       firstSeenAt: Date.parse('2026-09-18T00:00:00+08:00'),
       publishedAtSource: 'feed_clamped',
-      isRead: false, isStarred: true, tags: [], source: 'miniflux',
+      /* R3 契约清理：ArticleEntry 物理删除 1.x 废弃字段 source 与重复字段 audioUrl（统一读 enclosureUrl） */
+      isRead: false, isStarred: true, tags: [],
+      displayOrigin: 'remote', remoteId: 4200,
       retained: false, bodyMissing: false, imageCount: 1, mediaRevision: 3,
       snippet: 'snippet text', author: 'Fixture Author',
       cover: 'https://e.example/img.png', imageUrl: 'https://e.example/img.png',
-      audioUrl: 'https://e.example/audio.mp3', enclosureUrl: 'https://e.example/audio.mp3',
+      enclosureUrl: 'https://e.example/audio.mp3',
       durationSec: 1234, url: 'https://e.example/a', urlKnown: true,
       aiSummary: 'fixture summary',
       /* TASK-122：content/rawContent 不再映射进视图行（正文真值源 bodyById） */
       translatedContent: '<p>translated</p>', fulltextExtracted: false,
       /* OPT-008B 第二阶段：contents 身份/修订进视图行（contentId/contentRevision
-         是前端正文失效依据，随 fixture 的 content_id/content_revision 逐键核对） */
+         是前端正文失效依据，随 fixture 的 contentId/contentRevision 逐键核对） */
       contentId: 9, contentRevision: 3,
       /* OPT-013 B1/B3：AI 产物缓存签名进视图行（「已过期」/命中判定语义依赖；
          fixture 两键取值不同，接错源即 red） */
       aiSummarySig: 'sig-summary-fixture', translatedSig: 'sig-translated-fixture',
     };
     const expectFeed = {
-      id: '7', name: 'Fixture Feed', url: 'https://f.example/rss',
-      syncId: 'source-fixture', subscriptionState: 'active', effectiveLayout: 'article',
+      id: '7', origin: 'remote', fetchPolicy: 'inherit', remoteId: 107, active: true,
+      name: 'Fixture Feed', url: 'https://f.example/rss',
+      subscriptionState: 'active', effectiveLayout: 'article',
       favicon: 'https://f.example/favicon.ico', layout: 'article',
-      autoSummary: true, autoTranslate: false, fetchFailed: false,
-      /* OPT-011：三态 mode 是真值（fixture 的 mode 与 bool 取值刻意不一致——
-         bool 仅兼容位；若映射回读 bool 而不是 mode，这两键断言即红） */
+      fetchFailed: false,
       summaryMode: 'inherit', translateMode: 'off',
     };
 
@@ -531,7 +519,8 @@ export async function run(ctx) {
      （tmp/task-094/ui/）取证。
    ============================================================ */
 {
-  const { scopeQueryArgs, scopePageKey, viewEntriesCache } = await import('../../dist-test/store/internals.js');
+  const { scopeQueryArgs, scopePageKey } = await import('../../dist-test/store/queryScope.js');
+  const { viewEntriesCache } = await import('../../dist-test/store/viewCache.js');
   const { refillDecision, AUTO_REFILL_MAX_CALLS } = await import('../../src/components/timelineRefill.ts');
   const fs94 = await import('node:fs');
   const readSrc94 = (p) => fs94.readFileSync(new URL(p, import.meta.url), 'utf8');
@@ -540,11 +529,11 @@ export async function run(ctx) {
   checkNew('(r7-key) scopePageKey 含布局：同范围不同布局是不同游标桶；不传 layout 的调用保持旧形态（兼容路径）',
     scopePageKey('all', 'image') === 'image|all' && scopePageKey('10', 'podcast') === 'podcast|10'
     && scopePageKey('all', 'image') !== scopePageKey('all', 'article') && scopePageKey('all') === 'all');
-  checkNew('(r7-key) scopeQueryArgs 三参透传 layout；不传 layout 时返回值与修前逐字一致（不含 layout 键）',
-    JSON.stringify(scopeQueryArgs('all', 'newest', 'image')) === JSON.stringify({ feed_id: null, folder_id: null, newest_first: true, layout: 'image' })
-    && JSON.stringify(scopeQueryArgs('12', 'oldest', 'podcast')) === JSON.stringify({ feed_id: 12, folder_id: null, newest_first: false, layout: 'podcast' })
-    && JSON.stringify(scopeQueryArgs('cat-1', 'newest', 'notification')) === JSON.stringify({ feed_id: null, folder_id: 1, newest_first: true, layout: 'notification' })
-    && JSON.stringify(scopeQueryArgs('all', 'newest')) === JSON.stringify({ feed_id: null, folder_id: null, newest_first: true }));
+  checkNew('(r7-key) scopeQueryArgs 三参透传 layout；不传 layout 时返回值不含 layout 键（2.0 camelCase）',
+    JSON.stringify(scopeQueryArgs('all', 'newest', 'image')) === JSON.stringify({ feedId: null, folderId: null, newestFirst: true, layout: 'image' })
+    && JSON.stringify(scopeQueryArgs('12', 'oldest', 'podcast')) === JSON.stringify({ feedId: 12, folderId: null, newestFirst: false, layout: 'podcast' })
+    && JSON.stringify(scopeQueryArgs('cat-1', 'newest', 'notification')) === JSON.stringify({ feedId: null, folderId: 1, newestFirst: true, layout: 'notification' })
+    && JSON.stringify(scopeQueryArgs('all', 'newest')) === JSON.stringify({ feedId: null, folderId: null, newestFirst: true }));
 
   /* ---------- (r7-switch) 切布局游标不串（内存假后端，行集按时间交错） ---------- */
   const prevInvoke94 = globalThis.__INVOKE__;
@@ -552,32 +541,34 @@ export async function run(ctx) {
     const NOW94 = Date.now();
     const iso94 = (ms) => new Date(ms).toISOString();
     const mkRow94 = (o) => ({
-      id: 0, feed_id: 10, title: 't', author: null, snippet: 's', image_url: null,
-      enclosure_url: null, enclosure_mime: null, duration_sec: null, ai_summary: null,
-      source: 'direct', published_at: iso94(NOW94), is_read: false, is_starred: false, url: null,
-      content_html: null, translated_content: null, fulltext_extracted: false, ...o,
+      id: 0, feedId: 10, title: 't', author: null, snippet: 's', imageUrl: null,
+      galleryFirstImageUrl: null, imageCount: 0, mediaRevision: 0, retained: false, bodyMissing: false,
+      enclosureUrl: null, enclosureMime: null, durationSec: null, aiSummary: null,
+      firstSource: 'direct', displayOrigin: 'local', remoteId: null,
+      publishedAt: iso94(NOW94), isRead: false, isStarred: false, url: null,
+      contentHtml: null, translatedContent: null, fulltextExtracted: false, ...o,
     });
     const FOLDERS94 = [
-      { id: 1, name: '技术', layout: 'article', auto_summary: false, auto_translate: false, collapsed: false },
+      { id: 1, name: '技术', layout: 'article', summaryMode: 'off', translateMode: 'off', collapsed: false, position: 0 },
     ];
     const FEEDS94 = [
-      { id: 10, folder_id: 1, feed_url: 'https://a.example/rss', site_url: null, title: '源A', favicon_url: null, layout: 'inherit', auto_summary: false, auto_translate: false, fetch_failed: false, fetch_error: null, last_fetched_at: null },
-      { id: 11, folder_id: 1, feed_url: 'https://b.example/rss', site_url: null, title: '源B', favicon_url: null, layout: 'social', auto_summary: false, auto_translate: false, fetch_failed: false, fetch_error: null, last_fetched_at: null },
+      { id: 10, folderId: 1, feedUrl: 'https://a.example/rss', siteUrl: null, title: '源A', faviconUrl: null, layout: 'inherit', origin: 'local', fetchPolicy: 'inherit', remoteId: null, active: true, subscriptionState: 'active', effectiveLayout: 'article', summaryMode: 'off', translateMode: 'off', fetchFailed: false, fetchError: null, lastFetchedAt: null },
+      { id: 11, folderId: 1, feedUrl: 'https://b.example/rss', siteUrl: null, title: '源B', faviconUrl: null, layout: 'social', origin: 'local', fetchPolicy: 'inherit', remoteId: null, active: true, subscriptionState: 'active', effectiveLayout: 'social', summaryMode: 'off', translateMode: 'off', fetchFailed: false, fetchError: null, lastFetchedAt: null },
     ];
     let rows94 = [];
     const calls94 = [];
     /* TASK-117：与主假后端同口径——排序补 id 决胜，keyset 锚成对给出时按谓词续拉 */
     const queryRows94 = (a = {}) => {
       let out = rows94.slice();
-      if (a.feed_id != null) out = out.filter((r) => r.feed_id === a.feed_id);
-      if (a.folder_id != null) out = out.filter((r) => (FEEDS94.find((f) => f.id === r.feed_id) || {}).folder_id === a.folder_id);
-      if (a.layout) out = out.filter((r) => (r.feed_id === 11 ? 'social' : 'article') === a.layout);
-      const dir = a.newest_first === false ? 1 : -1;
-      out.sort((x, y) => (dir * (Date.parse(x.published_at) - Date.parse(y.published_at))) || (dir * (x.id - y.id)));
-      if (a.last_published != null && a.last_id != null) {
+      if (a.feedId != null) out = out.filter((r) => r.feedId === a.feedId);
+      if (a.folderId != null) out = out.filter((r) => (FEEDS94.find((f) => f.id === r.feedId) || {}).folderId === a.folderId);
+      if (a.layout) out = out.filter((r) => (r.feedId === 11 ? 'social' : 'article') === a.layout);
+      const dir = a.newestFirst === false ? 1 : -1;
+      out.sort((x, y) => (dir * (Date.parse(x.publishedAt) - Date.parse(y.publishedAt))) || (dir * (x.id - y.id)));
+      if (a.lastPublished != null && a.lastId != null) {
         out = out.filter((r) => dir < 0
-          ? (r.published_at < a.last_published || (r.published_at === a.last_published && r.id < a.last_id))
-          : (r.published_at > a.last_published || (r.published_at === a.last_published && r.id > a.last_id)));
+          ? (r.publishedAt < a.lastPublished || (r.publishedAt === a.lastPublished && r.id < a.lastId))
+          : (r.publishedAt > a.lastPublished || (r.publishedAt === a.lastPublished && r.id > a.lastId)));
         return out.slice(0, a.limit == null ? out.length : a.limit);
       }
       const off = a.offset || 0;
@@ -589,16 +580,13 @@ export async function run(ctx) {
         case 'list_folders': return Promise.resolve(FOLDERS94);
         case 'list_feeds': return Promise.resolve(FEEDS94);
         case 'list_article_sources': return Promise.resolve(FEEDS94);
-        case 'feed_counts': return Promise.resolve([]);
         case 'counts_snapshot': return Promise.resolve({ feeds: [], scope: null });
-        case 'sync_status': return Promise.resolve({ connected: false });
-        case 'list_articles': return Promise.resolve(queryRows94((args && args.args) || {}));
+        case 'sync_status': return Promise.resolve({ connected: false, endpoint: null, account: null, lastSync: 0, protocol: null });
         case 'list_article_member_ids': return Promise.resolve(queryRows94(args?.args ?? {}).map((r) => r.id));
-        case 'get_article_updates': return Promise.resolve({ items: args.ids.map((id) => rows94.find((r) => r.id === id)).filter(Boolean), missing_ids: [] });
-        case 'article_index': return Promise.resolve(0);
+        case 'get_article_updates': return Promise.resolve({ items: args.ids.map((id) => rows94.find((r) => r.id === id)).filter(Boolean), missingIds: [] });
         case 'get_articles': return Promise.resolve([]);
-        case 'get_setting': return Promise.resolve(null);
-        case 'set_setting': return Promise.resolve(null);
+        case 'get_app_settings': return Promise.resolve({});
+        case 'patch_app_settings': return Promise.resolve(args?.patch ?? {});
         default: return Promise.resolve(null);
       }
     };
@@ -610,8 +598,8 @@ export async function run(ctx) {
     viewEntriesCache.clear();
     rows94 = [];
     for (let i = 0; i < 600; i += 1) {
-      rows94.push(mkRow94({ id: 8000 + i, feed_id: 10, title: `A${i}`, published_at: iso94(NOW94 - i * 1000) }));
-      rows94.push(mkRow94({ id: 9000 + i, feed_id: 11, title: `B${i}`, published_at: iso94(NOW94 - i * 1000 - 500) }));
+      rows94.push(mkRow94({ id: 8000 + i, feedId: 10, title: `A${i}`, publishedAt: iso94(NOW94 - i * 1000) }));
+      rows94.push(mkRow94({ id: 9000 + i, feedId: 11, title: `B${i}`, publishedAt: iso94(NOW94 - i * 1000 - 500) }));
     }
     store94.setState({
       dataMode: 'tauri', dataLoading: false, bootstrapError: null,
@@ -619,7 +607,7 @@ export async function run(ctx) {
       timelineFilter: 'all', timelineSort: 'newest',
       activeArticleId: null, openedReadIds: {}, entries: [], categories: [], feedIndex: new Map(),
       feedCounts: new Map(), articlesLimit: 0, articlesLoading: false, articlesExhausted: false,
-      articlesCursor: {}, hydratedIds: {}, hydrationErrors: {}, toasts: [],
+      articlesCursor: {}, toasts: [],
     });
     store94.getState().selectLayout('article');
     await store94.getState().reloadFromBackend();
@@ -711,8 +699,8 @@ export async function run(ctx) {
     /* 门控必须精确是 `: !listScrollable ? (`：写成 `false && !listScrollable`（判据被
        短路成永假）也算回退——故断言完整门控文本而非仅子串存在。 */
     const iGate = tl94.indexOf(': !listScrollable ? (');
-    const iBtn = tl94.indexOf('toggle-action-btn load-more-btn');
-    const iIdle = tl94.indexOf('load-more-idle');
+    const iBtn = tl94.indexOf("styles['load-more-btn']");
+    const iIdle = tl94.indexOf("styles['load-more-idle']");
     checkNew('(reach-cap) Timeline 接线：消费 refillDecision，连续自动调用计数有上限且可见进展/口径变化重置（防死循环）',
       tl94.includes("from './timelineRefill'") && tl94.includes('refillDecision({')
       && tl94.includes('items.length > prevItemCountRef.current') && tl94.includes('autoRefillRef.current += 1')
@@ -720,8 +708,8 @@ export async function run(ctx) {
     checkNew('(reach-sentinel) 哨兵分支：不可滚动 ⇒ 可点击「加载更多」按钮（原生 button，键盘可触发）；可滚动 ⇒ 「滚动加载更多」',
       iGate >= 0 && iBtn > iGate && iIdle > iBtn
       && tl94.includes('onClick={() => void loadMoreArticles()}')
-      && tl94.includes('<span className="load-more-idle">滚动加载更多</span>')
-      && tl94.includes('load-more-spinner') && tl94.includes('<span className="load-more-end">没有更多了</span>'));
+      && tl94.includes("<span className={styles['load-more-idle']}>滚动加载更多</span>")
+      && tl94.includes("ctrl['load-more-spinner']") && tl94.includes("<span className={styles['load-more-end']}>没有更多了</span>"));
   }
 }
 
@@ -735,6 +723,11 @@ export async function run(ctx) {
   const fsFix = await import('node:fs');
   const srcOf = (p) => fsFix.readFileSync(new URL(p, import.meta.url), 'utf8');
   const tlFix = srcOf('../../src/components/Timeline.tsx');
+  const tlCardsFix = [
+    srcOf('../../src/components/timeline/SocialCard.tsx'),
+    srcOf('../../src/components/timeline/NotifCard.tsx'),
+    srcOf('../../src/components/timeline/GalleryCard.tsx'),
+  ].join('\n');
 
   /* ---------- fix-2：用户滚动判定收口 isUserScrollEvent ---------- */
   const { isUserScrollEvent, PROGRAMMATIC_SCROLL_SUPPRESS_MS } =
@@ -760,12 +753,12 @@ export async function run(ctx) {
      translateEntry——本断言只锚「两卡都有内联错误行 + 至少各自的 translateEntry
      重试点」，出现更多同类按钮不构成退化（计数从严等放宽为 >= 2）。 */
   checkNew('(fix-5) Social/Notif 卡补翻译失败内联错误行 + 重试按钮（调 translateEntry）',
-    (tlFix.match(/translateError && !translatingCard \?/g) || []).length === 2
-    && (tlFix.match(/ai-retry-btn" onClick=\{\(\) => useAppStore\.getState\(\)\.translateEntry\(item\.id\)\}/g) || []).length >= 2);
+    (tlCardsFix.match(/translateError && !translatingCard \?/g) || []).length === 2
+    && (tlCardsFix.match(/ctrl\['ai-retry-btn'\]\} onClick=\{\(\) => useAppStore\.getState\(\)\.translateEntry\(item\.id\)\}/g) || []).length >= 2);
   /* 【TASK-122 改动理由】译文真值源迁移 bodyById——按钮判定改读 selectArticleBody
      快照（body.translatedContent）；保护意图（失败态重试不把半截当缓存）不变。 */
   checkNew('(fix-5) 两卡「翻译」按钮在失败态（translateErrors[id] 存在）改走 translateEntry 重试（修前把半截译文当缓存只切显示；TASK-122 判定读 body.translatedContent）',
-    (tlFix.match(/if \(next && \(translateError \|\| !body\.translatedContent\)\)/g) || []).length === 2);
+    (tlCardsFix.match(/if \(next && \(translateError \|\| !body\.translatedContent\)\)/g) || []).length === 2);
 
   /* ---------- fix-8：auto 配置的 AI 区块空态收起 ---------- */
   const selFix = await import('../../dist-test/store.js');
@@ -776,9 +769,9 @@ export async function run(ctx) {
     && selFix.autoAiBlockOpen(true, true, false, false) === true
     && selFix.autoAiBlockOpen(true, false, true, false) === true);
   checkNew('(fix-8) Timeline 接线：SocialCard/NotifCard 两处跟随 auto 的展开判定改走 autoAiBlockOpen',
-    (tlFix.match(/autoAiBlockOpen\(/g) || []).length >= 2
-    && !tlFix.includes('feedConfig.autoSummary || !!summaryError)')
-    && !tlFix.includes('?? feedConfig.autoTranslate;'));
+    (tlCardsFix.match(/autoAiBlockOpen\(/g) || []).length >= 2
+    && !tlCardsFix.includes('feedConfig.autoSummary || !!summaryError)')
+    && !tlCardsFix.includes('?? feedConfig.autoTranslate;'));
 
   /* ---------- fix-6：播放条时长统一 formatDuration ---------- */
   const pbSrc = srcOf('../../src/components/PlayerBar.tsx');
@@ -789,32 +782,46 @@ export async function run(ctx) {
     && pbSrc.includes('formatDuration={formatDuration}'));
 
   /* ---------- fix-7：全屏播放器层级降到弹窗之下 ---------- */
-  const cssFix = srcOf('../../src/styles/base.css');
-  const zOf = (sel) => {
-    const m = cssFix.match(new RegExp('\\.' + sel + '\\s*\\{[^}]*?z-index:\\s*(\\d+)', 's'));
+  const cssFix = [
+    srcOf('../../src/styles/global.css'),
+    srcOf('../../src/App.module.css'),
+    srcOf('../../src/components/controls.module.css'),
+    srcOf('../../src/components/Sidebar.module.css'),
+    srcOf('../../src/components/PlayerBar.module.css'),
+    srcOf('../../src/components/Reader.module.css'),
+    srcOf('../../src/components/Timeline.module.css'),
+    srcOf('../../src/components/Overlays.module.css'),
+    srcOf('../../src/components/Settings.module.css'),
+  ].join('\n');
+  const layersFix = srcOf('../../src/styles/tokens/layers.css');
+  const zTokenOf = (name) => {
+    const m = layersFix.match(new RegExp('--z-' + name + ':\\s*(\\d+)'));
     return m ? Number(m[1]) : -1;
   };
-  checkNew('(fix-7) .player-full-overlay z-index(140) < .modal-overlay(150)：全屏播放时搜索/设置/灯箱可见可关（修前 260 盖住一切弹窗）',
-    zOf('player-full-overlay') === 140 && zOf('modal-overlay') === 150
-    && zOf('player-full-overlay') < zOf('modal-overlay'));
+  checkNew('(fix-7) --z-player-full < --z-modal：全屏播放时搜索/设置/灯箱可见可关（tokens/layers.css 单调层级）',
+    zTokenOf('player-full') === 60 && zTokenOf('modal') === 70
+    && zTokenOf('player-full') < zTokenOf('modal'));
 
   /* ---------- fix-9：画廊 img 补 onError + cover-fallback 占位 ---------- */
   // 首图已来自独立gallery images；局部占位保留，不能污染封面URL缓存/上报。
   // gallery-media挂载域断言error→原节点键盘打开→重试、同URL封面缓存仍idle。
   checkNew('(fix-9) 画廊首图 onError 留局部失败占位，媒体源变化不复用失败且不污染封面状态',
-    tlFix.includes('onError={onImgError}')
-    && tlFix.includes("imgFailed ? ' cover-fallback' : ''")
-    && tlFix.includes('const onImgError = () => lease?.failDecode();')
-    && !tlFix.includes('onCoverError('));
+    tlCardsFix.includes('onError={onImgError}')
+    && tlCardsFix.includes("imgFailed ? ` ${ctrl['cover-fallback']}` : ''")
+    && tlCardsFix.includes('const onImgError = () => lease?.failDecode();')
+    && !tlCardsFix.includes('onCoverError('));
 
   /* ---------- fix-10：空必填输入禁用主按钮 ---------- */
-  const ovFix = srcOf('../../src/components/Overlays.tsx');
+  const ovFix = [
+    srcOf('../../src/components/overlays/FeedModals.tsx'),
+    srcOf('../../src/components/overlays/DialogModals.tsx'),
+  ].join('\n');
   checkNew('(fix-10) 新建分类/添加订阅空必填输入禁用主按钮（与改名弹窗统一，修前可点但静默 return）',
     ovFix.includes('disabled={!name.trim()}')
     && ovFix.includes('disabled={!url.trim()}'));
 
   /* ---------- fix-11/12：AI 区块与翻译错误行 token 化 ---------- */
-  checkNew('(fix-11/12) base.css 不再含硬编码蓝紫/正红三元组；AI 区块走 --accent、错误行走 --danger 的 color-mix',
+  checkNew('(fix-11/12) 全局与领域 CSS Modules 不再含硬编码蓝紫/正红三元组；AI 区块走 --accent、错误行走 --danger 的 color-mix',
     !cssFix.includes('rgba(120,115,184') && !cssFix.includes('rgba(120, 115, 184')
     && !cssFix.includes('rgba(72,128,200') && !cssFix.includes('rgba(72, 128, 200')
     && !cssFix.includes('rgba(229,72,77') && !cssFix.includes('rgba(229, 72, 77')
@@ -824,7 +831,7 @@ export async function run(ctx) {
   /* ---------- fix-13：ReadingTab 数值标签统一 range-value-tag ---------- */
   const rtFix = srcOf('../../src/components/settings/ReadingTab.tsx');
   checkNew('(fix-13) ReadingTab 三处数值标签改用 range-value-tag（裸内联宽度 span 清零）',
-    (rtFix.match(/className="range-value-tag"/g) || []).length === 3
+    (rtFix.match(/className=\{styles\['range-value-tag'\]\}/g) || []).length === 3
     && !rtFix.includes('style={{ width: 45 }}') && !rtFix.includes('style={{ width: 55 }}'));
 
   /* ---------- fix-14：页脚版本兜底不再显示假版本号 ---------- */
@@ -846,7 +853,7 @@ export async function run(ctx) {
 
   /* ---------- (t100-cache) P3-7：viewEntriesCache LRU 上限（8 组合键，先淘汰最旧） ---------- */
   {
-    const { viewEntriesCache } = await import('../../dist-test/store/internals.js');
+    const { viewEntriesCache } = await import('../../dist-test/store/viewCache.js');
     viewEntriesCache.clear();
     /* TASK-122：bodyById 是模块级实体缓存，跨夹具残留会让后续用例命中上一夹具
        的正文/终态（与 viewEntriesCache 同型污染）——夹具复位一并清空 */
@@ -871,16 +878,18 @@ export async function run(ctx) {
   {
     const prevInvoke = globalThis.__INVOKE__;
     try {
-      const FOLDERS = [{ id: 1, name: '分类', layout: 'article', auto_summary: false, auto_translate: false, collapsed: false }];
+      const FOLDERS = [{ id: 1, name: '分类', layout: 'article', summaryMode: 'off', translateMode: 'off', collapsed: false, position: 0 }];
       const FEEDS = [
-        { id: 10, folder_id: 1, feed_url: 'https://a.example/rss', site_url: null, title: '源A', favicon_url: null, layout: 'inherit', auto_summary: false, auto_translate: false, fetch_failed: false, fetch_error: null, last_fetched_at: null },
-        { id: 11, folder_id: 1, feed_url: 'https://b.example/rss', site_url: null, title: '源B', favicon_url: null, layout: 'inherit', auto_summary: false, auto_translate: false, fetch_failed: false, fetch_error: null, last_fetched_at: null },
+        { id: 10, folderId: 1, feedUrl: 'https://a.example/rss', siteUrl: null, title: '源A', faviconUrl: null, layout: 'inherit', origin: 'local', fetchPolicy: 'inherit', remoteId: null, active: true, subscriptionState: 'active', effectiveLayout: 'article', summaryMode: 'off', translateMode: 'off', fetchFailed: false, fetchError: null, lastFetchedAt: null },
+        { id: 11, folderId: 1, feedUrl: 'https://b.example/rss', siteUrl: null, title: '源B', faviconUrl: null, layout: 'inherit', origin: 'local', fetchPolicy: 'inherit', remoteId: null, active: true, subscriptionState: 'active', effectiveLayout: 'article', summaryMode: 'off', translateMode: 'off', fetchFailed: false, fetchError: null, lastFetchedAt: null },
       ];
       const mkRow = (o) => ({
-        id: 0, feed_id: 10, title: 't', author: null, snippet: 's', image_url: null,
-        enclosure_url: null, enclosure_mime: null, duration_sec: null, ai_summary: null,
-        source: 'direct', published_at: '2026-09-04T10:00:00Z', is_read: false, is_starred: false, url: null,
-        content_html: null, translated_content: null, fulltext_extracted: false, ...o,
+        id: 0, feedId: 10, title: 't', author: null, snippet: 's', imageUrl: null,
+        galleryFirstImageUrl: null, imageCount: 0, mediaRevision: 0, retained: false, bodyMissing: false,
+        enclosureUrl: null, enclosureMime: null, durationSec: null, aiSummary: null,
+        firstSource: 'direct', displayOrigin: 'local', remoteId: null,
+        publishedAt: '2026-09-04T10:00:00Z', isRead: false, isStarred: false, url: null,
+        contentHtml: null, translatedContent: null, fulltextExtracted: false, ...o,
       });
       let feedFilter = null;
       let delayed; // 挂起中的 list_articles resolve（模拟慢 reload）
@@ -891,9 +900,8 @@ export async function run(ctx) {
           case 'list_folders': return Promise.resolve(FOLDERS);
           case 'list_feeds': return Promise.resolve(FEEDS);
           case 'list_article_sources': return Promise.resolve(FEEDS);
-          case 'feed_counts': return Promise.resolve([]);
-        case 'counts_snapshot': return Promise.resolve({ feeds: [], scope: null });
-          case 'sync_status': return Promise.resolve({ connected: false });
+          case 'counts_snapshot': return Promise.resolve({ feeds: [], scope: null });
+          case 'sync_status': return Promise.resolve({ connected: false, endpoint: null, account: null, lastSync: 0, protocol: null });
           case 'list_article_member_ids':
           case 'get_article_updates': {
             const a = (args && args.args) || {};
@@ -901,13 +909,13 @@ export async function run(ctx) {
             for (let i = 0; i < 600; i += 1) {
               out.push(mkRow({
                 id: 50000 + (feedFilter === 11 ? 100000 : 0) + i,
-                feed_id: feedFilter ?? 10,
-                published_at: new Date(Date.UTC(2026, 8, 4, 10, 0, 0) - i * 1000).toISOString(),
+                feedId: feedFilter ?? 10,
+                publishedAt: new Date(Date.UTC(2026, 8, 4, 10, 0, 0) - i * 1000).toISOString(),
               }));
             }
-            if (a.feed_id != null) out = out.filter((r) => r.feed_id === a.feed_id);
+            if (a.feedId != null) out = out.filter((r) => r.feedId === a.feedId);
             const payload = cmd === 'list_article_member_ids' ? out.map((r) => r.id)
-              : { items: args.ids.map((id) => out.find((r) => r.id === id)).filter(Boolean), missing_ids: [] };
+              : { items: args.ids.map((id) => out.find((r) => r.id === id)).filter(Boolean), missingIds: [] };
             if (delayed) {
               delayed = null;
               return new Promise((resolve) => setTimeout(() => resolve(payload), 60));
@@ -918,7 +926,7 @@ export async function run(ctx) {
         }
       };
       const { isBackendReloadInFlight } = await import('../../dist-test/store/slices/bootstrap.js');
-      const viewCache = (await import('../../dist-test/store/internals.js')).viewEntriesCache;
+      const viewCache = (await import('../../dist-test/store/viewCache.js')).viewEntriesCache;
       await ctx.resetStore();
       viewCache.clear();
       store.setState({
@@ -927,7 +935,7 @@ export async function run(ctx) {
         timelineFilter: 'all', timelineSort: 'newest',
         activeArticleId: null, openedReadIds: {}, entries: [], categories: [], feedIndex: new Map(),
         feedCounts: new Map(), articlesLimit: 0, articlesLoading: false, articlesExhausted: false,
-        articlesCursor: {}, hydratedIds: {}, hydrationErrors: {}, toasts: [],
+        articlesCursor: {}, toasts: [],
       });
       await store.getState().reloadFromBackend();
       const baseCount = store.getState().entries.length;
@@ -992,22 +1000,17 @@ export async function run(ctx) {
       let syncPhaseError = null;
       globalThis.__INVOKE__ = (cmd) => {
         switch (cmd) {
-          case 'sync_phase':
-            if (syncPhaseError) return Promise.reject(syncPhaseError);
-            return Promise.resolve({ pushed_states: 0, pushed_feeds: 0, pulled_feeds: 0, pulled_entries: 0, merged_states: 0, errors: [] });
           case 'sync_run':
             if (syncPhaseError) return Promise.reject(syncPhaseError);
-            return Promise.resolve({ activity_id: 1, feeds: { errors: [] }, states: { errors: [] }, error: null });
-          case 'refresh_all_feeds': return Promise.resolve({ new_articles: 0, failed_feeds: 0 });
+            return Promise.resolve({ activityId: 1, feeds: { errors: [] }, states: { errors: [] }, error: null });
+          case 'refresh_all_feeds': return Promise.resolve({ newArticles: 0, failedFeeds: 0 });
           case 'list_folders': return Promise.resolve([]);
           case 'list_feeds': return Promise.resolve([]);
           case 'list_article_sources': return Promise.resolve([]);
           case 'list_article_member_ids': return Promise.resolve([]);
-          case 'get_article_updates': return Promise.resolve({ items: [], missing_ids: [] });
-          case 'list_articles': return Promise.resolve([]);
-          case 'feed_counts': return Promise.resolve([]);
-        case 'counts_snapshot': return Promise.resolve({ feeds: [], scope: null });
-          case 'sync_status': return Promise.resolve({ connected: false });
+          case 'get_article_updates': return Promise.resolve({ items: [], missingIds: [] });
+          case 'counts_snapshot': return Promise.resolve({ feeds: [], scope: null });
+          case 'sync_status': return Promise.resolve({ connected: false, endpoint: null, account: null, lastSync: 0, protocol: null });
           default: return Promise.resolve(null);
         }
       };
@@ -1110,60 +1113,66 @@ export async function run(ctx) {
   {
     const sidebar = src100('../../src/components/Sidebar.tsx');
     const timeline = src100('../../src/components/Timeline.tsx');
-    const overlays = src100('../../src/components/Overlays.tsx');
-    const primitives = src100('../../src/components/primitives.tsx');
+    const timelineSocialNotif = [
+      src100('../../src/components/timeline/SocialCard.tsx'),
+      src100('../../src/components/timeline/NotifCard.tsx'),
+    ].join('\n');
+    const timelineAll = [
+      timeline,
+      src100('../../src/components/timeline/ArticleCard.tsx'),
+      src100('../../src/components/timeline/SocialCard.tsx'),
+      src100('../../src/components/timeline/GalleryCard.tsx'),
+      src100('../../src/components/timeline/PodcastCard.tsx'),
+      src100('../../src/components/timeline/NotifCard.tsx'),
+    ].join('\n');
+    const overlays = [
+      src100('../../src/components/overlays/SearchModal.tsx'),
+      src100('../../src/components/overlays/Lightbox.tsx'),
+      src100('../../src/components/overlays/FeedModals.tsx'),
+      src100('../../src/components/overlays/DialogModals.tsx'),
+    ].join('\n');
+    const uiModal = src100('../../src/ui/Modal.tsx');
+    const uiOverlayStack = src100('../../src/ui/overlayStack.ts');
+    const layersTokens = src100('../../src/styles/tokens/layers.css');
     const app = src100('../../src/App.tsx');
     const player = src100('../../src/components/PlayerBar.tsx');
     const appearance = src100('../../src/components/settings/AppearanceTab.tsx');
     const shortcuts = src100('../../src/components/settings/ShortcutsTab.tsx');
     const syncTab = src100('../../src/components/settings/SyncTab.tsx');
     const apiSrc = src100('../../src/lib/api.ts');
-    const internals = src100('../../src/store/internals.ts');
+    const lruSrc = src100('../../src/lib/lru.ts');
+    const viewCacheSrc = src100('../../src/store/viewCache.ts');
     const ctxMenu = src100('../../src/components/ContextMenu.tsx');
     const feedsTab = src100('../../src/components/settings/FeedsTab.tsx');
     const reader = src100('../../src/components/Reader.tsx');
     const icons = src100('../../src/components/icons.tsx');
     const tokens = src100('../../src/styles/tokens.css');
-    const baseCss = src100('../../src/styles/base.css');
+    const baseTokens = src100('../../src/styles/tokens/base.css');
+    const themeTokens = src100('../../src/styles/tokens/themes.css');
+    const contrastChecker = src100('../../tools/check-theme-contrast.mjs');
+    const globalCss = src100('../../src/styles/global.css');
+    const controlsCss = src100('../../src/components/controls.module.css');
+    const sidebarCss = src100('../../src/components/Sidebar.module.css');
+    const timelineCss = src100('../../src/components/Timeline.module.css');
+    const settingsCss = src100('../../src/components/Settings.module.css');
+    const allCss100 = [
+      tokens,
+      baseTokens,
+      themeTokens,
+      src100('../../src/styles/tokens/layers.css'),
+      src100('../../src/styles/tokens/motion.css'),
+      globalCss,
+      src100('../../src/ui/primitives.module.css'),
+      src100('../../src/App.module.css'),
+      controlsCss,
+      sidebarCss,
+      src100('../../src/components/PlayerBar.module.css'),
+      src100('../../src/components/Reader.module.css'),
+      timelineCss,
+      src100('../../src/components/Overlays.module.css'),
+      settingsCss,
+    ].join('\n');
     const indexHtml = src100('../../index.html');
-    const readme = src100('../../README.md');
-    const localSyncModel = src100('../../src-tauri/src/db/settings.rs');
-    const settingAllowlist = localSyncModel.match(/pub const SYNC_SETTING_KEYS:[\s\S]*?= &\[([\s\S]*?)\];/)?.[1] ?? '';
-
-    /* D29 契约断言：README 只负责表达「同步什么 / 什么留在本机」，
-       不锁某一句固定文案；旧配置快照退役后改查 local_sync 设置白名单，保留否定句反例。 */
-    const readmeLocalSyncContract = (markdown) => {
-      const bullet = markdown.match(/^-\s+\*\*本地资料库同步\*\*[：:](.*)$/m)?.[1] ?? '';
-      const clauses = bullet.split(/[；;。]/).map((part) => part.trim()).filter(Boolean);
-      const localOnly = (clause) =>
-        /(?:本机|本地)/.test(clause)
-        && /(?:不参与同步|不同步|保留)/.test(clause);
-      const negatedSync = /(?:不参与同步|不同步|不进行同步)/;
-      return {
-        scope: clauses.some((clause) =>
-          /订阅源/.test(clause)
-          && /客户端设置/.test(clause)
-          && /读藏状态/.test(clause)
-          && /未读\/收藏正文/.test(clause)
-          && /同步/.test(clause)
-          && !negatedSync.test(clause)),
-        aiLocal: clauses.some((clause) =>
-          /AI\s*配置/.test(clause) && /模型/.test(clause) && /AI\s*产物/.test(clause) && localOnly(clause)),
-        credentialsLocal: clauses.some((clause) =>
-          /(?:API\s*Key|API\s*密钥|密码|凭据)/i.test(clause) && localOnly(clause)),
-        noObsoleteModelClaim: !/模型等非敏感配置/.test(bullet),
-        rssExclusive: /与\s*RSS\s*同步服务互斥/.test(bullet),
-      };
-    };
-    const readmePasses = (markdown) => {
-      const contract = readmeLocalSyncContract(markdown);
-      return contract.scope
-        && contract.aiLocal
-        && contract.credentialsLocal
-        && contract.rssExclusive
-        && contract.noObsoleteModelClaim;
-    };
-
     /* P3-1旧全局计数器形态已被当前请求serial/Set替代。
        上方真实成员查询和ready会话属性刷新分别验证在途拦截、释放及数据保全；
        pagination-and-cache的A/B重叠反例另锁旧请求不阻断新会话。 */
@@ -1186,17 +1195,18 @@ export async function run(ctx) {
         && !shortcuts.includes('Ctrl + K') && !shortcuts.includes('Ctrl + ,')
         && !overlays.includes('ESC 关闭') && !overlays.includes('<kbd>esc</kbd>'));
 
-    /* P3-7：LRU 上限实现 */
-    checkNew('(t100-p3-7) viewEntriesCache 收口为 LRUMap（容量 8，命中刷新新鲜度）',
-      internals.includes('class LRUMap<V> extends Map<string, V>')
-        && internals.includes('VIEW_ENTRIES_CACHE_MAX = 8'));
+    /* P3-7：LRU 上限实现（统一收口至 src/lib/lru.ts，viewCache 消费） */
+    checkNew('(t100-p3-7) viewEntriesCache 收口为共享 LRUMap（容量 8，命中刷新新鲜度）',
+      lruSrc.includes('export class LRUMap<V> extends Map<string, V>')
+        && viewCacheSrc.includes('VIEW_ENTRIES_CACHE_MAX = 8')
+        && viewCacheSrc.includes('new LRUMap<ViewEntriesSnapshot>('));
 
     /* P3-8 / P3-9：断开语义分离 + removed_feeds 消费 */
     checkNew('(t100-p3-8) doDisconnect 分开处理：断开成功后 reload 失败不再误报「断开失败」',
       syncTab.includes('已断开连接，但本地刷新失败'));
-    checkNew('(t100-p3-9) SyncReport 补 removed_feeds 声明，SyncTab 同步报告消费（对账删除计数，纯信息展示）',
-      apiSrc.includes('removed_feeds?: number;')
-        && syncTab.includes('removedFeeds += report?.removed_feeds')
+    checkNew('(t100-p3-9) SyncReport 补 removedFeeds 声明，SyncTab 同步报告消费（对账删除计数，纯信息展示）',
+      apiSrc.includes('removedFeeds?: number;')
+        && syncTab.includes('removedFeeds += report?.removedFeeds')
         && syncTab.includes("['feeds', 'states']")
         && syncTab.includes('本次对账移除'));
 
@@ -1204,45 +1214,25 @@ export async function run(ctx) {
     checkNew('(t100-p3-10) mock 分支 addFeed 前置目标分类存在性检查',
       src100('../../src/store/slices/feeds.ts').includes('添加失败：目标分类不存在'));
 
-    /* D29：api.ts 注释更正 + README 同步范围更正 */
+    /* D29：api.ts 搜索注释 */
     checkNew('(t100-d29) api.ts 搜索注释更正为 LIKE 子串（FTS5 仅历史遗留提法），不再宣称 FTS5 全文搜索',
       !apiSrc.includes('FTS5 全文搜索')
         && apiSrc.includes('LIKE 子串匹配'));
-    checkNew('(t100-d29) README 本地WebDAV语义：订阅/设置/读藏/保护正文参与同步，RSS互斥；AI配置/产物和凭据仅本机',
-      readmePasses(readme));
-    checkNew('(t100-d29) WebDAV设置白名单含AI行为，排除AI服务配置与凭据（真实payload由local_sync后端套件验证）',
-      settingAllowlist.includes('articleAutoSummary') && settingAllowlist.includes('fontSize')
-        && !/ai_config|password|apiKey|credentials|token/.test(settingAllowlist));
-    const localOnlyTail = '与 RSS 同步服务互斥。AI 配置（包括模型名）及 AI 产物留在本机，不参与同步。'
-      + 'API Key 与密码等凭据保留在本地，不同步。';
-    const positiveReadme = '- **本地资料库同步**：通过 WebDAV 在多设备间同步订阅源、客户端设置、读藏状态及未读/收藏正文。'
-      + localOnlyTail;
-    const negativeReadmes = ['不参与同步', '不同步', '不进行同步'].map((negation) =>
-      '- **本地资料库同步**：通过 WebDAV 在多台设备间同步；'
-      + `订阅源、客户端设置、读藏状态及未读/收藏正文${negation}。${localOnlyTail}`);
-    const singleObjectReadme = '- **本地资料库同步**：通过 WebDAV 同步订阅源。'
-      + localOnlyTail;
-    const crossClauseReadme = '- **本地资料库同步**：订阅源可同步；客户端设置、读藏状态及未读/收藏正文可同步。'
-      + localOnlyTail;
-    const obsoleteModelReadme = positiveReadme + '模型等非敏感配置也会同步。';
-    checkNew('(t100-d29) README readmePasses 自检：完整正向样本通过',
-      readmePasses(positiveReadme) === true);
-    checkNew('(t100-d29) README readmePasses 自检：AI/凭据正确但含旧模型说法判红',
-      readmePasses(obsoleteModelReadme) === false);
-    checkNew('(t100-d29) README readmePasses 自检：不参与同步/不同步/不进行同步三类否定句均判红',
-      negativeReadmes.every((sample) => readmePasses(sample) === false));
-    checkNew('(t100-d29) README readmePasses 自检：仅单对象与跨分句均判红',
-      readmePasses(singleObjectReadme) === false
-        && readmePasses(crossClauseReadme) === false);
+    checkNew('(t100-s02a) WebDAV 面板、状态事件和 API 入口已退役',
+      !syncTab.includes('LocalSyncSection')
+        && !apiSrc.includes('local_sync_')
+        && !app.includes('local-sync-updated')
+        && !src100('../../src/store/slices/localLibrary.ts').includes('localSyncState'));
 
-    /* D28：base.css 历史注释乱码重建（73 行 / 114 处 U+FFFD → 0） */
+    /* D28：全局样式与领域 CSS Modules 零乱码（U+FFFD → 0，替代已退役 base.css） */
     const fffd = String.fromCharCode(0xfffd);
-    checkNew('(t100-d28) base.css 重建后 U+FFFD=0（73 行历史注释按 git 1503dbd 干净版原样恢复，CSS 规则零变化）',
-      !baseCss.includes(fffd));
-    checkNew('(t100-d28) 重建样本抽检：注释原文与 git 干净版逐字一致',
-      baseCss.includes('FluxReader 全局基础样式（迁移自 prototype.html §1-§7）')
-        && baseCss.includes('/* Feed Group Manager —— 设置页订阅管理')
-        && baseCss.includes('层级最高：盖过设置弹窗（150）与下拉菜单（2000） */'));
+    checkNew('(t100-d28) 全局样式与领域 CSS Modules U+FFFD=0（全量样式文件干净 UTF-8）',
+      !allCss100.includes(fffd));
+    checkNew('(t100-d28) 样式拆分后 global.css 与领域 CSS Modules 均完整存在且无 U+FFFD',
+      globalCss.includes('.svg-icon')
+        && settingsCss.includes('.settings-modal')
+        && !globalCss.includes(fffd)
+        && !settingsCss.includes(fffd));
 
     /* UI P2-2：J/K 范围文案 + Social/Notif 卡 roving */
     /* 【2026-11-04 更新理由】J/K 已覆盖画廊；旧「画廊不支持」文案是历史
@@ -1253,9 +1243,9 @@ export async function run(ctx) {
       && !shortcuts.includes('画廊不支持')
       && !shortcuts.includes("'时间流'"));
     checkNew('(t100-uip2-2) SocialCard/NotifCard 补 role="article" + tabIndex + 方向键 roving，融入既有 tabindex 体系',
-      timeline.includes("role=\"article\"")
-        && (timeline.match(/role="article"/g) || []).length === 2
-        && timeline.includes('tabIndex={tabbable ? 0 : -1}')
+      timelineSocialNotif.includes('role="article"')
+        && (timelineSocialNotif.match(/role="article"/g) || []).length === 2
+        && timelineSocialNotif.includes('tabIndex={tabbable ? 0 : -1}')
         && timeline.includes('<SocialCard item={item} cardIndex={vi.index}')
         && timeline.includes('<NotifCard item={item} cardIndex={vi.index}'));
 
@@ -1264,19 +1254,21 @@ export async function run(ctx) {
        effect 收口为共享 useFocusTrap（ConfirmDialog / PlayerFullOverlay 同一实现），
        并升级为「移入 + 归还 + Tab 循环」完整陷阱。断言随 wire 形态改写锁定新契约
        （TASK-111② 先例：断言锁定当前 wire，非为过门禁而弱化）。 */
-    checkNew('(t100-uip2-7/W4) ModalOverlay 焦点契约经共享 useFocusTrap（打开移入/autoFocus 优先/关闭归还/Tab 循环），容器 tabIndex=-1 + role=dialog',
-      primitives.includes('useFocusTrap(open, cardRef)')
-        && primitives.includes('tabIndex={-1}')
-        && primitives.includes('role="dialog"')
-        && primitives.includes('onKeyDown={onTrapKeyDown}'));
+    checkNew('(t100-uip2-7/W4) Modal 焦点契约经共享 useFocusTrap（打开移入/autoFocus 优先/关闭归还/Tab 循环），容器 tabIndex=-1 + role=dialog',
+      uiModal.includes('useFocusTrap(open, panelRef)')
+        && uiModal.includes('tabIndex={-1}')
+        && uiModal.includes('role="dialog"')
+        && uiModal.includes('trap.onTrapKeyDown(event)'));
     checkNew('(t100-uip2-7/W4) Lightbox 焦点契约同源 useFocusTrap（打开移入/关闭归还/Tab 循环）',
       overlays.includes('useFocusTrap(!!lightboxUrl, overlayRef)')
         && /onKeyDown=\{\(e\) => \{\s*onTrapKeyDown\(e\);/.test(overlays));
 
-    /* U7：Esc 链补 closeAskVisible */
-    checkNew('(t100-u7) App.tsx Esc 链首支补 closeAskVisible（只取消询问，不提交关闭动作）',
-      app.indexOf('if (s.closeAskVisible)') < app.indexOf('else if (s.searchOpen) s.closeSearch()')
-        && app.includes('s.dismissCloseAsk()'));
+    /* U7：CloseAskDialog 统一接入 overlayStack，层优先级高于普通弹窗、确认框与右键菜单，Escape 只取消询问 */
+    checkNew('(t100-u7) CloseAskDialog 经 src/ui/Modal layer="closeAsk" 注册高优先级 overlayStack（只取消询问，不提交关闭动作）',
+      overlays.includes('layer="closeAsk"')
+        && overlays.includes('onClose={dismissCloseAsk}')
+        && uiOverlayStack.includes('CLOSE_ASK: 125')
+        && uiOverlayStack.includes('MODAL: 70'));
 
     /* U2：叫法统一「添加订阅源」 */
     checkNew('(t100-u2) 右键菜单与设置页 FeedsTab 统一「添加订阅源」，两套旧叫法清零',
@@ -1286,18 +1278,18 @@ export async function run(ctx) {
     /* 生成中文案统一 + 署名中文化 */
     checkNew('(t100-c14) 生成中文案统一「正在生成摘要…」、错误前缀统一「摘要生成失败：」',
       reader.includes('正在生成摘要…') && !reader.includes('正在根据提示词生成摘要')
-        && timeline.includes('摘要生成失败：') && !timeline.includes('>生成失败：'));
+        && timelineAll.includes('摘要生成失败：') && !timelineAll.includes('>生成失败：'));
     checkNew('(t100-c15) Reader 署名中文化：作者：{author}（「By {author}」清零）',
       reader.includes('作者：{art.author}') && !reader.includes('By {art.author}'));
 
     /* U3：星标视觉统一 */
     checkNew('(t100-u3) 三处星标统一 Icons.star/starFilled：SocialCard 收藏态 starFilled、GalleryCard ★/☆ 字符移除、ArticleCard「★ 已收藏」移除',
-      timeline.includes('{item.isStarred ? <Icons.starFilled /> : <Icons.star />}')
-        && !timeline.includes('★')
-        && timeline.includes('card-starred-flag')
-        && !timeline.includes('☆'));
-    checkNew('(t100-u3) ArticleCard 页脚收藏标记落位 card-starred-flag（base.css 提供 --star-color 视觉）',
-      baseCss.includes('.card-starred-flag') && baseCss.includes('color: var(--star-color);'));
+      timelineAll.includes('{item.isStarred ? <Icons.starFilled /> : <Icons.star />}')
+        && !timelineAll.includes('★')
+        && timelineAll.includes('card-starred-flag')
+        && !timelineAll.includes('☆'));
+    checkNew('(t100-u3) ArticleCard 页脚收藏标记落位 card-starred-flag（Timeline.module.css 提供 --star-color 视觉）',
+      timelineCss.includes('.card-starred-flag') && timelineCss.includes('color: var(--star-color);'));
 
     /* U4：播放器/主题图标 SVG 化 */
     checkNew('(t100-u4) PlayerBar 六控件全部 Icons SVG：暂停/播放/关闭/快退/快进/全屏的字符图标清零',
@@ -1316,10 +1308,10 @@ export async function run(ctx) {
 
     /* U5：line-clamp 截断文本补 title */
     checkNew('(t100-u5) 截断文本补 title（=未截断全文）：card-title/card-snippet/gallery-title/podcast-title',
-      timeline.includes('<h4 className="card-title" title={art.title}>')
-        && timeline.includes('<p className="card-snippet" title={art.snippet}>')
-        && timeline.includes('<div className="gallery-title" title={item.title}>')
-        && timeline.includes('<div className="podcast-title" title={item.title}>'));
+      timelineAll.includes("<h4 className={styles['card-title']} title={art.title}>")
+        && timelineAll.includes("<p className={styles['card-snippet']} title={art.snippet}>")
+        && timelineAll.includes("<div className={styles['gallery-title']} title={item.title}>")
+        && timelineAll.includes("<div className={styles['podcast-title']} title={item.title}>"));
 
     /* U6：favicon 失败回退 dot 占位 */
     checkNew('(t100-u6) favicon onError 回退 dot 占位（FeedFavicon 组件），行首不再留空槽',
@@ -1333,27 +1325,33 @@ export async function run(ctx) {
 
     /* P3 散点：LAYOUT_NO_AI 收敛 / 占位类化 / busy 统一 / stale 注释 / token 化 / 头注释 */
     checkNew('(t100-c23) LAYOUT_NO_AI 双定义收敛：Overlays 改 import settings/shared，本地定义删除',
-      overlays.includes("import { LAYOUT_NO_AI } from './settings/shared';")
+      overlays.includes("import { LAYOUT_NO_AI } from '../settings/shared';")
         && !overlays.includes("new Set(['image', 'podcast'])"));
     checkNew('(t100-c26) SocialCard 占位 opacity 0.45 内联移除，并入 .hydrate-placeholder 类',
-      !timeline.includes('opacity: 0.45')
-        && baseCss.includes('.hydrate-placeholder {')
-        && baseCss.includes('opacity: 0.45;'));
+      !timelineAll.includes('opacity: 0.45')
+        && controlsCss.includes('.hydrate-placeholder {')
+        && controlsCss.includes('opacity: 0.45;'));
     checkNew('(t100-c25) 同步入口回收为「灯=手动同步、文字=设置」：重复刷新图标/大按钮清零，忙时灯 disabled，呼吸动画有 reduced-motion 关闭',
       sidebar.includes('disabled={syncView.busy}')
         && !sidebar.includes('sync-refresh-btn')
         && !sidebar.includes('sidebar-refresh-all')
-        && baseCss.includes('.sync-dot--syncing')
-        && baseCss.includes('animation: none !important;'));
-    checkNew('(t100-c27) primitives.tsx stale 注释更正：确认框 z-index 3000（修前注释写 300）',
-      primitives.includes('z-index 为 3000') && !primitives.includes('z-index 300，'));
-    checkNew('(t100-c17) #e67e22 token 化：tokens.css 新增 --feed-error，base.css 引用，硬编码清零',
-      tokens.includes('--feed-error: #e67e22;')
-        && baseCss.includes('color: var(--feed-error);')
-        && !baseCss.includes('#e67e22'));
-    checkNew('(t100-c20) tokens.css 头注释更正：深浅两模式均已实现全部 5 个调色盘',
-      tokens.includes('均已实现全部 5 个调色盘')
-        && !tokens.includes('浅色模式当前仅实现 blue'));
+        && sidebarCss.includes('.sync-dot--syncing')
+        && sidebarCss.includes('animation: none !important;'));
+    checkNew('(t100-c27) layers.css 与 overlayStack 确认框层级严格高于模态与下拉',
+      layersTokens.includes('--z-modal: 70;')
+        && layersTokens.includes('--z-dropdown: 100;')
+        && layersTokens.includes('--z-confirm: 110;')
+        && layersTokens.includes('--z-context-menu: 120;'));
+    checkNew('(t100-c17) 抓取错误色复用语义令牌：兼容名映射警告文本，Sidebar.module.css 引用，旧硬编码清零',
+      baseTokens.includes('--feed-error: var(--status-warning-text);')
+        && sidebarCss.includes('color: var(--feed-error);')
+        && !allCss100.includes('#e67e22'));
+    const themeSelectors = ['light', 'dark'].flatMap(mode => ['blue', 'zinc', 'purple', 'emerald', 'terracotta']
+      .map(palette => ':root[data-theme="' + mode + '"][data-palette="' + palette + '"]'));
+    checkNew('(t100-c20) tokens.css 聚合浅深两模式的五调色盘，并连接自动对比度门禁',
+      tokens.includes("@import './tokens/themes.css';")
+        && themeSelectors.every(selector => themeTokens.includes(selector))
+        && contrastChecker.includes('if (ratio < minimum)'));
   }
 }
 
@@ -1361,7 +1359,7 @@ export async function run(ctx) {
    TASK-101（2026-09-29）：SyncTab 提示精简 + Fever「API 密码」提示
    + 设置页冗长文案审计（GeneralTab/ReadingTab/AppearanceTab/AboutTab/
    FeedsTab/AiTab/ConfigSyncSection/CacheCleanupSection/SyncTab 逐个过）。
-   UI 契约 V1/V2：Note: 界面文案与控件口径 — 见 .agents/notes/implemented/feature/2026-11-13-前端交互契约.md。
+   UI 契约 V1/V2：Note: 界面文案与控件口径。
    V1 = 被点名长句清零；新短句（单句 ≤40 字）保留三语义（a 测试连接仅验证
         登录不拉数据 / b 保存并同步才开始拉取 / c 断开会移除同步拉取内容），
         已读/收藏回传语义取保留；
@@ -1375,7 +1373,11 @@ export async function run(ctx) {
   const fs101 = await import('node:fs');
   const src101 = (p) => fs101.readFileSync(new URL(p, import.meta.url), 'utf8');
 
-  const syncTab101 = src101('../../src/components/settings/SyncTab.tsx');
+  const syncTab101 = [
+    src101('../../src/components/settings/SyncTab.tsx'),
+    src101('../../src/components/settings/SyncStatusCards.tsx'),
+    src101('../../src/components/settings/SyncConnectionForm.tsx'),
+  ].join('\n');
   const configSync101 = src101('../../src/components/settings/PortableBackupSection.tsx');
   const cacheCleanup101 = src101('../../src/components/settings/CacheCleanupSection.tsx');
   const general101 = src101('../../src/components/settings/GeneralTab.tsx');
@@ -1412,7 +1414,7 @@ export async function run(ctx) {
       细节让位，「Fever/GReader 均用」+「非登录密码」核心误区纠正保留） ---------- */
   const protoCard101 =
     syncTab101.slice(syncTab101.indexOf('title="同步协议"'), syncTab101.indexOf('title="同步服务地址"'));
-  const protoDesc101 = protoCard101.match(/desc="([^"]+)"/)?.[1] ?? '';
+  const protoDesc101 = protoCard101.match(/description="([^"]+)"/)?.[1] ?? '';
 
   checkNew('(t101-v2a) API 密码提示在协议卡 desc 位：Fever/GReader 通用且点明非登录密码（TASK-102 口径）',
     protoDesc101.includes('API 密码') && protoDesc101.includes('Fever')
@@ -1430,18 +1432,20 @@ export async function run(ctx) {
     && !syncTab101.includes('页单独配置的用户名')
     && !syncTab101.includes('非 Miniflux 账号密码'));
   checkNew('(t101-audit-2) 便携恢复明确断开服务和重新输入凭据',
-    configSync101.includes('RSS 与 WebDAV 均会断开') && configSync101.includes('凭据需要重新输入'));
+    configSync101.includes('断开 RSS 同步') && configSync101.includes('凭据需要重新输入'));
   checkNew('(t101-audit-3) 便携预览明确缺正文与替换当前资料库',
     configSync101.includes('缺少正文') && configSync101.includes('替换当前资料库'));
 
   /* ---------- 审计兜底：九个设置组件静态 desc 全量扫描，>60 字清零（修前 63/66/69 三处） ---------- */
   const auditedDescs101 = [
     'GeneralTab', 'ReadingTab', 'AppearanceTab', 'AboutTab', 'FeedsTab',
-    'AiTab', 'LocalSyncSection', 'PortableBackupSection', 'DatabaseBackupSection', 'CacheCleanupSection', 'SyncTab',
-  ].flatMap((f) => [...src101(`../../src/components/settings/${f}.tsx`).matchAll(/desc="([^"]+)"/g)])
+    'AiTab', 'PortableBackupSection', 'DatabaseBackupSection', 'CacheCleanupSection',
+    'SyncTab', 'SyncStatusCards', 'SyncConnectionForm',
+  ].flatMap((f) => [...src101(`../../src/components/settings/${f}.tsx`).matchAll(/<SettingRow\b[^>]*\bdescription="([^"]+)"/g)])
     .map((m) => m[1]);
   checkNew('(t101-audit-4) 九组件静态 desc 扫描（' + auditedDescs101.length + ' 条）：>60 字长 desc 清零',
-    auditedDescs101.length > 20 && !auditedDescs101.some((t) => t.length > 60));
+    /* 因拍板移除 WebDAV LocalSyncSection 由 >20 调整为 >=18。 */
+    auditedDescs101.length >= 18 && !auditedDescs101.some((t) => t.length > 60));
 
   /* ---------- 审计不回退：确认类/阈值/约束语义一条不丢 ---------- */
   /* OPT-010（2026-10-15）：下载确认文案由「下载会覆盖本地设置与 AI 配置」
@@ -1462,7 +1466,7 @@ export async function run(ctx) {
 
 /* ============================================================
    TASK-102（2026-09-30）：同步协议卡控件对齐修复 + 设置页文案删除性精简
-   UI 契约 X1/X2/X3：Note: 界面文案与控件口径 — 见 .agents/notes/implemented/feature/2026-11-13-前端交互契约.md。
+   UI 契约 X1/X2/X3：Note: 界面文案与控件口径。
    X1 = 协议卡 FluxDropdown 恢复为 SettingCard 直接子元素（卡内无包裹 div /
         常驻 hint——提示文本撑宽包裹层是下拉左移错位根因）；
    X2 = 动作区提示单行 ≤40 字、两按钮语义一一对齐；「断开会移除拉取内容」
@@ -1475,7 +1479,11 @@ export async function run(ctx) {
 {
   const fs102 = await import('node:fs');
   const src102 = (p) => fs102.readFileSync(new URL(p, import.meta.url), 'utf8');
-  const syncTab102 = src102('../../src/components/settings/SyncTab.tsx');
+  const syncTab102 = [
+    src102('../../src/components/settings/SyncTab.tsx'),
+    src102('../../src/components/settings/SyncStatusCards.tsx'),
+    src102('../../src/components/settings/SyncConnectionForm.tsx'),
+  ].join('\n');
   const general102 = src102('../../src/components/settings/GeneralTab.tsx');
   const reading102 = src102('../../src/components/settings/ReadingTab.tsx');
   const about102 = src102('../../src/components/settings/AboutTab.tsx');
@@ -1488,10 +1496,10 @@ export async function run(ctx) {
     syncTab102.indexOf('title="同步协议"'),
     syncTab102.indexOf('title="同步服务地址"'),
   );
-  checkNew('(t102-x1a) 同步协议卡：SettingCard 开标签后直接是 FluxDropdown（直接子元素，无包裹层）',
-    /title="同步协议"\s*desc="[^"]+"\s*>\s*<FluxDropdown/.test(syncTab102));
-  checkNew('(t102-x1b) 同步协议卡：FluxDropdown 闭合后直接 </SettingCard>，卡内无包裹 div、无 hint',
-    /<FluxDropdown[\s\S]*?\/>\s*\n\s*<\/SettingCard>\s*\n\s*<SettingCard\s*\n\s*title="同步服务地址"/.test(syncTab102)
+  checkNew('(t102-x1a) 同步协议卡：SettingRow 开标签后直接是 Dropdown（直接子元素，无包裹层）',
+    /title="同步协议"\s*description="[^"]+"\s*>\s*<Dropdown/.test(syncTab102));
+  checkNew('(t102-x1b) 同步协议卡：Dropdown 闭合后直接 </SettingRow>，卡内无包裹 div、无 hint',
+    /<Dropdown[\s\S]*?\/>\s*\n\s*<\/SettingRow>\s*\n\s*<SettingRow\s*\n\s*title="同步服务地址"/.test(syncTab102)
     && !protoCard102.includes('<div')
     && !protoCard102.includes('mini-dialog-hint'));
 
@@ -1512,7 +1520,7 @@ export async function run(ctx) {
   checkNew('(t102-x2c) 「已读/收藏约 1 秒回传」删除：常驻提示与整卡均不再出现',
     !syncTab102.includes('约 1 秒内回传')
     && !syncTab102.includes('约1秒内回传'));
-  const protoDesc102 = protoCard102.match(/desc="([^"]+)"/)?.[1] ?? '';
+  const protoDesc102 = protoCard102.match(/description="([^"]+)"/)?.[1] ?? '';
   checkNew('(t102-x2d) API 密码提示在协议卡 desc 位且 ≤32 字，卡内无第二行常驻 hint',
     protoDesc102.includes('API 密码') && protoDesc102.length > 0 && protoDesc102.length <= 32
     && !protoCard102.includes('mini-dialog-hint'));
@@ -1522,7 +1530,8 @@ export async function run(ctx) {
   /* ---------- X3：全设置组件文案扫描守卫（新增长文案直接红） ---------- */
   const scanFiles102 = [
     'GeneralTab', 'ReadingTab', 'AppearanceTab', 'AboutTab', 'FeedsTab',
-    'AiTab', 'LocalSyncSection', 'PortableBackupSection', 'DatabaseBackupSection', 'CacheCleanupSection', 'SyncTab',
+    'AiTab', 'PortableBackupSection', 'DatabaseBackupSection', 'CacheCleanupSection',
+    'SyncTab', 'SyncStatusCards', 'SyncConnectionForm',
     'AutoStartSwitch', 'ShortcutsTab', 'SettingsSidebarFooter',
   ];
   /* 去掉注释再取字面量：注释里的引号示例不计入文案；模板串（动态拼接的
@@ -1567,8 +1576,8 @@ export async function run(ctx) {
     && cacheCleanup102.includes('未读与收藏正文保留')
     && cacheCleanup102.includes('已读、未收藏且无待同步状态'));
   const subtitles102 = [...shared102.matchAll(/subtitle: '([^']+)'/g)].map((m) => m[1]);
-  checkNew('(t102-x3d) 侧栏 8 个 tab subtitle（组标题级说明同口径）全部 ≤48 字',
-    subtitles102.length === 8 && subtitles102.every((t) => t.length <= 48));
+  checkNew('(t102-x3d) 侧栏 6 个 tab subtitle（2.0 六段设置口径，组标题级说明同口径）全部 ≤48 字',
+    subtitles102.length === 6 && subtitles102.every((t) => t.length <= 48));
 }
 
 /* ============================================================
@@ -1584,6 +1593,11 @@ export async function run(ctx) {
     '../../src/components/ContextMenu.tsx',
     '../../src/components/Reader.tsx',
     '../../src/components/Timeline.tsx',
+    '../../src/components/timeline/ArticleCard.tsx',
+    '../../src/components/timeline/SocialCard.tsx',
+    '../../src/components/timeline/GalleryCard.tsx',
+    '../../src/components/timeline/PodcastCard.tsx',
+    '../../src/components/timeline/NotifCard.tsx',
     '../../src/components/settings/AboutTab.tsx',
     '../../src/components/settings/PortableBackupSection.tsx',
     '../../src/store/slices/sync.ts',
@@ -1662,16 +1676,11 @@ export async function run(ctx) {
   const timeline114 = src114('../../src/components/Timeline.tsx');
   const app114 = src114('../../src/App.tsx');
   const shortcuts114 = src114('../../src/components/settings/ShortcutsTab.tsx');
-  const compSlice114 = (a, b) => {
-    const i = timeline114.indexOf(a);
-    const j = b ? timeline114.indexOf(b, i) : timeline114.length;
-    return i >= 0 && j > i ? timeline114.slice(i, j) : '';
-  };
-  const article114 = compSlice114('const ArticleCard = memo(function ArticleCard(', 'const SocialCard = memo(function SocialCard(');
-  const social114 = compSlice114('const SocialCard = memo(function SocialCard(', 'const GalleryCard = memo(function GalleryCard(');
-  const gallery114 = compSlice114('const GalleryCard = memo(function GalleryCard(', 'const PodcastCard = memo(function PodcastCard(');
-  const podcast114 = compSlice114('const PodcastCard = memo(function PodcastCard(', 'const NotifCard = memo(function NotifCard(');
-  const notif114 = compSlice114('const NotifCard = memo(function NotifCard(', null);
+  const article114 = src114('../../src/components/timeline/ArticleCard.tsx');
+  const social114 = src114('../../src/components/timeline/SocialCard.tsx');
+  const gallery114 = src114('../../src/components/timeline/GalleryCard.tsx');
+  const podcast114 = src114('../../src/components/timeline/PodcastCard.tsx');
+  const notif114 = src114('../../src/components/timeline/NotifCard.tsx');
   const cnt114 = (s, t) => (s.match(new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')) || []).length;
   const ENTER_GUARD = "e.key === 'Enter' || e.key === ' '";
 
@@ -1703,8 +1712,8 @@ export async function run(ctx) {
     && !notifErrBranch114.includes('item.snippet')
     && !notifErrBranch114.includes('notif-body-text'));
 
-  checkNew('(t114-x1c) NotifCard 空正文/加载中占位与 SocialCard 同形（className="hydrate-placeholder"：missing/暂无正文/加载中/AI 已清空提示恰四态）',
-    cnt114(notif114, 'className="hydrate-placeholder"') === 4
+  checkNew('(t114-x1c) NotifCard 空正文/加载中占位与 SocialCard 同形（className={ctrl[\'hydrate-placeholder\']}：missing/暂无正文/加载中/AI 已清空提示恰四态）',
+    cnt114(notif114, "className={ctrl['hydrate-placeholder']}") === 4
     && notif114.includes('暂无正文') && notif114.includes('加载正文…')
     && notif114.includes('AI 缓存已清空，可重新生成'));
 
@@ -1715,11 +1724,11 @@ export async function run(ctx) {
 
   checkNew('(t114-x1g) 纯失败态（无正文）不渲染「展开更多」（正文已被重试行替换，防死控件）；错误滞留+正文已达的组合态豁免（!!fullText，可展开水合全文，与修前/同态 SocialCard 一致；TASK-122：failed 判别态）',
     notif114.includes("{isLong && (body.state !== 'failed' || !!fullText) && (")
-    && notif114.indexOf("{isLong && (body.state !== 'failed' || !!fullText) && (") < notif114.indexOf('className="notif-expand-btn"'));
+    && notif114.indexOf("{isLong && (body.state !== 'failed' || !!fullText) && (") < notif114.indexOf("className={styles['notif-expand-btn']}"));
 
   checkNew('(t114-x1e) NotifCard 与 SocialCard 三态同构：两卡同为「失败重试 → 空正文 → 加载占位」条件链',
     social114.includes('<HydrateFailure') && notif114.includes('<HydrateFailure')
-    && social114.includes('className="hydrate-placeholder"') && notif114.includes('className="hydrate-placeholder"')
+    && social114.includes("className={ctrl['hydrate-placeholder']}") && notif114.includes("className={ctrl['hydrate-placeholder']}")
     && social114.includes('暂无正文') && notif114.includes('暂无正文')
     && social114.includes('加载正文…') && notif114.includes('加载正文…'));
 
@@ -1727,7 +1736,7 @@ export async function run(ctx) {
   // Gallery图片/失败/空态现在共用稳定trigger；两套handler合一，真实键盘覆盖见gallery-media。
   checkNew('(t114-x2a) Enter/Space 键位五卡齐备（Article=选中 / Podcast=play / Gallery稳定入口=灯箱 / Social、Notif=选中）',
     cnt114(article114, ENTER_GUARD) === 1 && cnt114(podcast114, ENTER_GUARD) === 1
-    && cnt114(gallery114, ENTER_GUARD) === 1 && gallery114.includes('className="gallery-media-trigger"')
+    && cnt114(gallery114, ENTER_GUARD) === 1 && gallery114.includes("className={styles['gallery-media-trigger']}")
     && gallery114.includes('openImage(e.currentTarget)') && cnt114(social114, ENTER_GUARD) === 1
     && cnt114(notif114, ENTER_GUARD) === 1);
   checkNew('(t114-x2b) Social/Notif Enter 语义=选中（onSelect(item.id)，与 ArticleCard 同动作），且仅卡片本体响应（e.target 守卫：嵌套按钮/链接的键盘激活不被卡片级选中劫持）',
@@ -1848,7 +1857,7 @@ export async function run(ctx) {
   const mk116 = (o) => ({
     syncStatus: 'synced', backgroundSyncing: false, syncConnected: true,
     account: 'alice', protocol: 'greader', lastSync: 0, waiting: 0, failed: 0,
-    subscription: { pending: 0, failed: 0, local_only: 0, last_error: null }, ...o,
+    subscription: { pending: 0, failed: 0, localOnly: 0, lastError: null }, ...o,
   });
   const now116 = 1_800_000_000_000;
 
@@ -1894,41 +1903,44 @@ export async function run(ctx) {
     && syncPillView(mk116({ syncConnected: false, account: null })).tone === 'local'
     && !syncPillLabel(mk116({})).includes('等待'));
   checkNew('(t116-x1j) 订阅 outbox 接入：pending 使 tone 橙色；失败使文案/颜色进入失败态',
-    syncPillLabel(mk116({ subscription: { pending: 2, failed: 0, local_only: 0, last_error: null } })) === 'alice'
-    && syncPillView(mk116({ subscription: { pending: 2, failed: 0, local_only: 0, last_error: null } })).tone === 'pending'
-    && syncPillView(mk116({ subscription: { pending: 2, failed: 0, local_only: 0, last_error: null } })).details.includes('订阅变更待推送 2 项')
-    && syncPillLabel(mk116({ subscription: { pending: 1, failed: 1, local_only: 0, last_error: 'HTTP 500' } })) === '同步失败');
+    syncPillLabel(mk116({ subscription: { pending: 2, failed: 0, localOnly: 0, lastError: null } })) === 'alice'
+    && syncPillView(mk116({ subscription: { pending: 2, failed: 0, localOnly: 0, lastError: null } })).tone === 'pending'
+    && syncPillView(mk116({ subscription: { pending: 2, failed: 0, localOnly: 0, lastError: null } })).details.includes('订阅变更待推送 2 项')
+    && syncPillLabel(mk116({ subscription: { pending: 1, failed: 1, localOnly: 0, lastError: 'HTTP 500' } })) === '同步失败');
 
   /* ---------- 接线：store→pill（SSR 取证）+ 源级防回退 ---------- */
   const sidebarSrc116 = src116('../../src/components/Sidebar.tsx');
   const apiSrc116 = src116('../../src/lib/api.ts');
   const bootstrapSrc116 = src116('../../src/store/slices/bootstrap.ts');
-  const syncTabSrc116 = src116('../../src/components/settings/SyncTab.tsx');
+  const syncTabSrc116 = [
+    src116('../../src/components/settings/SyncTab.tsx'),
+    src116('../../src/components/settings/SyncStatusCards.tsx'),
+  ].join('\n');
   checkNew('(t116-x1e) Sidebar 接线（源级）：灯/文字状态收口到 syncPillView，账户/协议/outbox 逐参入函；重复刷新入口清零',
     sidebarSrc116.includes('syncPillView({')
     && sidebarSrc116.includes('account: syncAccount,')
     && sidebarSrc116.includes('protocol: syncProtocol,')
     && sidebarSrc116.includes('subscription: subOutboxStats,')
     && sidebarSrc116.includes('waiting: syncWaiting,') && sidebarSrc116.includes('failed: syncFailed,')
-    && sidebarSrc116.includes('localOnly: syncLocalOnly,')
     && sidebarSrc116.includes('bindableRetry: syncBindableRetry,')
     && sidebarSrc116.includes('expiredUnconfirmed: syncExpiredUnconfirmed,')
     && !sidebarSrc116.includes("'同步失败'") && !sidebarSrc116.includes("'同步中'")
     && !sidebarSrc116.includes("'等待同步") && !sidebarSrc116.includes("'后端已同步'")
     && !sidebarSrc116.includes('sync-refresh-btn')
     && !sidebarSrc116.includes('sidebar-refresh-all'));
-  checkNew('(t116-api) api 形态：syncQueueStats() 调 sync_queue_stats 命令，返回生命周期分类（waiting/failed/local-only/匹配/过期）',
+  checkNew('(t116-api) api 形态：syncQueueStats() 调 sync_queue_stats 命令，返回 2.0 5 态生命周期分类',
     apiSrc116.includes("await inv('sync_queue_stats')")
-    && apiSrc116.includes('interface SyncQueueStats')
-    && apiSrc116.includes('waiting: number') && apiSrc116.includes('failed: number')
-    && apiSrc116.includes('local_only?: number') && apiSrc116.includes('bindable_retry?: number')
-    && apiSrc116.includes('expired_unconfirmed?: number')
-    && apiSrc116.includes('last_error: string | null'));
-  checkNew('(t116-refresh) 刷新时机（源级）：启动装载 reload 经 store 唯一动作刷新 sync_status 与完整队列分类',
+    && apiSrc116.includes('interface SyncQueuePayload')
+    && apiSrc116.includes('pending: number') && apiSrc116.includes('failed: number')
+    && apiSrc116.includes('awaitingBinding: number') && apiSrc116.includes('retryWait: number')
+    && apiSrc116.includes('expired: number')
+    && apiSrc116.includes('lastError: string | null'));
+  checkNew('(t116-refresh) 刷新时机（源级）：启动装载 reload 经 store 唯一动作刷新 sync_status、队列分类与订阅 outbox',
     bootstrapSrc116.includes('refreshSyncStatus()')
     && bootstrapSrc116.includes('refreshSyncQueueStats()')
+    && bootstrapSrc116.includes('refreshSubscriptionOutboxStats()')
     && src116('../../src/store/slices/sync.ts').includes('syncTerminalFailed: stats.failed')
-    && src116('../../src/store/slices/sync.ts').includes('syncExpiredUnconfirmed: stats.expired_unconfirmed ?? 0'));
+    && src116('../../src/store/slices/sync.ts').includes('syncExpiredUnconfirmed: stats.expired'));
 
   /* store→pill 接线（SSR 烟测）。证据边界（如实说明）：zustand v5 的
      useSyncExternalStore server snapshot 恒读 getInitialState()（模块创建时的
@@ -1939,9 +1951,9 @@ export async function run(ctx) {
   const { createElement: ce116 } = await import('react');
   const { Sidebar: Sidebar116 } = await import('../../src/components/Sidebar.tsx');
   const pillBase116 = rsm116(ce116(Sidebar116));
-  checkNew('(t116-x1f) SSR 烟测：WebDAV尚未读取时初始态明确未知，保留独立灯按钮与状态 live region',
-    pillBase116.includes('>同步状态未确认<')
-    && pillBase116.includes('sync-dot--pending')
+  checkNew('(t116-x1f) SSR 烟测：纯本地初始态显示本地模式与灰灯，保留独立灯按钮与状态 live region',
+    pillBase116.includes('>本地模式<')
+    && pillBase116.includes('sync-dot--local')
     && !pillBase116.includes('sync-dot--success')
     && pillBase116.includes('sync-indicator-button')
     && pillBase116.includes('role="status"')
@@ -1950,28 +1962,28 @@ export async function run(ctx) {
 
   /* ---------- X2：SyncTab 四态摘要卡（纯函数真值表 + 源级接线 + SSR 烟测） ---------- */
   const { syncStateSummary } = await import('../../src/lib/syncPill.ts');
-  const stat116 = (o) => ({ waiting: 0, failed: 0, last_error: null, ...o });
+  const stat116 = (o) => ({ waiting: 0, failed: 0, lastError: null, ...o });
   checkNew('(t116-x2a) 摘要口径（纯函数）：状态待推送 N / 失败 N（最新错误 ≤1 行摘要）/ 上次同步时间，三段齐备',
     syncStateSummary(stat116({ waiting: 3 }), 0) === '状态待推送 3 条；上次同步 从未；状态变更已保存，连接后自动补推'
     && syncStateSummary(stat116({ waiting: 3 }), 1760000000).includes('上次同步 ')
-    && syncStateSummary(stat116({ waiting: 2, failed: 1, last_error: '状态推送失败: HTTP 500' }), 0)
+    && syncStateSummary(stat116({ waiting: 2, failed: 1, lastError: '状态推送失败: HTTP 500' }), 0)
       === '状态待推送 2 条；失败 1（状态推送失败: HTTP 500）；上次同步 从未；状态变更已保存；终态失败项不会自动重试');
   checkNew('(t116-x2b) 摘要口径（纯函数）：最新错误按码点截断 60 字符+…（不劈代理对）；无队列无失败仅时间行+说明句（X3 无噪音）；不虚构「已确认累计」',
-    syncStateSummary(stat116({ failed: 1, last_error: '错'.repeat(80) }), 0).includes(`失败 1（${'错'.repeat(60)}…）`)
+    syncStateSummary(stat116({ failed: 1, lastError: '错'.repeat(80) }), 0).includes(`失败 1（${'错'.repeat(60)}…）`)
     && syncStateSummary(stat116({}), 0) === '上次同步 从未；状态变更已保存，连接后自动补推'
     && !syncStateSummary(stat116({}), 0).includes('已确认'));
   checkNew('(t116-x2e) 摘要口径（纯函数）：local-only/等待身份/过期逐类显示；仍有未同步意图时不得承诺「连接后自动补推」',
-    syncStateSummary(stat116({ bindable_retry: 44 }), 0)
+    syncStateSummary(stat116({ awaitingBinding: 44 }), 0)
       === '等待绑定 44 条；上次同步 从未；状态变更已保存；未同步项保留在本机'
-    && syncStateSummary(stat116({ local_only: 2, expired_unconfirmed: 3 }), 0)
+    && syncStateSummary(stat116({ localOnly: 2, expired: 3 }), 0)
       === '仅本机 2 条；过期未确认 3 条；上次同步 从未；状态变更已保存；未同步项保留在本机'
-    && !syncStateSummary(stat116({ bindable_retry: 44 }), 0).includes('连接后自动补推'));
+    && !syncStateSummary(stat116({ awaitingBinding: 44 }), 0).includes('连接后自动补推'));
   const terminalFailedSummary116 = syncStateSummary(
-    stat116({ failed: 2, last_error: '远端目标不存在' }),
+    stat116({ failed: 2, lastError: '远端目标不存在' }),
     0,
   );
   const mixedFailureSummary116 = syncStateSummary(
-    stat116({ failed: 1, local_only: 2, last_error: '远端目标不存在' }),
+    stat116({ failed: 1, localOnly: 2, lastError: '远端目标不存在' }),
     0,
   );
   checkNew('(t116-x2f) 终态 failed 的摘要不得承诺「连接后自动补推」：明确失败项不会自动重试，并与未同步意图共存',
@@ -2037,7 +2049,7 @@ export async function run(ctx) {
     syncConnected: true, syncAccount: 'alice', syncProtocol: 'greader',
     syncSucceededAt: null,
     syncWaiting: 0, syncFailed: 0, syncQueueLastError: null,
-    subOutboxStats: { pending: 0, failed: 0, local_only: 0, last_error: null },
+    subOutboxStats: { pending: 0, failed: 0, localOnly: 0, lastError: null },
     entries: [mkEntry124('9001', '10')], feedCounts: new Map(), toasts: [],
     activeArticleId: '9001', activeViewFilter: 'all', openedReadIds: {},
   });
@@ -2046,7 +2058,7 @@ export async function run(ctx) {
     syncConnected: st.syncConnected, account: st.syncAccount,
     protocol: st.syncProtocol, lastSync: st.syncLastSync,
     waiting: st.syncWaiting, failed: st.syncFailed,
-    localOnly: st.syncLocalOnly, bindableRetry: st.syncBindableRetry,
+    bindableRetry: st.syncBindableRetry,
     expiredUnconfirmed: st.syncExpiredUnconfirmed,
     subscription: st.subOutboxStats, succeededAt: st.syncSucceededAt,
   });
@@ -2066,9 +2078,12 @@ export async function run(ctx) {
   store.getState().toggleCurrentReadStatus();
   await awaitLocalFlagWriteFrontier();
   const setRead124 = S.invokeCalls.filter((c) => c.cmd === 'set_read');
+  const q124 = (o = {}) => ({
+    accountGeneration: 0, awaitingBinding: 0, pending: 0, retryWait: 0, failed: 0, expired: 0, lastError: null, ...o,
+  });
   checkNew('(t124-1) 真实行为（探针 P8 本体）：set_read 入队 IPC 已发出，事件落 store 后账户名保持、tone 立即转橙，数量只进详情',
     setRead124.length === 1 && setRead124[0].args.id === 9001 && setRead124[0].args.read === true
-    && (() => { store.getState().applySyncQueueChanged({ waiting: 1, failed: 0, last_error: null }); return true; })()
+    && (() => { store.getState().applySyncQueueChanged(q124({ pending: 1 })); return true; })()
     && store.getState().syncWaiting === 1 && store.getState().syncFailed === 0
     && store.getState().syncQueueLastError === null
     && pillOf124(store.getState()) === 'alice'
@@ -2084,20 +2099,19 @@ export async function run(ctx) {
     }).details.includes('状态待推送 1 条'));
 
   /* ---------- (t124-2) 推送成功出队 → 恢复「后端已同步」 ---------- */
-  store.getState().applySyncQueueChanged({ waiting: 0, failed: 0, last_error: null });
-  checkNew('(t124-2) 出队恢复：推送确认事件 {waiting:0,failed:0} → 账户名回绿、无失败残留（成功 prune 后 last_error 清失）',
+  store.getState().applySyncQueueChanged(q124());
+  checkNew('(t124-2) 出队恢复：推送确认事件全零 → 账户名回绿、无失败残留（成功 prune 后 lastError 清失）',
     store.getState().syncWaiting === 0 && store.getState().syncFailed === 0
     && store.getState().syncQueueLastError === null
     && pillOf124(store.getState()) === 'alice');
 
-  /* ---------- 生命周期分类：local-only/过期不混入 waiting ---------- */
-  store.getState().applySyncQueueChanged({
-    waiting: 0, failed: 1, retry_wait: 2, local_only: 44,
-    bindable_retry: 3, bound_pending: 0, expired_unconfirmed: 7, last_error: 'x',
-  });
-  checkNew('(t124-lifecycle) 分类落 store：waiting 只含可推送项；local-only/过期可区分，syncFailed 合并 retry_wait 进入失败态',
-    store.getState().syncWaiting === 0
-    && store.getState().syncLocalOnly === 44
+  /* ---------- 生命周期分类：等待绑定/过期不混入 waiting ---------- */
+  store.getState().applySyncQueueChanged(q124({
+    pending: 0, failed: 1, retryWait: 2, awaitingBinding: 3, expired: 7, lastError: 'x',
+  }));
+  checkNew('(t124-lifecycle) 分类落 store：waiting 含 pending+retryWait；等待绑定/过期可区分，syncFailed 合并 retryWait 进入失败态',
+    store.getState().syncWaiting === 2
+    && store.getState().syncBoundPending === 0
     && store.getState().syncBindableRetry === 3
     && store.getState().syncExpiredUnconfirmed === 7
     && store.getState().syncRetryWait === 2
@@ -2107,34 +2121,33 @@ export async function run(ctx) {
     && syncStateSummary({
       waiting: store.getState().syncWaiting,
       failed: store.getState().syncTerminalFailed,
-      retry_wait: store.getState().syncRetryWait,
-      local_only: store.getState().syncLocalOnly,
-      bindable_retry: store.getState().syncBindableRetry,
-      expired_unconfirmed: store.getState().syncExpiredUnconfirmed,
-      last_error: store.getState().syncQueueLastError,
+      retryWait: store.getState().syncRetryWait,
+      awaitingBinding: store.getState().syncBindableRetry,
+      expired: store.getState().syncExpiredUnconfirmed,
+      lastError: store.getState().syncQueueLastError,
     }, 0).includes('等待绑定 3 条')
     && !pillOf124(store.getState()).includes('后端已同步'));
-  store.getState().applySyncQueueChanged({ waiting: 0, failed: 0, last_error: null });
+  store.getState().applySyncQueueChanged(q124());
 
-  /* ---------- (t124-3) 推送失败 → 「· 部分失败」+ last_error 摘要 ---------- */
-  store.getState().applySyncQueueChanged({ waiting: 2, failed: 1, last_error: '状态推送失败: HTTP 503' });
-  checkNew('(t124-3) 失败呈现：推送失败事件 → 文案「同步失败」、摘要卡错误行携带 last_error 摘要（≤60 字截断口径复用 t116-x2b）',
+  /* ---------- (t124-3) 推送失败 → 「同步失败」+ lastError 摘要 ---------- */
+  store.getState().applySyncQueueChanged(q124({ pending: 2, failed: 1, lastError: '状态推送失败: HTTP 503' }));
+  checkNew('(t124-3) 失败呈现：推送失败事件 → 文案「同步失败」、摘要卡错误行携带 lastError 摘要（≤60 字截断口径复用 t116-x2b）',
     store.getState().syncWaiting === 2 && store.getState().syncFailed === 1
     && store.getState().syncQueueLastError === '状态推送失败: HTTP 503'
     && pillOf124(store.getState()) === '同步失败'
-    && syncStateSummary({ waiting: store.getState().syncWaiting, failed: store.getState().syncFailed, last_error: store.getState().syncQueueLastError }, 0)
+    && syncStateSummary({ waiting: store.getState().syncWaiting, failed: store.getState().syncFailed, lastError: store.getState().syncQueueLastError }, 0)
       .includes('失败 1（状态推送失败: HTTP 503）'));
 
   /* ---------- (t124-4) 认证失败区分呈现（审计：区分未配置/认证失败/网络失败） ---------- */
-  store.getState().applySyncQueueChanged({
-    waiting: 1, failed: 1,
-    last_error: '认证失败：ClientLogin → 401 Unauthorized（已定位 API：https://x/api/greader.php）',
-  });
+  store.getState().applySyncQueueChanged(q124({
+    pending: 1, failed: 1,
+    lastError: '认证失败：ClientLogin → 401 Unauthorized（已定位 API：https://x/api/greader.php）',
+  }));
   const st124d = store.getState();
-  const netSummary124 = syncStateSummary({ waiting: 1, failed: 1, last_error: '推送被阻塞（网络/端点失败）：error sending request ← dns error: lookup failed' }, 0);
-  checkNew('(t124-4) 认证失败区分：事件 last_error 带「认证失败」文案 → 摘要卡如实透传（含「认证失败」）；对照网络失败摘要透传实际错误且不含「认证失败」（Rust 侧分类由 CI t124-r2 锁；前端不篡改不吞）',
+  const netSummary124 = syncStateSummary({ waiting: 1, failed: 1, lastError: '推送被阻塞（网络/端点失败）：error sending request ← dns error: lookup failed' }, 0);
+  checkNew('(t124-4) 认证失败区分：事件 lastError 带「认证失败」文案 → 摘要卡如实透传（含「认证失败」）；对照网络失败摘要透传实际错误且不含「认证失败」（Rust 侧分类由 CI t124-r2 锁；前端不篡改不吞）',
     st124d.syncFailed === 1 && pillOf124(st124d) === '同步失败'
-    && syncStateSummary({ waiting: st124d.syncWaiting, failed: st124d.syncFailed, last_error: st124d.syncQueueLastError }, 0).includes('认证失败：ClientLogin → 401')
+    && syncStateSummary({ waiting: st124d.syncWaiting, failed: st124d.syncFailed, lastError: st124d.syncQueueLastError }, 0).includes('认证失败：ClientLogin → 401')
     && netSummary124.includes('推送被阻塞（网络/端点失败）')
     && netSummary124.includes('dns error')
     && !netSummary124.includes('认证失败'));
@@ -2154,7 +2167,7 @@ export async function run(ctx) {
     }).tone === 'local'
     && (() => {
       const before = store.getState().syncConnected;
-      store.getState().applySyncQueueChanged({ waiting: 3, failed: 1, last_error: 'x' });
+      store.getState().applySyncQueueChanged(q124({ pending: 3, failed: 1, lastError: 'x' }));
       return store.getState().syncConnected === before;
     })()
     && store.getState().syncWaiting === 3);
@@ -2165,16 +2178,16 @@ export async function run(ctx) {
   const typesSrc124 = src124('../../src/store/types.ts');
   /* 【2026-11-01 W4 改写理由】App.tsx Tauri 监听统一改经 useTauriEvent hook
      （disposed 自摘除修竞态），listen 调用随 hook 移出 App.tsx——断言锁定新
-     wire 形态（hook + 事件名 + payload 直收）。 */
-  checkNew('(t124-6) 接线（源级）：App.tsx 经 useTauriEvent 监听 sync-queue-changed 且回调唯一落点 applySyncQueueChanged(e)（payload 为生命周期分类）；store 声明 applySyncQueueChanged + syncQueueLastError（事件与 reload 同一状态源）',
-    appSrc124.includes("useTauriEvent<SyncQueueStats>('sync-queue-changed'")
-    && appSrc124.includes("'sync-queue-changed'")
+     wire 形态（hook + 2.0 语义事件名 + payload 直收）。 */
+  checkNew('(t124-6) 接线（源级）：App.tsx 经 useTauriEvent 监听 sync:queue 且回调唯一落点 applySyncQueueChanged(e)；store 声明 applySyncQueueChanged + syncQueueLastError',
+    appSrc124.includes("useTauriEvent<SyncQueuePayload>('sync:queue'")
+    && appSrc124.includes("'sync:queue'")
     && appSrc124.includes('applySyncQueueChanged(e)')
-    && appSrc124.includes("useTauriEvent<{ message: string }>('sync-error'")
+    && appSrc124.includes("useTauriEvent<SyncErrorPayload>('sync:error'")
     && appSrc124.includes("key: 'sync:instant-push'")
     && typesSrc124.includes('applySyncQueueChanged:')
     && typesSrc124.includes('syncQueueLastError: string | null')
-    && syncSliceSrc124.includes('syncQueueLastError: stats.last_error ?? null'));
+    && syncSliceSrc124.includes('syncQueueLastError: stats.lastError ?? null'));
 
   /* ---------- (t124-7) SyncTab 摘要卡自动跟随（源级） ---------- */
   const syncTabSrc124 = src124('../../src/components/settings/SyncTab.tsx');
@@ -2188,7 +2201,7 @@ export async function run(ctx) {
   /* 恢复基线（不污染后续块/汇总） */
   store.setState({
     syncConnected: false, syncWaiting: 0, syncFailed: 0,
-    syncLocalOnly: 0, syncBindableRetry: 0, syncBoundPending: 0,
+    syncBindableRetry: 0, syncBoundPending: 0,
     syncRetryWait: 0, syncTerminalFailed: 0, syncExpiredUnconfirmed: 0,
     syncQueueLastError: null, entries: [], activeArticleId: null, toasts: [],
   });
@@ -2380,7 +2393,7 @@ export async function run(ctx) {
     && readerSrcOpt12.includes('onClick={handleProseClick}'));
 
   /* ---- E：源码容器样式（局部；长行折行不撑破布局） ---- */
-  const cssOpt12 = fsOpt12.readFileSync(new URL('../../src/styles/base.css', import.meta.url), 'utf8');
+  const cssOpt12 = fsOpt12.readFileSync(new URL('../../src/components/Reader.module.css', import.meta.url), 'utf8');
   checkNew('(opt012-e1) 源码显示局部样式：.reader-source-view 折行（white-space:pre-wrap）+ 超长 token 断行（overflow-wrap:anywhere），选择器只作用于源码容器',
     /\.article-prose\s+\.reader-source-view\s*\{[^}]*white-space:\s*pre-wrap/s.test(cssOpt12)
     && /\.article-prose\s+\.reader-source-view\s*\{[^}]*overflow-wrap:\s*anywhere/s.test(cssOpt12));
@@ -2389,11 +2402,11 @@ export async function run(ctx) {
 /* ============================================================
    B3（审计修复 P2/P3 视觉项）：窄列标题换行 + 画廊加载占位的 CSS 契约。
    无 DOM 布局引擎可断言换行/占位的实测几何（harness offsetHeight 是替身），
-   证据形态与 fix-11/12 / opt012-e1 一致：锁 base.css 规则形态（删规则即红）。
+   证据形态与 fix-11/12 / opt012-e1 一致：锁 Timeline.module.css 规则形态（删规则即红）。
    ============================================================ */
 {
   const fsB3 = await import('node:fs');
-  const cssB3 = fsB3.readFileSync(new URL('../../src/styles/base.css', import.meta.url), 'utf8');
+  const cssB3 = fsB3.readFileSync(new URL('../../src/components/Timeline.module.css', import.meta.url), 'utf8');
   /* 标题截断（320px 列宽「文章 · 收藏」→「文…」）：修复 = control-bar 主行允许
      换行（筛选组掉到第二行、margin-left:auto 保持靠右），标题不再被 flex 挤缩。
      删除 flex-wrap 或靠右锚点即红。 */
@@ -2416,13 +2429,13 @@ export async function run(ctx) {
    ============================================================ */
 {
   const fsLayout = await import('node:fs');
-  const cssLayout = fsLayout.readFileSync(new URL('../../src/styles/base.css', import.meta.url), 'utf8');
+  const cssLayout = fsLayout.readFileSync(new URL('../../src/components/Timeline.module.css', import.meta.url), 'utf8');
   checkNew('(ui-layout1) 五布局虚拟容器拒绝纵向 flex 压缩：.timeline-virtual-wrap 与 .gallery-masonry-grid 均 flex-shrink:0',
     /\.timeline-virtual-wrap\s*\{[^}]*flex-shrink:\s*0/s.test(cssLayout)
     && /\.gallery-masonry-grid\s*\{[^}]*flex-shrink:\s*0/s.test(cssLayout));
   checkNew('(ui-layout2) 社交正文固定高度裁切：.social-text.collapsed 同时有 max-height:150px 与 overflow:hidden（图片也受上限），按钮槽位固定 26px',
-    /\.social-text\.collapsed\s*\{[^}]*max-height:\s*150px/s.test(cssLayout)
-    && /\.social-text\.collapsed\s*\{[^}]*overflow:\s*hidden/s.test(cssLayout)
+    /\.social-text\.collapsed[^{]*\{[^}]*max-height:\s*150px/s.test(cssLayout)
+    && /\.social-text\.collapsed[^{]*\{[^}]*overflow:\s*hidden/s.test(cssLayout)
     && /\.social-expand-slot\s*\{[^}]*height:\s*26px/s.test(cssLayout));
 }
 
@@ -2517,10 +2530,10 @@ export async function run(ctx) {
   /* ---- 接线层：App.tsx player-media 监听 ---- */
   const fsOpt15 = await import('node:fs');
   const appSrcOpt15 = fsOpt15.readFileSync(new URL('../../src/App.tsx', import.meta.url), 'utf8');
-  /* 【2026-11-01 W4 改写理由】监听统一经 useTauriEvent（payload 直收），锚点随新 wire 改写。 */
-  const pmStart = appSrcOpt15.indexOf("useTauriEvent<string>('player-media'");
+  /* 【2026-11-01 W4 / 2.0 R2b 改写理由】监听统一经 useTauriEvent 消费 2.0 player:media 事件。 */
+  const pmStart = appSrcOpt15.indexOf("useTauriEvent<PlayerMediaPayload>('player:media'");
   const pmBlock = pmStart < 0 ? '' : appSrcOpt15.slice(pmStart, appSrcOpt15.indexOf('});', pmStart));
-  checkNew('(opt015-m10) App.tsx 接线：player-media 收窄四个动作后唯一落点 applyMediaAction(action)；播放判定不再内联（无 togglePlayerPlay() 调用 / 无 isActive 早退）',
+  checkNew('(opt015-m10) App.tsx 接线：player:media 收窄四个动作后唯一落点 applyMediaAction(action)；播放判定不再内联（无 togglePlayerPlay() 调用 / 无 isActive 早退）',
     pmBlock.includes("'play'") && pmBlock.includes("'pause'") && pmBlock.includes("'toggle'") && pmBlock.includes("'stop'")
     && pmBlock.includes('applyMediaAction(action)')
     && !pmBlock.includes('togglePlayerPlay()') && !pmBlock.includes('isActive'));
@@ -2539,13 +2552,20 @@ export async function run(ctx) {
     const appW4 = rdW4('../../src/App.tsx');
     const boundaryW4 = rdW4('../../src/components/ErrorBoundary.tsx');
     const hookW4 = rdW4('../../src/components/useTauriEvent.ts');
-    const primitivesW4 = rdW4('../../src/components/primitives.tsx');
+    const uiModalW4 = rdW4('../../src/ui/Modal.tsx');
+    const uiConfirmW4 = rdW4('../../src/ui/ConfirmDialog.tsx');
     const playerW4 = rdW4('../../src/components/PlayerBar.tsx');
-    const overlaysW4 = rdW4('../../src/components/Overlays.tsx');
+    const overlaysW4 = [
+      rdW4('../../src/components/overlays/SearchModal.tsx'),
+      rdW4('../../src/components/overlays/Lightbox.tsx'),
+      rdW4('../../src/components/overlays/FeedModals.tsx'),
+      rdW4('../../src/components/overlays/DialogModals.tsx'),
+    ].join('\n');
     const errorCenterW4 = rdW4('../../src/components/ErrorCenter.tsx');
     const settingsW4 = rdW4('../../src/components/SettingsModal.tsx');
     const bootstrapW4 = rdW4('../../src/store/slices/bootstrap.ts');
-    const tokensW4 = rdW4('../../src/styles/tokens.css');
+    const tokensW4 = rdW4('../../src/styles/tokens/themes.css');
+    const contrastCheckerW4 = rdW4('../../tools/check-theme-contrast.mjs');
 
     /* (w4-1) 产品树错误边界：产品树在边界内、窗口控制在边界外 */
     const ebStartW4 = appW4.indexOf('<ErrorBoundary>');
@@ -2559,21 +2579,20 @@ export async function run(ctx) {
       && boundaryW4.includes('info.componentStack')
       && boundaryW4.includes('getDerivedStateFromError'));
 
-    /* (w4-2) Tauri 监听竞态：带ID活动替代running/idle后七事件全走共享hook。 */
-    checkNew('(w4-2) App.tsx 七事件统一经 useTauriEvent；活动ID替代布尔running/idle，cleanup先于注册完成仍自摘除',
+    /* (w4-2) Tauri 监听竞态：2.0 八大语义事件全走共享 hook。 */
+    checkNew('(w4-2) App.tsx 八大语义事件统一经 useTauriEvent；cleanup 先于注册完成仍自摘除',
       appW4.includes("from './components/useTauriEvent'")
-      && ['feeds-updated', 'sync-activity', 'sync-queue-changed', 'sync-error', 'subscription-outbox-changed', 'player-media', 'close-ask']
+      && ['library:updated', 'sync:activity', 'sync:queue', 'sync:error', 'sync:outbox', 'retention:health', 'player:media', 'app:close-ask']
         .every((ev) => appW4.includes(`'${ev}'`))
       && !appW4.includes('let unlisten')
       && hookW4.includes('if (disposed) {')
       && hookW4.includes('unlisten = undefined'));
 
-    /* (w4-3) dialog 语义 11 面（8 ModalOverlay + Lightbox + PlayerFullOverlay +
-       ConfirmDialog）：role 与 aria-label 必须同元素（复核 P3-1——role 在 overlay、
-       label 在内层卡的旧形态 = 读屏无名对话框） */
-    checkNew('(w4-3) 11 个模态面 dialog 语义：8 个 ModalOverlay 面传 ariaLabel、Lightbox/ConfirmDialog 直接补齐，PlayerFullOverlay 的 role 与 aria-label 同元素（overlay 上）',
-      primitivesW4.includes('aria-label={ariaLabel}')
-      && primitivesW4.includes('aria-modal="true"')
+    /* (w4-3) dialog 语义 11 面（8 Modal + Lightbox + PlayerFullOverlay +
+       ConfirmDialog）：role 与 aria-label/aria-labelledby 必须同元素 */
+    checkNew('(w4-3) 11 个模态面 dialog 语义：8 个 Modal 面传 ariaLabel、Lightbox/ConfirmDialog 直接补齐，PlayerFullOverlay 的 role 与 aria-label 同元素（overlay 上）',
+      uiModalW4.includes('aria-label={resolvedAriaLabel}')
+      && uiModalW4.includes('aria-modal="true"')
       && ['搜索与命令面板', '新建订阅分类', '添加订阅源', '编辑订阅源', '重命名分类', '关闭 FluxReader']
         .every((l) => overlaysW4.includes(`ariaLabel="${l}"`))
       && errorCenterW4.includes('ariaLabel="错误中心"')
@@ -2582,8 +2601,7 @@ export async function run(ctx) {
       && /role="dialog"\s+aria-modal="true"\s+aria-label="全屏播放器"/.test(playerW4)
       && (playerW4.match(/aria-label="全屏播放器"/g) || []).length === 1
       && playerW4.includes('useFocusTrap(open, fullCardRef)')
-      && primitivesW4.includes('useFocusTrap(open, dialogRef)')
-      && primitivesW4.includes('aria-label={title}'));
+      && uiConfirmW4.includes('<Modal {...props} open={open} layer="confirm" title={title} onClose={onClose}>'));
 
     /* (w4-4) 已由 component-tests/ai-config-race.test.mjs 的真实保存/迟到响应
        与提示词合并承接；不锁队列实现，也不再要求把未测试的新草稿当成功配置落库。 */
@@ -2595,12 +2613,12 @@ export async function run(ctx) {
       && /await import\('\.\.\/\.\.\/mockData'\)/.test(bootstrapW4)
       && /catch \(e\) \{\s*console\.error\('mock data chunk load failed:', e\);\s*set\(\{ dataLoading: false, bootstrapError: extractError\(e\) \}\);/.test(bootstrapW4));
 
-    /* (w4-6) 对比度点名值：dark blue --text-tertiary ≥4.5:1（对 bg-card 及
-       hover/active 瞬态底色；2026-11-02 五调色盘 WCAG 全量收敛轮再上调） */
-    checkNew('(w4-6) tokens.css dark blue --text-tertiary 收口 #8891a1（对 bg-card 5.02:1、对瞬态底色 ≥4.5:1，AA 达标；W4 值 #828c9c 与更早 #7a8494 清零）',
-      tokensW4.includes('--text-tertiary: #8891a1;')
-      && !tokensW4.includes('#7a8494')
-      && !tokensW4.includes('#828c9c'));
+    /* (w4-6) 全局对比度门禁覆盖暗色 blue 的三级文本与全部界面表面。 */
+    checkNew('(w4-6) dark blue 三级文本参与自动 WCAG AA 全表面对比检查',
+      tokensW4.includes(':root[data-theme="dark"][data-palette="blue"]')
+      && tokensW4.includes('--foreground-tertiary: #a0a9b8;')
+      && contrastCheckerW4.includes('const ratio = contrastRatio')
+      && contrastCheckerW4.includes('if (ratio < minimum)'));
 
     /* (w4-7) Tab 回绕、空面板、portal 的真实事件与焦点结果由
        component-tests/modal-focus.test.mjs 承接，不要求具体函数名或分支文本。 */
@@ -2609,7 +2627,7 @@ export async function run(ctx) {
     {
       const appK2 = rdW4('../../src/App.tsx');
       const timelineK2 = rdW4('../../src/components/Timeline.tsx');
-      const overlaysK2 = rdW4('../../src/components/Overlays.tsx');
+      const overlaysK2 = rdW4('../../src/components/overlays/SearchModal.tsx');
 
       /* (k2-1/2) component-tests/ime-escape.test.mjs 真实派发两种合成期 Escape
          并保留正常 Escape 对照；reader-body-states.test.mjs 驱动在途、失败、
@@ -2629,14 +2647,21 @@ export async function run(ctx) {
       const gateK2 = new Promise((resolve) => { releaseK2 = resolve; });
       const invocationK2 = globalThis.__INVOKE__;
       const restoreK2 = overrideGlobal(globalThis, '__INVOKE__', (cmd, args) =>
-        cmd === 'get_setting' && args.key === 'app_settings' ? gateK2 : invocationK2(cmd, args));
+        cmd === 'app_bootstrap' ? gateK2 : invocationK2(cmd, args));
       try {
         const startupK2 = store.getState().bootstrapFromBackend();
         await ctx.waitUntil(() => S.invokeCalls.some((c) => c.cmd === 'list_article_sources'));
         const parallelK2 = S.invokeCalls.some((c) => c.cmd === 'list_feeds')
           && S.invokeCalls.some((c) => c.cmd === 'counts_snapshot')
           && !S.invokeCalls.some((c) => c.cmd === 'list_article_member_ids') && store.getState().dataLoading;
-        releaseK2(null);
+        releaseK2({
+          appVersion: '0.20.0-test',
+          settings: {},
+          settingsSchema: { settings: [] },
+          defaultPrompts: { summaryPrompt: '', translatePrompt: '' },
+          startupNotices: [],
+          retentionHealth: { healthy: true, consecutiveFailures: 0, lastFailure: null },
+        });
         await startupK2;
         checkNew('(k2-5) 启动设置未回应时元数据并行、成员等待；回应后成员落地并退出骨架',
           parallelK2 && store.getState().readingSession?.ready && !store.getState().dataLoading
@@ -2658,7 +2683,7 @@ export async function run(ctx) {
 
       /* (k2-8) splash 可达性：role=status + aria-label 同元素 */
       checkNew('(k2-8) 启动 splash 容器 role="status" + aria-label（读屏可达）',
-        /className="app-loading-splash" role="status" aria-label="加载中"/.test(appK2));
+        /className=\{styles\['app-loading-splash'\]\} data-loading-splash="true" role="status" aria-label="加载中"/.test(appK2));
     }
   }
 

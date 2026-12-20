@@ -11,9 +11,7 @@ import {
   installBackend, resetPlan, setPlan, seedFromRows, defaultRows, invokeCalls, deferred,
 } from './fixtures.mjs';
 
-const ZERO_OUTBOX = { pending: 0, failed: 0, local_only: 0, last_error: null };
-const LOCAL_DISCONNECTED = { connected: false, endpoint: null, username: null, mode: 'scheduled', interval_minutes: 15, generation: 0, library_id: 'local', pending_operations: 0, pending_bodies: 0, pending_publications: 0, last_state_sync: 0, last_body_sync: 0, next_retry_at: 0, last_error: null };
-const LOCAL_CONNECTED = { ...LOCAL_DISCONNECTED, connected: true, endpoint: 'https://dav.example', username: 'alice', generation: 1 };
+const ZERO_OUTBOX = { pending: 0, failed: 0, localOnly: 0, lastError: null };
 
 async function setInputValue(input, value) {
   const { act } = await import('react');
@@ -41,12 +39,11 @@ componentTest('同步灯：账户名常驻、灯点击调用 triggerManualSync�
     syncSucceededAt: null,
     syncWaiting: 0,
     syncFailed: 0,
-    syncLocalOnly: 0,
     syncBindableRetry: 0,
     syncExpiredUnconfirmed: 0,
     subOutboxStats: ZERO_OUTBOX,
     settingsOpen: false,
-    settingsTab: '',
+    settingsTab: 'general',
   });
 
   let manualCalls = 0;
@@ -116,59 +113,29 @@ componentTest('同步灯：账户名常驻、灯点击调用 triggerManualSync�
   }
 });
 
-componentTest('本地WebDAV灯：首次连接未同步/状态完成正文待补/错误队列与断开均不借RSS成功绿，点击圆点调用local_sync_run', { timeout: 30000 }, async () => {
-  installBackend(); resetPlan(); resetStore(); seedFromRows(defaultRows());
-  let state = { ...LOCAL_CONNECTED };
-  let runs = 0;
-  setPlan({ local_sync_status: () => Promise.resolve(state), local_sync_run: () => { runs += 1; return Promise.resolve(state); } });
-  useAppStore.setState({ syncConnected: false, syncStatus: 'synced', localSyncState: state, localSyncBusy: null, localSyncError: null });
-  const { createElement, act } = await import('react');
-  const { Sidebar } = await import('../../src/components/Sidebar.tsx');
-  const entry = await mount(createElement(Sidebar)); await flush(3);
-  const dot = entry.container.querySelector('.sync-indicator-button');
-  const label = entry.container.querySelector('.sync-status-pill');
-  assert.equal(label.textContent, 'WebDAV');
-  assert.ok(dot.querySelector('.sync-dot--pending'), '已配置但状态正文从未确认不可显示成功绿');
-  assert.match(dot.getAttribute('aria-label'), /正文确认：尚未同步/);
-  state = { ...state, last_state_sync: 1000, pending_bodies: 3, pending_operations: 2, pending_publications: 1 };
-  await act(async () => { useAppStore.setState({ localSyncState: state }); }); await flush(1);
-  assert.ok(dot.querySelector('.sync-dot--pending'));
-  assert.match(dot.title, /状态确认/); assert.match(dot.title, /本机待补正文 3 篇/);
-  state = { ...state, last_body_sync: 1100, pending_bodies: 0, pending_operations: 0, pending_publications: 0 };
-  await act(async () => { useAppStore.setState({ localSyncState: state }); dot.click(); }); await flush(3);
-  assert.equal(runs, 1); assert.ok(dot.querySelector('.sync-dot--success'), '状态/正文均确认且队列清空才显示成功');
-  state = { ...state, last_error: 'HTTP 503', pending_publications: 2 };
-  await act(async () => { useAppStore.setState({ localSyncState: state }); }); await flush(1);
-  assert.ok(dot.querySelector('.sync-dot--error')); assert.match(dot.getAttribute('aria-label'), /HTTP 503/);
-  state = { ...LOCAL_DISCONNECTED, generation: 2 };
-  await act(async () => { useAppStore.setState({ localSyncState: state, localSyncError: null }); }); await flush(1);
-  assert.equal(label.textContent, '本地模式'); assert.ok(dot.querySelector('.sync-dot--local'));
-});
-
 componentTest('SyncTab：44 条等待绑定与订阅 outbox 失败不得显示“本地已保存”', { timeout: 30000 }, async () => {
   installBackend();
   resetPlan();
   resetStore();
   seedFromRows(defaultRows());
   const queueStats = {
-    waiting: 7,
+    accountGeneration: 1,
+    awaitingBinding: 44,
+    pending: 5,
+    retryWait: 2,
     failed: 1,
-    local_only: 3,
-    bindable_retry: 44,
-    bound_pending: 5,
-    retry_wait: 2,
-    expired_unconfirmed: 5,
-    last_error: 'HTTP 503',
+    expired: 5,
+    lastError: 'HTTP 503',
   };
   const outboxStats = {
-    pending: 2, failed: 1, local_only: 1, last_error: '订阅变更 HTTP 500',
+    pending: 2, failed: 1, localOnly: 1, lastError: '订阅变更 HTTP 500',
   };
   setPlan({
     sync_status: () => Promise.resolve({
       connected: true,
       endpoint: 'https://reader.example/api/greader.php',
       account: 'alice',
-      last_sync: 12345,
+      lastSync: 12345,
       protocol: 'greader',
     }),
     sync_queue_stats: () => Promise.resolve(queueStats),
@@ -181,14 +148,13 @@ componentTest('SyncTab：44 条等待绑定与订阅 outbox 失败不得显示�
     syncAccount: 'alice',
     syncProtocol: 'greader',
     syncLastSync: 12345,
-    syncWaiting: queueStats.waiting,
+    syncWaiting: queueStats.pending + queueStats.retryWait,
     syncTerminalFailed: queueStats.failed,
-    syncRetryWait: queueStats.retry_wait,
-    syncLocalOnly: queueStats.local_only,
-    syncBindableRetry: queueStats.bindable_retry,
-    syncBoundPending: queueStats.bound_pending,
-    syncExpiredUnconfirmed: queueStats.expired_unconfirmed,
-    syncQueueLastError: queueStats.last_error,
+    syncRetryWait: queueStats.retryWait,
+    syncBindableRetry: queueStats.awaitingBinding,
+    syncBoundPending: queueStats.pending,
+    syncExpiredUnconfirmed: queueStats.expired,
+    syncQueueLastError: queueStats.lastError,
     subOutboxStats: outboxStats,
   });
 
@@ -203,14 +169,14 @@ componentTest('SyncTab：44 条等待绑定与订阅 outbox 失败不得显示�
   const text = entry.container.textContent;
   assert.ok(text.includes('状态待推送 7 条'), '状态队列待推送单独显示');
   assert.ok(text.includes('订阅变更待推送 2 项'), '订阅 outbox 待推送单独显示');
-  assert.ok(text.includes('仅本机'), '仅本机项显示');
+  assert.ok(text.includes('1 项仅本地生效'), 'outbox 仅本地项显示');
   assert.ok(text.includes('过期未确认 5 条'), '过期未确认项显示');
   assert.ok(text.includes('失败'), '失败计数显示');
   assert.ok(text.includes('等待绑定 44 条'), '等待绑定分类不混入 waiting');
   assert.ok(!text.includes('本地已保存'), '仍有 unresolved/outbox 失败时不得显示本地已保存');
   assert.ok(!text.includes('后端已同步'), '任何 unresolved 不得显示后端已同步');
 
-  const statusCard = [...entry.container.querySelectorAll('.setting-card')]
+  const statusCard = [...entry.container.querySelectorAll('[data-setting-row], .setting-card')]
     .find((el) => el.textContent.includes('同步状态'));
   assert.ok(statusCard, '同步状态卡存在');
   assert.notEqual(statusCard.querySelector('.about-arch-tag')?.textContent, '本地已保存');
@@ -223,7 +189,6 @@ componentTest('SyncTab：44 条等待绑定与订阅 outbox 失败不得显示�
       syncWaiting: 0,
       syncTerminalFailed: 0,
       syncRetryWait: 0,
-      syncLocalOnly: 0,
       syncBindableRetry: 0,
       syncExpiredUnconfirmed: 0,
       syncQueueLastError: null,
@@ -252,16 +217,16 @@ componentTest('AddFeed：Fever 隐藏账户同步开关并明确仅本地', { ti
 
   const { createElement } = await import('react');
   const { AddFeedModal } = await import('../../src/components/Overlays.tsx');
-  const entry = await mount(createElement(AddFeedModal));
+  await mount(createElement(AddFeedModal));
   await waitFor(
-    () => entry.container.textContent.includes('添加订阅源'),
+    () => document.body.textContent.includes('添加订阅源'),
     { label: '添加订阅弹窗打开' },
   );
 
-  assert.ok(!entry.container.textContent.includes('同步到账户'), 'Fever 不显示同步到账户开关');
-  assert.ok(entry.container.textContent.includes('Fever：新增订阅仅本地保存'), 'Fever 明确仅本地');
-  assert.equal(entry.container.querySelector('.mini-dialog-checkbox input[type="checkbox"]'), null,
-    'Fever 不渲染同步开关 checkbox');
+  assert.ok(!document.body.textContent.includes('同步到账户'), 'Fever 不显示同步到账户开关');
+  assert.ok(document.body.textContent.includes('Fever：新增订阅仅本地保存'), 'Fever 明确仅本地');
+  assert.equal(document.body.querySelector('.mini-dialog-checkbox [role="switch"]'), null,
+    'Fever 不渲染同步开关');
 });
 
 componentTest('AddFeed：GReader 默认关闭、只在本次新增勾选时触发同步，部分失败保留重试', { timeout: 40000 }, async () => {
@@ -285,7 +250,7 @@ componentTest('AddFeed：GReader 默认关闭、只在本次新增勾选时触�
       connected: true,
       endpoint: 'https://reader.example/api/greader.php',
       account: 'alice',
-      last_sync: 12345,
+      lastSync: 12345,
       protocol: 'greader',
     }),
   });
@@ -302,20 +267,20 @@ componentTest('AddFeed：GReader 默认关闭、只在本次新增勾选时触�
 
   const { createElement, act } = await import('react');
   const { AddFeedModal } = await import('../../src/components/Overlays.tsx');
-  const entry = await mount(createElement(AddFeedModal));
+  await mount(createElement(AddFeedModal));
   await waitFor(
-    () => entry.container.textContent.includes('添加订阅源'),
+    () => document.body.textContent.includes('添加订阅源'),
     { label: '添加订阅弹窗打开' },
   );
 
-  const switchInput = entry.container.querySelector('.mini-dialog-checkbox input[type="checkbox"]');
+  const switchInput = document.body.querySelector('.mini-dialog-checkbox [role="switch"]');
   assert.ok(switchInput, 'GReader 显示同步开关');
-  assert.equal(switchInput.checked, false, 'GReader 同步开关默认关闭');
-  assert.ok(entry.container.textContent.includes('同步到账户'), '开关使用账户口径');
-  assert.ok(entry.container.textContent.includes('勾选「同步到账户」只会添加本次订阅，不推送已有本地订阅'),
+  assert.equal(switchInput.getAttribute('aria-checked'), 'false', 'GReader 同步开关默认关闭');
+  assert.ok(document.body.textContent.includes('同步到账户'), '开关使用账户口径');
+  assert.ok(document.body.textContent.includes('勾选「同步到账户」只会添加本次订阅，不推送已有本地订阅'),
     '开关旁说明本次新增边界');
 
-  const urlInput = entry.container.querySelector('input[placeholder="https://example.com/rss.xml"]');
+  const urlInput = document.body.querySelector('input[placeholder="https://example.com/rss.xml"]');
   assert.ok(urlInput, 'RSS 地址输入存在');
   const setter = Object.getOwnPropertyDescriptor(
     globalThis.window.HTMLInputElement.prototype,
@@ -327,9 +292,9 @@ componentTest('AddFeed：GReader 默认关闭、只在本次新增勾选时触�
     switchInput.click();
   });
   await flush(1);
-  assert.equal(switchInput.checked, true, '用户可显式勾选本次新增同步');
+  assert.equal(switchInput.getAttribute('aria-checked'), 'true', '用户可显式勾选本次新增同步');
 
-  const addButton = [...entry.container.querySelectorAll('button')]
+  const addButton = [...document.body.querySelectorAll('button')]
     .find((b) => b.textContent.includes('添加订阅'));
   assert.ok(addButton, '添加按钮存在');
   await act(async () => { addButton.click(); });
@@ -361,8 +326,8 @@ componentTest('SyncTab：延迟 sync_status 返回不覆盖用户已编辑的表
     sync_status: () => status.promise,
     subscription_outbox_stats: () => Promise.resolve(ZERO_OUTBOX),
     sync_queue_stats: () => Promise.resolve({
-      waiting: 0, failed: 0, local_only: 0, bindable_retry: 0,
-      bound_pending: 0, retry_wait: 0, expired_unconfirmed: 0, last_error: null,
+      accountGeneration: 1, awaitingBinding: 0, pending: 0,
+      retryWait: 0, failed: 0, expired: 0, lastError: null,
     }),
   });
   useAppStore.setState({
@@ -390,7 +355,7 @@ componentTest('SyncTab：延迟 sync_status 返回不覆盖用户已编辑的表
       connected: true,
       endpoint: 'https://reader.example/api/greader.php',
       account: 'alice',
-      last_sync: 12345,
+      lastSync: 12345,
       protocol: 'greader',
     });
     await Promise.resolve();
@@ -410,8 +375,8 @@ componentTest('SyncTab：未编辑时延迟 sync_status 正常应用', { timeout
     sync_status: () => status.promise,
     subscription_outbox_stats: () => Promise.resolve(ZERO_OUTBOX),
     sync_queue_stats: () => Promise.resolve({
-      waiting: 0, failed: 0, local_only: 0, bindable_retry: 0,
-      bound_pending: 0, retry_wait: 0, expired_unconfirmed: 0, last_error: null,
+      accountGeneration: 1, awaitingBinding: 0, pending: 0,
+      retryWait: 0, failed: 0, expired: 0, lastError: null,
     }),
   });
   useAppStore.setState({
@@ -437,7 +402,7 @@ componentTest('SyncTab：未编辑时延迟 sync_status 正常应用', { timeout
       connected: true,
       endpoint: 'https://reader.example/api/greader.php',
       account: 'alice',
-      last_sync: 12345,
+      lastSync: 12345,
       protocol: 'greader',
     });
     await Promise.resolve();
@@ -463,8 +428,8 @@ componentTest('SyncTab：双在途 sync_status 只应用最新响应，不触发
     },
     subscription_outbox_stats: () => Promise.resolve(ZERO_OUTBOX),
     sync_queue_stats: () => Promise.resolve({
-      waiting: 0, failed: 0, local_only: 0, bindable_retry: 0,
-      bound_pending: 0, retry_wait: 0, expired_unconfirmed: 0, last_error: null,
+      accountGeneration: 1, awaitingBinding: 0, pending: 0,
+      retryWait: 0, failed: 0, expired: 0, lastError: null,
     }),
   });
   useAppStore.setState({
@@ -489,7 +454,7 @@ componentTest('SyncTab：双在途 sync_status 只应用最新响应，不触发
         connected: true,
         endpoint: 'https://old.example',
         account: 'old',
-        last_sync: 1,
+        lastSync: 1,
         protocol: 'greader',
       });
       await Promise.resolve();
@@ -502,7 +467,7 @@ componentTest('SyncTab：双在途 sync_status 只应用最新响应，不触发
         connected: true,
         endpoint: 'https://new.example',
         account: 'new',
-        last_sync: 2,
+        lastSync: 2,
         protocol: 'greader',
       });
       await Promise.resolve();
@@ -534,15 +499,15 @@ componentTest('SyncTab：断开期间旧 sync_status 响应不得写回，请求
         connected: false,
         endpoint: null,
         account: null,
-        last_sync: 0,
+        lastSync: 0,
         protocol: null,
       });
     },
     sync_disconnect: () => disconnectGate.promise,
     subscription_outbox_stats: () => Promise.resolve(ZERO_OUTBOX),
     sync_queue_stats: () => Promise.resolve({
-      waiting: 0, failed: 0, local_only: 0, bindable_retry: 0,
-      bound_pending: 0, retry_wait: 0, expired_unconfirmed: 0, last_error: null,
+      accountGeneration: 1, awaitingBinding: 0, pending: 0,
+      retryWait: 0, failed: 0, expired: 0, lastError: null,
     }),
   });
   useAppStore.setState({
@@ -577,7 +542,7 @@ componentTest('SyncTab：断开期间旧 sync_status 响应不得写回，请求
         connected: true,
         endpoint: 'https://stale.example',
         account: 'stale',
-        last_sync: 99,
+        lastSync: 99,
         protocol: 'greader',
       });
       await Promise.resolve();
@@ -612,15 +577,15 @@ componentTest('SettingsModal：关闭重开同步账户 A→B 显示 B，dirty �
     connected: true,
     endpoint: 'https://a.example',
     account: 'alice',
-    last_sync: 1,
+    lastSync: 1,
     protocol: 'greader',
   };
   setPlan({
     sync_status: () => Promise.resolve(statusReply),
     subscription_outbox_stats: () => Promise.resolve(ZERO_OUTBOX),
     sync_queue_stats: () => Promise.resolve({
-      waiting: 0, failed: 0, local_only: 0, bindable_retry: 0,
-      bound_pending: 0, retry_wait: 0, expired_unconfirmed: 0, last_error: null,
+      accountGeneration: 1, awaitingBinding: 0, pending: 0,
+      retryWait: 0, failed: 0, expired: 0, lastError: null,
     }),
   });
   useAppStore.setState({
@@ -636,8 +601,8 @@ componentTest('SettingsModal：关闭重开同步账户 A→B 显示 B，dirty �
 
   const { createElement, act } = await import('react');
   const { SettingsModal } = await import('../../src/components/SettingsModal.tsx');
-  const entry = await mount(createElement(SettingsModal));
-  const inputs = () => [...entry.container.querySelectorAll('input.setting-input')].slice(0, 3);
+  await mount(createElement(SettingsModal));
+  const inputs = () => [...document.body.querySelectorAll('input.setting-input')].slice(0, 3);
   await waitFor(
     () => inputs()[0]?.value === 'https://a.example' && inputs()[1]?.value === 'alice',
     { label: '设置初次打开显示 A 账户', timeout: 6000 },
@@ -649,7 +614,7 @@ componentTest('SettingsModal：关闭重开同步账户 A→B 显示 B，dirty �
     connected: true,
     endpoint: 'https://b.example',
     account: 'bob',
-    last_sync: 2,
+    lastSync: 2,
     protocol: 'greader',
   };
   await act(async () => { useAppStore.setState({ settingsOpen: true }); });
@@ -665,7 +630,7 @@ componentTest('SettingsModal：关闭重开同步账户 A→B 显示 B，dirty �
     connected: true,
     endpoint: 'https://c.example',
     account: 'carol',
-    last_sync: 3,
+    lastSync: 3,
     protocol: 'greader',
   };
   await act(async () => { useAppStore.setState({ settingsOpen: true }); });
@@ -697,32 +662,32 @@ componentTest('AddFeed：GReader 勾选后协议切 Fever 自动清空，提交�
 
   const { createElement, act } = await import('react');
   const { AddFeedModal } = await import('../../src/components/Overlays.tsx');
-  const entry = await mount(createElement(AddFeedModal));
+  await mount(createElement(AddFeedModal));
   await waitFor(
-    () => entry.container.textContent.includes('添加订阅源'),
+    () => document.body.textContent.includes('添加订阅源'),
     { label: '添加订阅弹窗打开' },
   );
-  const urlInput = entry.container.querySelector('input[placeholder="https://example.com/rss.xml"]');
+  const urlInput = document.body.querySelector('input[placeholder="https://example.com/rss.xml"]');
   await setInputValue(urlInput, 'https://fever-race.example/rss.xml');
 
-  const syncSwitch = () => entry.container
-    .querySelector('.mini-dialog-checkbox input[type="checkbox"]');
-  assert.equal(syncSwitch()?.checked, false, 'GReader 同步开关默认关闭');
+  const syncSwitch = () => document.body
+    .querySelector('.mini-dialog-checkbox [role="switch"]');
+  assert.equal(syncSwitch()?.getAttribute('aria-checked'), 'false', 'GReader 同步开关默认关闭');
   await act(async () => { syncSwitch().click(); });
   await flush(1);
-  assert.equal(syncSwitch()?.checked, true, '前置：用户已勾选同步到账户');
+  assert.equal(syncSwitch()?.getAttribute('aria-checked'), 'true', '前置：用户已勾选同步到账户');
 
   await act(async () => { useAppStore.setState({ syncProtocol: 'fever' }); });
   await flush(2);
   assert.equal(syncSwitch(), null, '协议切 Fever 后同步开关立即隐藏');
-  assert.ok(entry.container.textContent.includes('Fever：新增订阅仅本地保存'));
+  assert.ok(document.body.textContent.includes('Fever：新增订阅仅本地保存'));
 
   await act(async () => { useAppStore.setState({ syncProtocol: 'greader' }); });
   await flush(2);
   assert.ok(syncSwitch(), '切回 GReader 后同步开关重新出现');
-  assert.equal(syncSwitch().checked, false, 'Fever 切换已清空旧勾选，不得残留');
+  assert.equal(syncSwitch().getAttribute('aria-checked'), 'false', 'Fever 切换已清空旧勾选，不得残留');
 
-  const addButton = [...entry.container.querySelectorAll('button')]
+  const addButton = [...document.body.querySelectorAll('button')]
     .find((b) => b.textContent.includes('添加订阅'));
   await act(async () => { addButton.click(); });
   await waitFor(
@@ -736,19 +701,28 @@ componentTest('AddFeed：GReader 勾选后协议切 Fever 自动清空，提交�
     '未勾选本次同步时不得调用 sync_local_feeds');
 });
 
-componentTest('AddFeed：旧纯文本同步回执显示“同步状态未知”，不再冒充成功', { timeout: 30000 }, async () => {
+componentTest('AddFeed：sync_local_feeds 失败回执显示失败并保留重试，不再冒充成功', { timeout: 30000 }, async () => {
   installBackend();
   resetPlan();
   resetStore();
   seedFromRows(defaultRows());
   setPlan({
     add_feed: () => Promise.resolve({ id: 88 }),
-    sync_local_feeds: () => Promise.resolve('已同步 1 个本地订阅'),
+    sync_local_feeds: () => Promise.resolve({
+      ok: false,
+      protocol: 'greader',
+      writeBack: true,
+      queued: 1,
+      pushed: 0,
+      failed: 0,
+      errors: ['远端未返回确认'],
+      message: '远端未返回确认',
+    }),
     sync_status: () => Promise.resolve({
       connected: true,
       endpoint: 'https://reader.example/api/greader.php',
       account: 'alice',
-      last_sync: 12345,
+      lastSync: 12345,
       protocol: 'greader',
     }),
   });
@@ -764,30 +738,30 @@ componentTest('AddFeed：旧纯文本同步回执显示“同步状态未知”�
 
   const { createElement, act } = await import('react');
   const { AddFeedModal } = await import('../../src/components/Overlays.tsx');
-  const entry = await mount(createElement(AddFeedModal));
+  await mount(createElement(AddFeedModal));
   await waitFor(
-    () => entry.container.textContent.includes('添加订阅源'),
+    () => document.body.textContent.includes('添加订阅源'),
     { label: '添加订阅弹窗打开' },
   );
   await setInputValue(
-    entry.container.querySelector('input[placeholder="https://example.com/rss.xml"]'),
+    document.body.querySelector('input[placeholder="https://example.com/rss.xml"]'),
     'https://legacy.example/rss.xml',
   );
-  const switchInput = entry.container.querySelector('.mini-dialog-checkbox input[type="checkbox"]');
+  const switchInput = document.body.querySelector('.mini-dialog-checkbox [role="switch"]');
   await act(async () => { switchInput.click(); });
   await flush(1);
-  const addButton = [...entry.container.querySelectorAll('button')]
+  const addButton = [...document.body.querySelectorAll('button')]
     .find((b) => b.textContent.includes('添加订阅'));
   await act(async () => { addButton.click(); });
 
   await waitFor(
-    () => useAppStore.getState().toasts.some((t) => t.text.includes('同步状态未知')),
-    { label: '旧回执 toast 标为未知', timeout: 8000 },
+    () => useAppStore.getState().toasts.some((t) => t.text.includes('同步失败')),
+    { label: '失败回执 toast 可见', timeout: 8000 },
   );
-  const toast = useAppStore.getState().toasts.find((t) => t.text.includes('同步状态未知'));
-  assert.ok(toast.text.includes('已添加，同步状态未知'),
+  const toast = useAppStore.getState().toasts.find((t) => t.text.includes('同步失败'));
+  assert.ok(toast.text.includes('订阅已添加，同步失败') && toast.text.includes('远端未返回确认'),
     `不得显示“已添加订阅源”式假成功：${toast.text}`);
-  assert.equal(toast.action?.label, '重试', '未知回执保留可重试入口');
+  assert.equal(toast.action?.label, '重试', '失败回执保留可重试入口');
   assert.equal(useAppStore.getState().syncStatus, 'error',
     '无法确认的同步结果不得发布成功终态');
 });

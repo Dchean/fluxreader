@@ -22,7 +22,7 @@ for (const { key, modifier, label } of [
     await flush(3);
     await act(async () => { useAppStore.getState().openSettings(); });
     await flush(2);
-    const target = entry.container.querySelector('[role="dialog"][aria-label="设置"] button');
+    const target = document.body.querySelector('[role="dialog"][aria-label="设置"] button');
     assert.ok(target, '打开的是实际设置对话框，焦点目标为按钮而非文本输入');
     await act(async () => { target.focus(); });
     assert.ok(document.activeElement === target, '真实焦点处于设置按钮');

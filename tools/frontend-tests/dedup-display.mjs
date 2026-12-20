@@ -23,19 +23,19 @@ export async function run(ctx) {
 
   /* ---------- 持久态假后端 ---------- */
   const FOLDERS = [
-    { id: 1, name: '技术', layout: 'article', auto_summary: false, auto_translate: false, collapsed: false },
-    { id: 2, name: '社交', layout: 'social', auto_summary: false, auto_translate: false, collapsed: false },
+    { id: 1, name: '技术', layout: 'article', autoSummary: false, autoTranslate: false, collapsed: false },
+    { id: 2, name: '社交', layout: 'social', autoSummary: false, autoTranslate: false, collapsed: false },
   ];
   const FEEDS = [
-    { id: 10, folder_id: 1, feed_url: 'https://a.example/rss', site_url: null, title: '源A', favicon_url: null, layout: 'inherit', auto_summary: false, auto_translate: false, fetch_failed: false, fetch_error: null, last_fetched_at: null },
-    { id: 12, folder_id: 1, feed_url: 'https://d.example/rss', site_url: null, title: '源D', favicon_url: null, layout: 'inherit', auto_summary: false, auto_translate: false, fetch_failed: false, fetch_error: null, last_fetched_at: null },
-    { id: 20, folder_id: 2, feed_url: 'https://c.example/rss', site_url: null, title: '源C', favicon_url: null, layout: 'inherit', auto_summary: false, auto_translate: false, fetch_failed: false, fetch_error: null, last_fetched_at: null },
+    { id: 10, folderId: 1, feedUrl: 'https://a.example/rss', siteUrl: null, title: '源A', faviconUrl: null, layout: 'inherit', autoSummary: false, autoTranslate: false, fetchFailed: false, fetchError: null, lastFetchedAt: null },
+    { id: 12, folderId: 1, feedUrl: 'https://d.example/rss', siteUrl: null, title: '源D', faviconUrl: null, layout: 'inherit', autoSummary: false, autoTranslate: false, fetchFailed: false, fetchError: null, lastFetchedAt: null },
+    { id: 20, folderId: 2, feedUrl: 'https://c.example/rss', siteUrl: null, title: '源C', faviconUrl: null, layout: 'inherit', autoSummary: false, autoTranslate: false, fetchFailed: false, fetchError: null, lastFetchedAt: null },
   ];
   const mkRow = (o) => ({
-    id: 0, feed_id: 10, title: 't', author: null, snippet: 's', image_url: null,
-    enclosure_url: null, enclosure_mime: null, duration_sec: null, ai_summary: null,
-    source: 'direct', published_at: OLD, is_read: false, is_starred: false, url: null,
-    content_html: null, translated_content: null, fulltext_extracted: false, ...o,
+    id: 0, feedId: 10, title: 't', author: null, snippet: 's', imageUrl: null,
+    enclosureUrl: null, enclosureMime: null, durationSec: null, aiSummary: null,
+    firstSource: 'direct', displayOrigin: 'direct', publishedAt: OLD, isRead: false, isStarred: false, url: null,
+    contentHtml: null, translatedContent: null, fulltextExtracted: false, ...o,
   });
 
   const B = {
@@ -63,21 +63,21 @@ export async function run(ctx) {
   };
   const feedLayout = (fid) => {
     const f = FEEDS.find((x) => x.id === fid);
-    const fo = FOLDERS.find((x) => x.id === f.folder_id);
+    const fo = FOLDERS.find((x) => x.id === f.folderId);
     return f.layout !== 'inherit' ? f.layout : fo.layout;
   };
-  const groupKey = (r) => r.fixture_group == null ? `row:${r.id}` : `${r.feed_id}:${r.fixture_group}`;
+  const groupKey = (r) => r.fixture_group == null ? `row:${r.id}` : `${r.feedId}:${r.fixture_group}`;
   const groupOf = (r) => B.rows.filter((candidate) => groupKey(candidate) === groupKey(r));
-  const projected = (r) => ({ ...r, is_read: groupOf(r).every((member) => member.is_read), is_starred: groupOf(r).some((member) => member.is_starred) });
+  const projected = (r) => ({ ...r, isRead: groupOf(r).every((member) => member.isRead), isStarred: groupOf(r).some((member) => member.isStarred) });
   const inArgsScope = (r, a) => {
-    if (a.feed_id != null && r.feed_id !== a.feed_id) return false;
-    if (a.folder_id != null && (FEEDS.find((f) => f.id === r.feed_id) || {}).folder_id !== a.folder_id) return false;
-    if (a.layout && feedLayout(r.feed_id) !== a.layout) return false;
-    if (a.only_unread && r.is_read) return false;
-    if (a.only_starred && !r.is_starred) return false;
-    if (a.only_today && localDayKey(Date.parse(r.published_at)) !== localDayKey(NOW)) return false;
-    if (a.since_ms != null && Date.parse(r.published_at) < a.since_ms) return false;
-    if (a.until_ms != null && Date.parse(r.published_at) >= a.until_ms) return false;
+    if (a.feedId != null && r.feedId !== a.feedId) return false;
+    if (a.folderId != null && (FEEDS.find((f) => f.id === r.feedId) || {}).folderId !== a.folderId) return false;
+    if (a.layout && feedLayout(r.feedId) !== a.layout) return false;
+    if (a.onlyUnread && r.isRead) return false;
+    if (a.onlyStarred && !r.isStarred) return false;
+    if (a.onlyToday && localDayKey(Date.parse(r.publishedAt)) !== localDayKey(NOW)) return false;
+    if (a.sinceMs != null && Date.parse(r.publishedAt) < a.sinceMs) return false;
+    if (a.untilMs != null && Date.parse(r.publishedAt) >= a.untilMs) return false;
     return true;
   };
   /* 夹具只声明等价关系；每源各自的代表行与组旗标是IPC结果契约。 */
@@ -92,40 +92,40 @@ export async function run(ctx) {
   };
   const countsOf = (list) => ({
     total: list.length,
-    unread: list.filter((r) => !r.is_read).length,
-    starred: list.filter((r) => r.is_starred).length,
-    today: list.filter((r) => localDayKey(Date.parse(r.published_at)) === localDayKey(NOW)).length,
+    unread: list.filter((r) => !r.isRead).length,
+    starred: list.filter((r) => r.isStarred).length,
+    today: list.filter((r) => localDayKey(Date.parse(r.publishedAt)) === localDayKey(NOW)).length,
   });
-  const recomputeView = (layout) => countsOf(dedupRows(B.rows.filter((r) => feedLayout(r.feed_id) === layout)));
+  const recomputeView = (layout) => countsOf(dedupRows(B.rows.filter((r) => feedLayout(r.feedId) === layout)));
   const listRows = (a) => {
     let l = B.rows.filter((r) => inArgsScope(r, a));
     l = dedupRows(l);
-    const dir = a.newest_first === false ? 1 : -1;
+    const dir = a.newestFirst === false ? 1 : -1;
     l = [...l].sort((x, y) => {
-      const bt = dir * (Date.parse(x.published_at) - Date.parse(y.published_at));
+      const bt = dir * (Date.parse(x.publishedAt) - Date.parse(y.publishedAt));
       return bt !== 0 ? bt : dir * (x.id - y.id);
     });
-    if (a.last_published != null && a.last_id != null) {
-      const ts = Date.parse(a.last_published);
-      l = l.filter((r) => (dir < 0 ? Date.parse(r.published_at) < ts : Date.parse(r.published_at) > ts)
-        || (Date.parse(r.published_at) === ts && (dir < 0 ? r.id < a.last_id : r.id > a.last_id)));
+    if (a.lastPublished != null && a.lastId != null) {
+      const ts = Date.parse(a.lastPublished);
+      l = l.filter((r) => (dir < 0 ? Date.parse(r.publishedAt) < ts : Date.parse(r.publishedAt) > ts)
+        || (Date.parse(r.publishedAt) === ts && (dir < 0 ? r.id < a.lastId : r.id > a.lastId)));
     }
     const off = a.offset ?? 0;
     const lim = a.limit == null ? l.length : a.limit;
     return l.slice(off, off + lim).map((r) => ({ ...r }));
   };
   const scopeDetailFor = (layout) => {
-    const inLayout = B.rows.filter((r) => !layout || feedLayout(r.feed_id) === layout);
+    const inLayout = B.rows.filter((r) => !layout || feedLayout(r.feedId) === layout);
     const all = dedupRows(inLayout);
     return {
       all: countsOf(all),
       folders: FOLDERS.map((fo) => ({
         scope_id: fo.id,
-        ...countsOf(dedupRows(all.filter((r) => (FEEDS.find((f) => f.id === r.feed_id) || {}).folder_id === fo.id))),
+        ...countsOf(dedupRows(all.filter((r) => (FEEDS.find((f) => f.id === r.feedId) || {}).folderId === fo.id))),
       })),
       feeds: FEEDS.map((f) => ({
         scope_id: f.id,
-        ...countsOf(dedupRows(all.filter((r) => r.feed_id === f.id))),
+        ...countsOf(dedupRows(all.filter((r) => r.feedId === f.id))),
       })),
     };
   };
@@ -134,9 +134,9 @@ export async function run(ctx) {
     const receipts = [];
     const groups = new Set(seedIds.map((id) => B.rows.find((r) => r.id === id)).filter(Boolean).map(groupKey));
     for (const r of B.rows) {
-      if (groups.has(groupKey(r)) && r.is_read !== value) {
-        r.is_read = value;
-        receipts.push({ id: r.id, feed_id: r.feed_id });
+      if (groups.has(groupKey(r)) && r.isRead !== value) {
+        r.isRead = value;
+        receipts.push({ id: r.id, feedId: r.feedId });
       }
     }
     return receipts;
@@ -172,18 +172,18 @@ export async function run(ctx) {
       case 'list_feeds': return Promise.resolve(JSON.parse(JSON.stringify(FEEDS)));
       case 'list_article_sources': return Promise.resolve(JSON.parse(JSON.stringify(FEEDS)));
       case 'list_article_member_ids': { B.listCalls += 1; return Promise.resolve(listRows(args?.args ?? {}).map((r) => r.id)); }
-      case 'get_article_updates': return Promise.resolve({ items: args.ids.map((id) => B.rows.find((r) => r.id === id)).filter(Boolean).map(projected), missing_ids: args.ids.filter((id) => !B.rows.some((r) => r.id === id)) });
+      case 'get_article_updates': return Promise.resolve({ items: args.ids.map((id) => B.rows.find((r) => r.id === id)).filter(Boolean).map(projected), missingIds: args.ids.filter((id) => !B.rows.some((r) => r.id === id)) });
       case 'list_articles': { B.listCalls += 1; return Promise.resolve(listRows((args && args.args) || {})); }
       case 'article_index': {
         const a = (args && args.args) || {};
-        const full = listRows({ ...a, limit: null, offset: 0, last_published: null, last_id: null });
+        const full = listRows({ ...a, limit: null, offset: 0, lastPublished: null, lastId: null });
         const pos = full.findIndex((r) => r.id === Number(args.articleId));
         return Promise.resolve(pos < 0 ? null : pos);
       }
       case 'get_article': {
         B.getArticleCalls += 1;
         const row = B.rows.find((r) => r.id === Number(args.id));
-        return Promise.resolve(row ? { ...projected(row), content_html: '<p>详情</p>' } : null);
+        return Promise.resolve(row ? { ...projected(row), contentHtml: '<p>详情</p>' } : null);
       }
       /* R2/N2：计数组合快照是唯一计数 IPC（源键+聚合键同一时刻）。defer 计划
          用于受控屏障：后端提交投影在**请求发起时**计算（模拟"旧读取"），手动放行。 */
@@ -191,7 +191,7 @@ export async function run(ctx) {
         const layout = args && args.layout;
         B.scopeCalls.push(layout);
         const payload = {
-          feeds: FEEDS.map((f) => ({ feed_id: f.id, ...countsOf(dedupRows(B.rows.filter((r) => r.feed_id === f.id))) })),
+          feeds: FEEDS.map((f) => ({ feedId: f.id, ...countsOf(dedupRows(B.rows.filter((r) => r.feedId === f.id))) })),
           scope: scopeDetailFor(layout),
         };
         if (B.failNextCounts) { B.failNextCounts = false; return Promise.reject({ message: '注入：counts_snapshot 失败' }); }
@@ -230,25 +230,35 @@ export async function run(ctx) {
         if (r && args.starred === true && B.deferStarId === r.id) {
           B.deferStarId = null;
           return new Promise((resolve) => {
-            B.pendingStar.push({ release: () => { groupOf(r).forEach((row) => { row.is_starred = true; }); resolve(null); } });
+            B.pendingStar.push({ release: () => { groupOf(r).forEach((row) => { row.isStarred = true; }); resolve(null); } });
           });
         }
-        if (r) groupOf(r).forEach((row) => { row.is_starred = args.starred === true; });
+        if (r) groupOf(r).forEach((row) => { row.isStarred = args.starred === true; });
         return Promise.resolve(null);
       }
       case 'mark_all_read': {
         const a = args || {};
         const scope = a.feedId != null ? String(a.feedId) : a.folderId != null ? `cat-${a.folderId}` : 'all';
         const eligible = B.rows.filter((r) => {
-          if (a.layout && feedLayout(r.feed_id) !== a.layout) return false;
-          if (scope.startsWith('cat-') && (FEEDS.find((f) => f.id === r.feed_id) || {}).folder_id !== Number(scope.slice(4))) return false;
-          if (scope !== 'all' && !scope.startsWith('cat-') && String(r.feed_id) !== scope) return false;
+          if (a.layout && feedLayout(r.feedId) !== a.layout) return false;
+          if (scope.startsWith('cat-') && (FEEDS.find((f) => f.id === r.feedId) || {}).folderId !== Number(scope.slice(4))) return false;
+          if (scope !== 'all' && !scope.startsWith('cat-') && String(r.feedId) !== scope) return false;
           return true;
         });
-        return Promise.resolve(markReadClosure(eligible.filter((r) => !r.is_read).map((r) => r.id)).length);
+        return Promise.resolve(markReadClosure(eligible.filter((r) => !r.isRead).map((r) => r.id)).length);
       }
-      case 'get_setting': {
-        if (args.key !== 'app_settings') return Promise.resolve(null);
+      case 'app_bootstrap': {
+        const parsed = B.settingsRaw ? JSON.parse(B.settingsRaw) : {};
+        return Promise.resolve({
+          appVersion: '0.20.0-test',
+          settings: parsed,
+          settingsSchema: { settings: [] },
+          defaultPrompts: { summaryPrompt: '', translatePrompt: '' },
+          startupNotices: [],
+          retentionHealth: { healthy: true, consecutiveFailures: 0, lastFailure: null },
+        });
+      }
+      case 'get_app_settings': {
         B.getSettingCalls += 1;
         if (B.rejectGetSettingCount > 0) {
           B.rejectGetSettingCount -= 1;
@@ -264,10 +274,13 @@ export async function run(ctx) {
           const raw = B.deferGetSettingOnce;
           B.deferGetSettingOnce = null;
           return new Promise((resolve, reject) => {
-            B.pendingGetSetting.push({ release: () => resolve(raw), reject: () => reject({ message: '注入：读取设置失败' }) });
+            B.pendingGetSetting.push({
+              release: () => resolve(typeof raw === 'string' ? JSON.parse(raw) : (raw ?? {})),
+              reject: () => reject({ message: '注入：读取设置失败' }),
+            });
           });
         }
-        return Promise.resolve(B.settingsRaw);
+        return Promise.resolve(B.settingsRaw ? JSON.parse(B.settingsRaw) : {});
       }
       case 'patch_app_settings': {
         B.setSettingCalls += 1;
@@ -275,9 +288,16 @@ export async function run(ctx) {
         B.setSettingPlan = null;
         if (plan && plan.mode === 'reject') return Promise.reject({ message: '注入：设置保存失败' });
         // 假后端按实际IPC事务契约仅合并patch；projected是后端状态预测，绝非发送后端提交投影。
-        const project = () => JSON.stringify({ ...JSON.parse(B.settingsRaw ?? '{}'), ...args.patch });
-        let committedValue;
-        const commit = () => { if (committedValue === undefined) B.settingsRaw = committedValue = project(); return committedValue; };
+        const projectObj = () => ({ ...JSON.parse(B.settingsRaw ?? '{}'), ...args.patch });
+        const project = () => JSON.stringify(projectObj());
+        let committedObj;
+        const commit = () => {
+          if (committedObj === undefined) {
+            committedObj = projectObj();
+            B.settingsRaw = JSON.stringify(committedObj);
+          }
+          return committedObj;
+        };
         if (plan && (plan.mode === 'manual' || plan.mode === 'defer')) {
           return new Promise((resolve) => B.pendingSetSetting.push({ args, get projected() { return project(); }, commit, release: () => resolve(commit()) }));
         }
@@ -317,11 +337,11 @@ export async function run(ctx) {
        ============================================================ */
     const shared = 'https://s.example/shared';
     const rowsA = [
-      mkRow({ id: 1, feed_id: 10, url: shared, title: '副本1' }),
-      mkRow({ id: 2, feed_id: 12, url: shared, title: '副本2' }),
-      mkRow({ id: 3, feed_id: 20, url: shared, title: '副本3（social 布局，scope 外）' }),
-      mkRow({ id: 4, feed_id: 10, url: 'https://s.example/other', title: '无关未读' }),
-      mkRow({ id: 5, feed_id: 10, url: null, title: '无 URL 未读' }),
+      mkRow({ id: 1, feedId: 10, url: shared, title: '副本1' }),
+      mkRow({ id: 2, feedId: 12, url: shared, title: '副本2' }),
+      mkRow({ id: 3, feedId: 20, url: shared, title: '副本3（social 布局，scope 外）' }),
+      mkRow({ id: 4, feedId: 10, url: 'https://s.example/other', title: '无关未读' }),
+      mkRow({ id: 5, feedId: 10, url: null, title: '无 URL 未读' }),
     ];
     await boot(rowsA, true);
     {
@@ -332,20 +352,20 @@ export async function run(ctx) {
       store.getState().markCurrentViewAllRead();
       await nTick(0); await nTick(0);
       checkNew('(dedup-a2) 当前分区全读只写四个article成员，跨源social同URL仍未读',
-        B.rows.filter((r) => r.feed_id !== 20).every((r) => r.is_read) && !B.rows.find((r) => r.id === 3).is_read,
-        JSON.stringify(B.rows.map((r) => [r.id, r.is_read])));
+        B.rows.filter((r) => r.feedId !== 20).every((r) => r.isRead) && !B.rows.find((r) => r.id === 3).isRead,
+        JSON.stringify(B.rows.map((r) => [r.id, r.isRead])));
       checkNew('(dedup-a3) markAll 后未读对账为 0（真实重算，非乐观推算）',
         selectViewCounts(store.getState()).unread === 0);
       checkNew('(dedup-a4) 列表（未读视图）同口径为空',
-        listRows({ layout: 'article', only_unread: true }).length === 0);
+        listRows({ layout: 'article', onlyUnread: true }).length === 0);
     }
 
     /* ============================================================
        (B) 折叠组的非线性：单条 toggle 后数字 == 真实重算（无线性漂移）
        ============================================================ */
     const rowsB = [
-      mkRow({ id: 11, feed_id: 10, fixture_group: 'b', url: 'https://s.example/g', title: '同源等价组' }),
-      mkRow({ id: 12, feed_id: 10, fixture_group: 'b', url: 'https://s.example/other-link', title: '同源等价组' }),
+      mkRow({ id: 11, feedId: 10, fixture_group: 'b', url: 'https://s.example/g', title: '同源等价组' }),
+      mkRow({ id: 12, feedId: 10, fixture_group: 'b', url: 'https://s.example/other-link', title: '同源等价组' }),
     ];
     await boot(rowsB, true);
     {
@@ -355,30 +375,30 @@ export async function run(ctx) {
       await nTick(0); await nTick(0);
       const v = selectViewCounts(store.getState());
       checkNew('(dedup-b2) 标读后数字 == 持久态重算（闭包使组内同读，非 -1）',
-        B.rows.every((r) => r.is_read) && v.unread === recomputeView('article').unread && v.unread === 0);
+        B.rows.every((r) => r.isRead) && v.unread === recomputeView('article').unread && v.unread === 0);
       // 反向组操作：各底层身份都回未读，显示组仍只计1。
       await store.getState().toggleEntryFlag('11', 'isRead');
       await nTick(0); await nTick(0);
       const v2 = selectViewCounts(store.getState());
       checkNew('(dedup-b3) 标未读作用于同源两身份，显示未读回1且无累积漂移',
-        B.rows.every((r) => !r.is_read) && v2.unread === recomputeView('article').unread && v2.unread === 1);
+        B.rows.every((r) => !r.isRead) && v2.unread === recomputeView('article').unread && v2.unread === 1);
       await store.getState().toggleEntryFlag('11', 'isStarred');
       await nTick(0); await nTick(0);
       checkNew('(dedup-b4) 收藏写入同组两身份但只计一个显示组',
-        B.rows.every((r) => r.is_starred) && selectViewCounts(store.getState()).starred === 1
+        B.rows.every((r) => r.isStarred) && selectViewCounts(store.getState()).starred === 1
         && selectViewCounts(store.getState()).starred === recomputeView('article').starred);
       store.getState().toggleEntryFlag('11', 'isStarred');
       await nTick(0); await nTick(0);
       checkNew('(dedup-b5) 取消收藏同样写入组内各身份，显示收藏归0',
-        B.rows.every((r) => !r.is_starred) && selectViewCounts(store.getState()).starred === 0);
+        B.rows.every((r) => !r.isStarred) && selectViewCounts(store.getState()).starred === 0);
     }
 
     /* ============================================================
        (C) 迟到计数快照：跨布局不得回填（主控探针场景，R2 单 IPC 版）
        ============================================================ */
     const rowsC = [
-      mkRow({ id: 21, feed_id: 10, url: null, title: 'article 未读' }),
-      mkRow({ id: 22, feed_id: 20, url: null, title: 'social 未读' }),
+      mkRow({ id: 21, feedId: 10, url: null, title: 'article 未读' }),
+      mkRow({ id: 22, feedId: 20, url: null, title: 'social 未读' }),
     ];
     await boot(rowsC, true);
     {
@@ -400,7 +420,7 @@ export async function run(ctx) {
     /* ============================================================
        (D) 设置持久化顺序与失败回滚（P2-4）
        ============================================================ */
-    await boot([mkRow({ id: 31, feed_id: 10, url: null, title: 'x' })], false);
+    await boot([mkRow({ id: 31, feedId: 10, url: null, title: 'x' })], false);
     {
       B.setSettingPlan = { mode: 'defer' };
       B.listCalls = 0;
@@ -427,7 +447,7 @@ export async function run(ctx) {
     {
       const { noteConfirmedAppSettings } = await import('../../dist-test/store/slices/settings.js');
       // 探针一：A(notifyOnNewArticles=true) 成功 + B(fontSize) 失败 → 回滚目标 = A 的成功值
-      await boot([mkRow({ id: 32, feed_id: 10, url: null })], false);
+      await boot([mkRow({ id: 32, feedId: 10, url: null })], false);
       noteConfirmedAppSettings(B.settingsRaw = JSON.stringify(store.getState().settings));
       B.setSettingPlans = [{ mode: 'defer' }, { mode: 'reject' }];
       const toasts = await captureToasts(async () => {
@@ -443,7 +463,7 @@ export async function run(ctx) {
     }
     {
       // 探针二：A(通知) + B(fontSize)两笔全成功 → 两键均持久化，不重筛阅读会话
-      await boot([mkRow({ id: 33, feed_id: 10, url: null })], false);
+      await boot([mkRow({ id: 33, feedId: 10, url: null })], false);
       let reloads = 0;
       const origReload = store.getState().reloadFromBackend;
       store.setState({ reloadFromBackend: async () => { reloads += 1; } });
@@ -461,7 +481,7 @@ export async function run(ctx) {
     {
       const { noteConfirmedAppSettings } = await import('../../dist-test/store/slices/settings.js');
       // 探针三：前失败后成功；连续失败——确认基线不倒退、不串值
-      await boot([mkRow({ id: 34, feed_id: 10, url: null })], false);
+      await boot([mkRow({ id: 34, feedId: 10, url: null })], false);
       /* 夹具确定性：前序探针改过 fontSize（18），这里显式钉住本探针的确认基线
          （16），否则断言 16 只是在依赖跨块残留值——基线必须来自本块声明。 */
       store.setState({ settings: { ...store.getState().settings, fontSize: 16 } });
@@ -504,8 +524,8 @@ export async function run(ctx) {
        (E) 搜索结果可真实打开：不在当前列表显示集合的行走按 id 打开回退
        ============================================================ */
     await boot([
-      mkRow({ id: 41, feed_id: 10, url: null, title: 'article 行' }),
-      mkRow({ id: 42, feed_id: 20, url: null, title: 'social 行（当前布局不可见）' }),
+      mkRow({ id: 41, feedId: 10, url: null, title: 'article 行' }),
+      mkRow({ id: 42, feedId: 20, url: null, title: 'social 行（当前布局不可见）' }),
     ], false);
     {
       B.getArticleCalls = 0;
@@ -524,7 +544,7 @@ export async function run(ctx) {
     /* ============================================================
        (F) 对账失败保守：数字保持（不推幻值、不抛未处理拒绝）
        ============================================================ */
-    await boot([mkRow({ id: 51, feed_id: 10, url: null, title: 'y' })], true);
+    await boot([mkRow({ id: 51, feedId: 10, url: null, title: 'y' })], true);
     {
       const before = selectViewCounts(store.getState()).unread;
       B.failNextCounts = true;
@@ -532,7 +552,7 @@ export async function run(ctx) {
       await nTick(0); await nTick(0);
       const view = selectViewCounts(store.getState());
       checkNew('(dedup-f1) 对账读取失败：保留最后一次已知值（可解释的滞后，无崩溃）',
-        B.rows[0].is_read === true && view.unread === before, JSON.stringify({ before, view }));
+        B.rows[0].isRead === true && view.unread === before, JSON.stringify({ before, view }));
       store.setState({ timelineFilter: 'all' });
       const tree = selectTreeCounts(store.getState());
       checkNew('(dedup-f2) 树角标「全部」与视图角标同源（同值）',
@@ -545,9 +565,9 @@ export async function run(ctx) {
        ============================================================ */
     const gUrl = 'https://s.example/g1';
     const rowsG = [
-      mkRow({ id: 61, feed_id: 10, url: gUrl, title: '组A' }),
-      mkRow({ id: 62, feed_id: 10, url: gUrl, title: '组A' }),
-      mkRow({ id: 63, feed_id: 20, url: gUrl, title: '组C（social 布局，窗口外同文副本）' }),
+      mkRow({ id: 61, feedId: 10, url: gUrl, title: '组A' }),
+      mkRow({ id: 62, feedId: 10, url: gUrl, title: '组A' }),
+      mkRow({ id: 63, feedId: 20, url: gUrl, title: '组C（social 布局，窗口外同文副本）' }),
     ];
     await boot(rowsG, false);
     B.rows.forEach((r) => { r.fixture_group = 'g'; }); // 模拟内容补全后后端新确认等价；会话成员保持。
@@ -558,15 +578,15 @@ export async function run(ctx) {
       const st = store.getState();
       const bEntry = st.entries.find((e) => e.id === '62');
       checkNew('(dedup-g1) 同源已捕获兄弟由回执翻读，跨源同URL身份仍未读',
-        B.rows.slice(0, 2).every((r) => r.is_read) && !B.rows[2].is_read && bEntry?.isRead === true,
-        JSON.stringify({ rowReads: B.rows.map((r) => [r.id, r.is_read]), b: bEntry?.isRead }));
+        B.rows.slice(0, 2).every((r) => r.isRead) && !B.rows[2].isRead && bEntry?.isRead === true,
+        JSON.stringify({ rowReads: B.rows.map((r) => [r.id, r.isRead]), b: bEntry?.isRead }));
       checkNew('(dedup-g2) 精确对账同源组未读0，窗口外其他源保持1，未按两个身份重复扣数',
         fcBefore(10) === 0 && fcBefore(20) === 1,
         JSON.stringify({ f10: fcBefore(10), f12: fcBefore(12), f20: fcBefore(20) }));
       // 批量路径同口径
       await boot([
-        mkRow({ id: 64, feed_id: 10, url: 'https://s.example/g2' }),
-        mkRow({ id: 65, feed_id: 10, url: 'https://s.example/g2' }),
+        mkRow({ id: 64, feedId: 10, url: 'https://s.example/g2' }),
+        mkRow({ id: 65, feedId: 10, url: 'https://s.example/g2' }),
       ], false);
       B.rows.forEach((r) => { r.fixture_group = 'g2'; });
       store.getState().markEntriesReadBulk(['64']);
@@ -574,7 +594,7 @@ export async function run(ctx) {
       checkNew('(dedup-g3) 批量标读回执使同源已捕获兄弟与组计数收敛',
         store.getState().entries.find((e) => e.id === '65')?.isRead === true
         && store.getState().feedCounts.get('10')?.unread === 0
-        && B.rows.every((r) => r.is_read));
+        && B.rows.every((r) => r.isRead));
     }
 
     /* ============================================================
@@ -583,7 +603,7 @@ export async function run(ctx) {
        ============================================================ */
     {
       // 方向①：reload（旧）在途 → 对账（新）先落地 → 旧 reload 放行不得覆盖
-      await boot([mkRow({ id: 71, feed_id: 10, url: null })], true);
+      await boot([mkRow({ id: 71, feedId: 10, url: null })], true);
       B.deferCountsOnce = true;
       const reloadP = store.getState().reloadFromBackend();
       await nTick(0); await nTick(0);
@@ -600,7 +620,7 @@ export async function run(ctx) {
     }
     {
       // 方向②：对账（旧）在途 → reload（新）落地 → 旧对账放行不得覆盖
-      await boot([mkRow({ id: 72, feed_id: 10, url: null })], true);
+      await boot([mkRow({ id: 72, feedId: 10, url: null })], true);
       B.deferCountsOnce = true;
       await store.getState().toggleEntryFlag('72', 'isRead'); // 其自身对账被挂起（旧）
       await nTick(0); await nTick(0);
@@ -617,8 +637,8 @@ export async function run(ctx) {
     {
       // 方向③：未提交意图在途 → 期间任何计数快照不得落地覆盖（N2 明确要求）
       await boot([
-        mkRow({ id: 73, feed_id: 10, url: null }),
-        mkRow({ id: 74, feed_id: 12, url: null }),
+        mkRow({ id: 73, feedId: 10, url: null }),
+        mkRow({ id: 74, feedId: 12, url: null }),
       ], true);
       B.deferReadId = 73;
       store.getState().toggleEntryFlag('73', 'isRead'); // set_read 挂起（意图未提交）
@@ -636,7 +656,7 @@ export async function run(ctx) {
       B.pendingRead.shift().release();
       await nTick(0); await nTick(0);
       checkNew('(dedup-h7) 意图提交后：其自身对账落地为真实值（0）',
-        selectViewCounts(store.getState()).unread === 0 && B.rows.every((r) => r.is_read));
+        selectViewCounts(store.getState()).unread === 0 && B.rows.every((r) => r.isRead));
     }
     {
       /* 方向④（R2 补测，主控要求「读/藏多请求在途」）：未提交意图的在途计数是
@@ -644,8 +664,8 @@ export async function run(ctx) {
          不得落地（否则会以后端口径 1 覆盖另一笔未提交意图），全部落定后由最后
          一笔自身的对账收敛。若实现退化为布尔/少减，i3 会以 1 判红。 */
       await boot([
-        mkRow({ id: 75, feed_id: 10, url: null }),
-        mkRow({ id: 76, feed_id: 12, url: null }),
+        mkRow({ id: 75, feedId: 10, url: null }),
+        mkRow({ id: 76, feedId: 12, url: null }),
       ], true);
       const bootUnread = selectViewCounts(store.getState()).unread;
       checkNew('(dedup-i0) 前置：两行未读（权威快照 = 2）', bootUnread === 2, JSON.stringify({ bootUnread }));
@@ -674,8 +694,8 @@ export async function run(ctx) {
       await nTick(0); await nTick(0);
       const finalCounts = selectViewCounts(store.getState());
       checkNew('(dedup-i4) 全部意图落定后：真实重算收敛（unread=0、starred=1）',
-        finalCounts.unread === 0 && finalCounts.starred === 1 && B.rows.every((r) => r.is_read) && B.rows.find((r) => r.id === 76)?.is_starred === true,
-        JSON.stringify({ finalCounts, rows: B.rows.map((r) => [r.id, r.is_read, r.is_starred]) }));
+        finalCounts.unread === 0 && finalCounts.starred === 1 && B.rows.every((r) => r.isRead) && B.rows.find((r) => r.id === 76)?.isStarred === true,
+        JSON.stringify({ finalCounts, rows: B.rows.map((r) => [r.id, r.isRead, r.isStarred]) }));
     }
 
     /* ============================================================
@@ -685,9 +705,9 @@ export async function run(ctx) {
     {
       const U1 = 'https://r3.example/u1';
       await boot([
-        mkRow({ id: 61, feed_id: 10, url: U1, title: '组U-主' }),
-        mkRow({ id: 62, feed_id: 10, url: U1, title: '组U-主' }),
-        mkRow({ id: 63, feed_id: 10, url: 'https://r3.example/v', title: '组V-无关' }),
+        mkRow({ id: 61, feedId: 10, url: U1, title: '组U-主' }),
+        mkRow({ id: 62, feedId: 10, url: U1, title: '组U-主' }),
+        mkRow({ id: 63, feedId: 10, url: 'https://r3.example/v', title: '组V-无关' }),
       ], false);
       B.rows.filter((r) => r.id !== 63).forEach((r) => { r.fixture_group = 'j1'; });
       B.deferReadId = 61;
@@ -707,8 +727,8 @@ export async function run(ctx) {
     {
       const U2 = 'https://r3.example/u2';
       await boot([
-        mkRow({ id: 64, feed_id: 10, url: U2, title: '组W-主' }),
-        mkRow({ id: 65, feed_id: 10, url: U2, title: '组W-主' }),
+        mkRow({ id: 64, feedId: 10, url: U2, title: '组W-主' }),
+        mkRow({ id: 65, feedId: 10, url: U2, title: '组W-主' }),
       ], false);
       B.rows.forEach((r) => { r.fixture_group = 'j2'; });
       B.deferReadId = 64;
@@ -725,7 +745,7 @@ export async function run(ctx) {
       await nTick(0); await nTick(0);
       checkNew('(dedup-j4) 已被较新 unread 接管的回执行：不翻状态、计数不无条件扣（欠计两侧都堵）',
         store.getState().entries.find((e) => e.id === '65')?.isRead === false
-        && before === false && store.getState().feedCounts.get('10')?.unread === 1 && B.rows.every((r) => !r.is_read),
+        && before === false && store.getState().feedCounts.get('10')?.unread === 1 && B.rows.every((r) => !r.isRead),
         JSON.stringify({ read65: store.getState().entries.find((e) => e.id === '65')?.isRead, before, after: store.getState().feedCounts.get('10')?.unread }));
     }
 
@@ -735,7 +755,7 @@ export async function run(ctx) {
            前沿」判据能挡。
        ============================================================ */
     {
-      await boot([mkRow({ id: 71, feed_id: 10, url: null, title: 'reload 竞态' })], false);
+      await boot([mkRow({ id: 71, feedId: 10, url: null, title: 'reload 竞态' })], false);
       B.deferCountsOnce = true;
       const reloadP = store.getState().reloadFromBackend(); // entries 快照先于写；counts 挂起
       await nTick(0); await nTick(0);
@@ -757,10 +777,10 @@ export async function run(ctx) {
     {
       /* 顺序另一向：写先提交 → 之后**新发起**的读取照常接受外部状态
          （新鲜读取不被本地值永久阻挡——不信任本地到底）。 */
-      await boot([mkRow({ id: 72, feed_id: 10, url: null, title: '新鲜读取' })], false);
+      await boot([mkRow({ id: 72, feedId: 10, url: null, title: '新鲜读取' })], false);
       store.getState().toggleEntryFlag('72', 'isStarred');
       await nTick(0); await nTick(0);
-      B.rows.push(mkRow({ id: 73, feed_id: 10, url: null, title: '外部新增收藏', is_starred: true }));
+      B.rows.push(mkRow({ id: 73, feedId: 10, url: null, title: '外部新增收藏', isStarred: true }));
       const fresh = store.getState().reloadFromBackend();
       await fresh;
       await nTick(0); await nTick(0);
@@ -776,8 +796,8 @@ export async function run(ctx) {
     {
       /* 多笔在途（读+藏同时挂起）→ 旧 reload 落地：两字段各自保留、计数不落。 */
       await boot([
-        mkRow({ id: 74, feed_id: 10, url: null, title: '多笔读' }),
-        mkRow({ id: 75, feed_id: 12, url: null, title: '多笔藏' }),
+        mkRow({ id: 74, feedId: 10, url: null, title: '多笔读' }),
+        mkRow({ id: 75, feedId: 12, url: null, title: '多笔藏' }),
       ], false);
       B.deferCountsOnce = true;
       const reloadP = store.getState().reloadFromBackend();
@@ -809,7 +829,7 @@ export async function run(ctx) {
            成功写之后的**新鲜读**刷新确认基线；下一笔失败回滚到读回值。
        ============================================================ */
     {
-      await boot([mkRow({ id: 81, feed_id: 10, url: null })], false);
+      await boot([mkRow({ id: 81, feedId: 10, url: null })], false);
       await store.getState().bootstrapSettings(); // 初始读取（基线 = 原文）
       await nTick(0); await nTick(0);
       store.getState().updateSettings({ fontSize: 18 });
@@ -839,7 +859,7 @@ export async function run(ctx) {
            旧读取挂起期间的成功写，被放行后的旧读不得倒灌。
        ============================================================ */
     {
-      await boot([mkRow({ id: 82, feed_id: 10, url: null })], false);
+      await boot([mkRow({ id: 82, feedId: 10, url: null })], false);
       const oldRaw = B.settingsRaw; // 读取时刻的原文（notifyOnNewArticles=false）
       B.deferGetSettingOnce = oldRaw;
       const reading = store.getState().bootstrapSettings();
@@ -862,7 +882,7 @@ export async function run(ctx) {
        ============================================================ */
     {
       const { runAppSettingsApplyBoundary, readBackAppliedAppSettings } = await import('../../dist-test/store/slices/settings.js');
-      await boot([mkRow({ id: 83, feed_id: 10, url: null })], false);
+      await boot([mkRow({ id: 83, feedId: 10, url: null })], false);
       B.setSettingPlan = { mode: 'defer' };
       /* 应用回读用受控挂起：门在回读在途期间保持——保证「窗口内点击」确实
          发生在应用+回读完成之前（否则读回先落地，点击不再是窗口内语义）。 */
@@ -903,16 +923,16 @@ export async function run(ctx) {
     {
       const U = 'https://r3.example/cache-u';
       await boot([
-        mkRow({ id: 91, feed_id: 10, url: U, title: '缓存-主' }),
-        mkRow({ id: 92, feed_id: 10, url: U, title: '缓存-主' }),
+        mkRow({ id: 91, feedId: 10, url: U, title: '缓存-主' }),
+        mkRow({ id: 92, feedId: 10, url: U, title: '缓存-主' }),
       ], false);
-      store.getState().toggleTimelineFilter(); // 启动默认未读→全部；返回后仍应显示已读代表。
+      if (store.getState().timelineFilter !== 'all') store.getState().toggleTimelineFilter(); // 保证为全部视图，返回后仍应显示已读代表。
       await ctx.waitUntil(() => store.getState().readingSession?.ready && store.getState().backendReloadsInFlight === 0);
       B.rows.forEach((r) => { r.fixture_group = 'p'; });
       store.getState().toggleEntryFlag('91', 'isRead');
       await nTick(0); await nTick(0);
       checkNew('(dedup-p1) 前置：回执已把兄弟 92 本地翻读', store.getState().entries.find((e) => e.id === '92')?.isRead === true);
-      const { viewEntriesCache } = await import('../../dist-test/store/internals.js');
+      const { viewEntriesCache } = await import('../../dist-test/store/viewCache.js');
       const cached = viewEntriesCache.get('article|all|all');
       checkNew('(dedup-p2) 回执同步当前视图缓存（92 在缓存快照中也是已读）',
         cached?.entries.find((e) => e.id === '92')?.isRead === true);
@@ -933,7 +953,7 @@ export async function run(ctx) {
        ============================================================ */
     {
       const settingsMod = await import('../../dist-test/store/slices/settings.js');
-      await boot([mkRow({ id: 84, feed_id: 10, url: null })], false);
+      await boot([mkRow({ id: 84, feedId: 10, url: null })], false);
       B.settingsRaw = JSON.stringify({ notifyOnNewArticles: false });
       B.deferGetSettingOnce = JSON.stringify({ notifyOnNewArticles: false }); // 旧读：读取时刻原文
       const oldRead = store.getState().bootstrapSettings();
@@ -959,7 +979,7 @@ export async function run(ctx) {
            成功收敛 / 未提交失败回滚）。
        ============================================================ */
     {
-      await boot([mkRow({ id: 85, feed_id: 10, url: null })], false);
+      await boot([mkRow({ id: 85, feedId: 10, url: null })], false);
       B.settingsRaw = JSON.stringify({ fontSize: 16 });
       B.setSettingPlan = { mode: 'manual' };
       store.getState().updateSettings({ fontSize: 18 });
@@ -979,7 +999,7 @@ export async function run(ctx) {
         && JSON.parse(B.settingsRaw).fontSize === 18);
     }
     {
-      await boot([mkRow({ id: 86, feed_id: 10, url: null })], false);
+      await boot([mkRow({ id: 86, feedId: 10, url: null })], false);
       B.settingsRaw = JSON.stringify({ fontSize: 16 });
       B.setSettingPlan = { mode: 'manual' };
       store.getState().updateSettings({ fontSize: 18 });
@@ -996,7 +1016,7 @@ export async function run(ctx) {
         store.getState().settings.fontSize === 18 && JSON.parse(B.settingsRaw).fontSize === 18);
     }
     {
-      await boot([mkRow({ id: 87, feed_id: 10, url: null })], false);
+      await boot([mkRow({ id: 87, feedId: 10, url: null })], false);
       B.settingsRaw = JSON.stringify({ fontSize: 16 });
       await store.getState().bootstrapSettings(); // 建立确认基线 16
       await nTick(0); await nTick(0);
@@ -1013,7 +1033,7 @@ export async function run(ctx) {
            不得把未落定乐观值翻回（不依赖 IPC FIFO）；成功收敛、失败回滚。
        ============================================================ */
     {
-      await boot([mkRow({ id: 93, feed_id: 10, url: null, title: '在途读' })], false);
+      await boot([mkRow({ id: 93, feedId: 10, url: null, title: '在途读' })], false);
       B.deferReadId = 93;
       store.getState().toggleEntryFlag('93', 'isRead'); // 乐观读，请求在途
       await nTick(0);
@@ -1034,14 +1054,14 @@ export async function run(ctx) {
       checkNew('(dedup-s1c) 写成功：UI 与 DB 一致（已读、未读 0）',
         store.getState().entries.find((e) => e.id === '93')?.isRead === true
         && store.getState().feedCounts.get('10')?.unread === 0
-        && B.rows.find((r) => r.id === 93)?.is_read === true);
+        && B.rows.find((r) => r.id === 93)?.isRead === true);
       await store.getState().reloadFromBackend();
       await nTick(0); await nTick(0);
       checkNew('(dedup-s1d) 写落定后的新读取接受后端真值（仍已读）',
         store.getState().entries.find((e) => e.id === '93')?.isRead === true);
     }
     {
-      await boot([mkRow({ id: 94, feed_id: 10, url: null, title: '在途读失败' })], false);
+      await boot([mkRow({ id: 94, feedId: 10, url: null, title: '在途读失败' })], false);
       B.deferReadId = 94;
       store.getState().toggleEntryFlag('94', 'isRead');
       await nTick(0);
@@ -1067,7 +1087,7 @@ export async function run(ctx) {
        ============================================================ */
     {
       const { runAppSettingsApplyBoundary, readBackAppliedAppSettings } = await import('../../dist-test/store/slices/settings.js');
-      await boot([mkRow({ id: 88, feed_id: 10, url: null })], false);
+      await boot([mkRow({ id: 88, feedId: 10, url: null })], false);
       /* 夹具确定性：boot 只覆盖 notifyOnNewArticles——显式钉住本块的三键基线（主题/
          字号会被跨域残留带入，t3/t4 的"排除更晚意图"依赖 B.prev 的准确值）。 */
       store.setState({ settings: { ...store.getState().settings, notifyOnNewArticles: false, fontSize: 16, themeMode: 'dark' } });
@@ -1108,7 +1128,7 @@ export async function run(ctx) {
     {
       // 同字段相反：A fontSize 18（manual 成功）→ B fontSize 16（reject 失败）
       const { runAppSettingsApplyBoundary, readBackAppliedAppSettings } = await import('../../dist-test/store/slices/settings.js');
-      await boot([mkRow({ id: 95, feed_id: 10, url: null })], false);
+      await boot([mkRow({ id: 95, feedId: 10, url: null })], false);
       store.setState({ settings: { ...store.getState().settings, notifyOnNewArticles: false, fontSize: 16 } });
       B.settingsRaw = JSON.stringify({ ...store.getState().settings, notifyOnNewArticles: false, fontSize: 16 });
       B.setSettingPlans = [{ mode: 'manual' }, { mode: 'reject' }];
@@ -1137,7 +1157,7 @@ export async function run(ctx) {
        ============================================================ */
     {
       const settingsMod = await import('../../dist-test/store/slices/settings.js');
-      await boot([mkRow({ id: 89, feed_id: 10, url: null })], false);
+      await boot([mkRow({ id: 89, feedId: 10, url: null })], false);
       /* 夹具确定性：跨块残留的 settings 会带进本块（boot 只覆盖 notifyOnNewArticles）——
          显式钉住本块的可视/持久基线。 */
       store.setState({ settings: { ...store.getState().settings, notifyOnNewArticles: false, fontSize: 16 } });
@@ -1170,7 +1190,7 @@ export async function run(ctx) {
     }
     {
       const settingsMod = await import('../../dist-test/store/slices/settings.js');
-      await boot([mkRow({ id: 90, feed_id: 10, url: null })], false);
+      await boot([mkRow({ id: 90, feedId: 10, url: null })], false);
       /* 夹具确定性：显式钉住本块基线与点击前值（跨块残留不清空 settings）。 */
       store.setState({ settings: { ...store.getState().settings, notifyOnNewArticles: false, fontSize: 16 } });
       B.settingsRaw = JSON.stringify({ notifyOnNewArticles: false, fontSize: 16 });
@@ -1198,7 +1218,7 @@ export async function run(ctx) {
        ============================================================ */
     {
       const settingsMod = await import('../../dist-test/store/slices/settings.js');
-      await boot([mkRow({ id: 96, feed_id: 10, url: null })], false);
+      await boot([mkRow({ id: 96, feedId: 10, url: null })], false);
       store.setState({ settings: { ...store.getState().settings, fontSize: 16, lineHeight: 180, notifyOnNewArticles: false } });
       settingsMod.noteConfirmedAppSettings(B.settingsRaw = JSON.stringify(store.getState().settings)); // 旧基线（lineHeight 180）
       B.setSettingPlans = [{ mode: 'manual' }, { mode: 'reject' }];
@@ -1235,7 +1255,7 @@ export async function run(ctx) {
     }
     {
       const { noteConfirmedAppSettings } = await import('../../dist-test/store/slices/settings.js');
-      await boot([mkRow({ id: 97, feed_id: 10, url: null })], false);
+      await boot([mkRow({ id: 97, feedId: 10, url: null })], false);
       store.setState({ settings: { ...store.getState().settings, fontSize: 16, lineHeight: 180, notifyOnNewArticles: false } });
       noteConfirmedAppSettings(B.settingsRaw = JSON.stringify(store.getState().settings));
       B.setSettingPlans = [{ mode: 'reject' }, { mode: 'manual' }];
@@ -1260,7 +1280,7 @@ export async function run(ctx) {
        ============================================================ */
     {
       const settingsMod = await import('../../dist-test/store/slices/settings.js');
-      await boot([mkRow({ id: 98, feed_id: 10, url: null })], false);
+      await boot([mkRow({ id: 98, feedId: 10, url: null })], false);
       store.setState({ settings: { ...store.getState().settings, fontSize: 16, lineHeight: 180, notifyOnNewArticles: false } });
       const full = JSON.stringify(store.getState().settings);
       B.deferGetSettingOnce = full; // 回读（将失败）
@@ -1301,7 +1321,7 @@ export async function run(ctx) {
     }
     {
       const settingsMod = await import('../../dist-test/store/slices/settings.js');
-      await boot([mkRow({ id: 99, feed_id: 10, url: null })], false);
+      await boot([mkRow({ id: 99, feedId: 10, url: null })], false);
       store.setState({ settings: { ...store.getState().settings, fontSize: 16, notifyOnNewArticles: false } });
       const full = JSON.stringify(store.getState().settings);
       B.deferGetSettingOnce = full;
@@ -1331,7 +1351,7 @@ export async function run(ctx) {
        ============================================================ */
     {
       const settingsMod = await import('../../dist-test/store/slices/settings.js');
-      await boot([mkRow({ id: 191, feed_id: 10, url: null })], false);
+      await boot([mkRow({ id: 191, feedId: 10, url: null })], false);
       store.setState({ settings: { ...store.getState().settings, fontSize: 16, lineHeight: 180, notifyOnNewArticles: false } });
       await store.getState().bootstrapSettings(); // 完整快照为基线（读自 B.settingsRaw）
       B.setSettingPlans = [{ mode: 'manual' }, { mode: 'manual' }, { mode: 'reject' }];
@@ -1374,7 +1394,7 @@ export async function run(ctx) {
            偷带；校准成功序 A→B 各自按「基线+自身 patch」发送。
        ============================================================ */
     {
-      await boot([mkRow({ id: 192, feed_id: 10, url: null })], false);
+      await boot([mkRow({ id: 192, feedId: 10, url: null })], false);
       store.setState({ settings: { ...store.getState().settings, fontSize: 16, themeMode: 'dark', notifyOnNewArticles: false } });
       B.setSettingPlans = [{ mode: 'manual' }, { mode: 'manual' }];
       B.deferGetSettingOnce = B.settingsRaw = JSON.stringify({ ...store.getState().settings, notifyOnNewArticles: true }); // 校准读（远端）
@@ -1405,7 +1425,7 @@ export async function run(ctx) {
         && JSON.parse(B.settingsRaw).themeMode === 'light');
     }
     {
-      await boot([mkRow({ id: 193, feed_id: 10, url: null })], false);
+      await boot([mkRow({ id: 193, feedId: 10, url: null })], false);
       store.setState({ settings: { ...store.getState().settings, fontSize: 16, themeMode: 'dark', notifyOnNewArticles: false } });
       const zFull = JSON.stringify(store.getState().settings); // 点击前的独立基线快照（不含乐观值）
       B.setSettingPlan = { mode: 'manual' };
@@ -1443,7 +1463,7 @@ export async function run(ctx) {
     {
       const settingsMod = await import('../../dist-test/store/slices/settings.js');
       // AA1：空库（getSetting=null）→ 已知空基线
-      await boot([mkRow({ id: 194, feed_id: 10, url: null })], false);
+      await boot([mkRow({ id: 194, feedId: 10, url: null })], false);
       store.setState({ settings: { ...store.getState().settings, fontSize: 16 } });
       B.settingsRaw = null; // 全新库：无存量设置
       await store.getState().bootstrapSettings(); // 已知空基线
@@ -1458,7 +1478,7 @@ export async function run(ctx) {
         && aaToasts.filter((t) => String(t).includes('设置保存失败')).length >= 2,
         JSON.stringify({ font: store.getState().settings.fontSize, toasts: aaToasts.length }));
       // AA2：partial 基线（原文不含 fontSize 键）
-      await boot([mkRow({ id: 195, feed_id: 10, url: null })], false);
+      await boot([mkRow({ id: 195, feedId: 10, url: null })], false);
       store.setState({ settings: { ...store.getState().settings, fontSize: 16 } });
       B.settingsRaw = JSON.stringify({ notifyOnNewArticles: false });
       await store.getState().bootstrapSettings();
@@ -1473,7 +1493,7 @@ export async function run(ctx) {
         && aa2Toasts.filter((t) => String(t).includes('设置保存失败')).length >= 2,
         JSON.stringify({ font: store.getState().settings.fontSize }));
       // AA3：未知基线（回读失败）＋校准连续失败
-      await boot([mkRow({ id: 196, feed_id: 10, url: null })], false);
+      await boot([mkRow({ id: 196, feedId: 10, url: null })], false);
       store.setState({ settings: { ...store.getState().settings, fontSize: 16 } });
       const full196 = JSON.stringify(store.getState().settings);
       B.deferGetSettingOnce = full196;
@@ -1502,7 +1522,7 @@ export async function run(ctx) {
     {
       const settingsMod = await import('../../dist-test/store/slices/settings.js');
       // AB1：bootstrap1 旧读挂起 → 本地写 true 成功 → bootstrap2 强制新鲜读
-      await boot([mkRow({ id: 197, feed_id: 10, url: null })], false);
+      await boot([mkRow({ id: 197, feedId: 10, url: null })], false);
       store.setState({ settings: { ...store.getState().settings, notifyOnNewArticles: false } });
       B.settingsRaw = JSON.stringify({ ...store.getState().settings, notifyOnNewArticles: false });
       settingsMod.noteConfirmedAppSettings(B.settingsRaw);
@@ -1527,7 +1547,7 @@ export async function run(ctx) {
     {
       const settingsMod = await import('../../dist-test/store/slices/settings.js');
       // AB2：跨失败——bootstrap 旧读挂起、写失败后再 bootstrap：同样强制新鲜读
-      await boot([mkRow({ id: 198, feed_id: 10, url: null })], false);
+      await boot([mkRow({ id: 198, feedId: 10, url: null })], false);
       store.setState({ settings: { ...store.getState().settings, notifyOnNewArticles: false } });
       B.settingsRaw = JSON.stringify({ ...store.getState().settings, notifyOnNewArticles: false });
       settingsMod.noteConfirmedAppSettings(B.settingsRaw);

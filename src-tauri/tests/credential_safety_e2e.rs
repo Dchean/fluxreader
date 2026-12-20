@@ -1,20 +1,17 @@
-//! 凭据失败关闭集成测试（OPT-014 / F22）：真实 DPAPI 加密 + 损坏密文负例。
+//! 凭据失败关闭集成测试（OPT-014 / F22）：真实 DPAPI 加密 + 损坏密文/明文负例。
 //!
 //! 行为契约：
 //! - 加密成功时落库为 `dpapi:` 密文（持久化值不含测试明文），读取往返还原；
 //! - 损坏密文（非法 base64 / 非 DPAPI 密文）读取返回可见错误；
-//! - legacy 明文读取兼容保持（迁移的前置条件）；
-//! - Windows DPAPI 迁移升级 + 幂等。
+//! - 2.0 拍板 A1：Windows 端无 `dpapi:` 前缀的敏感明文行一律失败关闭（不再兼容旧明文或迁移）。
 //!
 //! 运行：cargo test --test credential_safety_e2e
-//! 说明：失败注入（加密器模拟失败/迁移失败回滚）已按 review R1 收进
-//! `credentials.rs` / `db/settings.rs` / `commands/sync.rs` 的模块单测——库外
-//! 不存在任何可注入加密后端的 pub 入口（非 IPC 后门也无 Rust 公共面）。
+//! 说明：失败注入（加密器模拟失败）已收进 `credentials.rs` / `storage/repo/settings.rs` /
+//! `commands/sync.rs` 的模块单测——库外不存在任何可注入加密后端的 pub 入口（非 IPC 后门也无 Rust 公共面）。
 //! DPAPI 真实路径只在 Windows 存在，CI rust job 固定在 windows-latest。
 
-use app_lib::db;
-
 mod common;
+use common::v3_harness as db;
 
 /// 打开一个迁移到最新的空临时库（进程内唯一名，随测试隔离）。
 fn fresh_conn(name: &str) -> rusqlite::Connection {
@@ -33,20 +30,19 @@ fn raw_value(conn: &rusqlite::Connection, key: &str) -> Option<String> {
     .expect("query settings")
 }
 
-/// 明文注入读取兼容：无 `dpapi:` 前缀的旧值必须原样读回（迁移前置条件）。
+/// 2.0 拍板 A1：无 `dpapi:` 前缀的敏感明文行一律失败关闭（不再兼容旧明文）。
 #[test]
-fn legacy_plaintext_reads_still_work() {
-    let conn = fresh_conn("cred_legacy_compat");
+fn plaintext_sensitive_setting_fails_closed() {
+    let conn = fresh_conn("cred_plaintext_fail_closed");
     conn.execute(
-        "INSERT INTO settings (key, value) VALUES ('greader_password', 'legacy-plain-password')",
+        "INSERT INTO settings (key, value, updated_at_ms) VALUES ('greader_password', 'legacy-plain-password', 1)",
         [],
     )
     .unwrap();
-    assert_eq!(
-        db::get_setting(&conn, "greader_password").unwrap().unwrap(),
-        "legacy-plain-password",
-        "无 dpapi: 前缀的旧明文必须原样读取（迁移兼容口径）"
-    );
+    let err = db::get_setting(&conn, "greader_password")
+        .expect_err("2.0 必须拒绝无 dpapi: 前缀的明文敏感键");
+    assert_eq!(err.code, "credentialDecrypt");
+    assert!(!err.message.contains("legacy-plain-password"));
 }
 
 /// 损坏密文：非法 base64 → 可见 Err（不把 `dpapi:` 原串当密码返回）。
@@ -54,16 +50,12 @@ fn legacy_plaintext_reads_still_work() {
 fn invalid_base64_ciphertext_read_is_error() {
     let conn = fresh_conn("cred_corrupt_b64");
     conn.execute(
-        "INSERT INTO settings (key, value) VALUES ('greader_password', 'dpapi:@@not-base64@@')",
+        "INSERT INTO settings (key, value, updated_at_ms) VALUES ('greader_password', 'dpapi:@@not-base64@@', 1)",
         [],
     )
     .unwrap();
     let err = db::get_setting(&conn, "greader_password")
         .expect_err("损坏密文读取必须返回可见错误，不能把 dpapi: 原串当密码");
-    // Windows 上先过 base64 解析（credentialCorrupt）；非 Windows 无解密能力（credentialDecrypt）
-    #[cfg(windows)]
-    assert_eq!(err.code, "credentialCorrupt");
-    #[cfg(not(windows))]
     assert_eq!(err.code, "credentialDecrypt");
     assert!(
         !err.message.contains("@@not-base64@@"),
@@ -76,7 +68,7 @@ fn invalid_base64_ciphertext_read_is_error() {
 fn non_dpapi_ciphertext_read_is_error() {
     let conn = fresh_conn("cred_corrupt_cipher");
     conn.execute(
-        "INSERT INTO settings (key, value) VALUES ('greader_password', 'dpapi:bm90LWEtZHBhcGktY2lwaGVy')",
+        "INSERT INTO settings (key, value, updated_at_ms) VALUES ('greader_password', 'dpapi:bm90LWEtZHBhcGktY2lwaGVy', 1)",
         [],
     )
     .unwrap();
@@ -84,92 +76,80 @@ fn non_dpapi_ciphertext_read_is_error() {
     assert_eq!(err.code, "credentialDecrypt");
 }
 
-/// 真实 DPAPI 写入往返：落库是 `dpapi:` 密文且不含测试明文，读取还原。
+/// 真实 Windows DPAPI 静态落盘加密与往返解密：落库必须带 `dpapi:` 前缀且不含测试明文。
 #[cfg(windows)]
 #[test]
 fn real_dpapi_roundtrip_keeps_secret_out_of_plaintext_at_rest() {
     let conn = fresh_conn("cred_dpapi_roundtrip");
-    let secret = "mock-webdav-not-a-real-credential";
-    db::set_setting(&conn, "local_sync_password", secret).unwrap();
 
-    let stored = raw_value(&conn, "local_sync_password").expect("落库值应存在");
+    let secret_pw = "super-secret-greader-pass-987654";
+    db::set_setting(&conn, "greader_password", secret_pw).unwrap();
+    let stored_pw = raw_value(&conn, "greader_password").expect("greader_password should exist");
     assert!(
-        stored.starts_with("dpapi:"),
-        "落库必须是 DPAPI 密文：{stored}"
+        stored_pw.starts_with("dpapi:"),
+        "Windows 落库值必须带 dpapi: 前缀"
     );
-    assert!(
-        !stored.contains("mock-webdav-not-a-real-credential"),
-        "持久化值不得包含明文"
-    );
+    assert!(!stored_pw.contains(secret_pw), "落库密文不得包含明文密码");
     assert_eq!(
-        db::get_setting(&conn, "local_sync_password")
+        db::get_setting(&conn, "greader_password")
             .unwrap()
-            .unwrap(),
-        secret,
-        "读取必须还原明文（往返成功）"
+            .as_deref(),
+        Some(secret_pw)
     );
-}
 
-/// 真实 DPAPI 迁移：明文升级为密文，迁移后读取还原，幂等。
-#[cfg(windows)]
-#[test]
-fn real_dpapi_legacy_migration_upgrades_and_is_idempotent() {
-    let conn = fresh_conn("cred_migrate_real");
-    conn.execute(
-        "INSERT INTO settings (key, value) VALUES ('miniflux_token', 'legacy-token-plain')",
-        [],
-    )
-    .unwrap();
-
-    assert_eq!(
-        app_lib::credentials::migrate_legacy_plaintext(&conn).unwrap(),
-        1
+    let ai_json = r#"{"preset":"custom","baseUrl":"https://ai.example","apiKey":"sk-dpapi-real-roundtrip","model":"m"}"#;
+    db::set_setting(&conn, "ai_config", ai_json).unwrap();
+    let stored_ai = raw_value(&conn, "ai_config").expect("ai_config should exist");
+    assert!(
+        stored_ai.starts_with("dpapi:"),
+        "ai_config Windows 落库值必须带 dpapi: 前缀"
     );
-    let stored = raw_value(&conn, "miniflux_token").unwrap();
-    assert!(stored.starts_with("dpapi:"));
-    assert!(!stored.contains("legacy-token-plain"));
-    assert_eq!(
-        db::get_setting(&conn, "miniflux_token").unwrap().unwrap(),
-        "legacy-token-plain"
+    assert!(
+        !stored_ai.contains("sk-dpapi-real-roundtrip"),
+        "ai_config 落库密文不得包含明文 apiKey"
     );
     assert_eq!(
-        app_lib::credentials::migrate_legacy_plaintext(&conn).unwrap(),
-        0,
-        "已升级后幂等，不重复计数"
+        db::get_setting(&conn, "ai_config").unwrap().as_deref(),
+        Some(ai_json)
     );
 }
 
 /* ============================================================
-B4：通用 get_setting/set_setting IPC 对 DPAPI 保护键收口
+B4 / R2b：移除通用 get_setting/set_setting 后，应用设置补丁与引导不暴露/不改写敏感键
 ============================================================ */
 
-/// 通用 IPC 面不得读出/写入 DPAPI 加密凭据键（审计 B4）：
-/// ① 通用读实现（get_setting 命令共用内核）对敏感键拒绝——即使存量行存在，
-///    也不解密返回明文、错误不回显敏感值；② 通用写实现拒绝且不改写存量值；
-/// ③ 专用命令内核（db::get/set_setting，get_ai_config/save_ai_config 的真实
-/// 实现）不受影响，写入+读取往返保持。
+/// 2.0 已物理移除通用 `get_setting`/`set_setting` IPC；验证：
+/// ① `apply_app_settings_patch` 拒绝所有敏感凭据键且不改写存量行、不回显明文；
+/// ② `load_app_bootstrap` 仅下发 2.0 普通设置与元数据，绝不泄露任何敏感键；
+/// ③ 专用命令内核（`ai_config` / `greader_password`）加密读写往返正常。
 #[test]
 fn generic_ipc_rejects_sensitive_keys_dedicated_commands_keep_working() {
     let conn = fresh_conn("cred_ipc_sensitive_gate");
 
-    // 通用读：ai_config 存量明文行（模拟历史库）——必须拒绝而不是解密返回
     conn.execute(
-        "INSERT INTO settings (key, value) VALUES ('ai_config', '{\"apiKey\":\"sk-legacy-secret\"}')",
+        "INSERT INTO settings (key, value, updated_at_ms) VALUES ('ai_config', '{\"apiKey\":\"sk-legacy-secret\"}', 1)",
         [],
     )
     .unwrap();
-    let err = app_lib::commands::read_setting(&conn, "ai_config")
-        .expect_err("通用 get_setting 必须拒绝敏感键，而不是解密返回明文");
-    assert_eq!(err.code, "protectedSetting");
+
+    // 引导与普通设置补丁均不得读取/泄露/改写敏感键
+    let bootstrap = app_lib::commands::load_app_bootstrap(&conn).unwrap();
+    let wire = serde_json::to_string(&bootstrap).unwrap();
+    assert!(
+        !wire.contains("sk-legacy-secret") && !wire.contains("ai_config"),
+        "app_bootstrap 不得泄露敏感凭据：{wire}"
+    );
+
+    let err = app_lib::commands::apply_app_settings_patch(
+        &conn,
+        &serde_json::json!({"ai_config": "tampered"}),
+    )
+    .expect_err("patch_app_settings 必须拒绝敏感键");
+    assert_eq!(err.code, "validate");
     assert!(
         !err.message.contains("sk-legacy-secret"),
         "错误不得回显存量敏感值: {err}"
     );
-
-    // 通用写：拒绝且存量值原样保留
-    let err = app_lib::commands::apply_setting(&conn, "ai_config", "tampered")
-        .expect_err("通用 set_setting 必须拒绝敏感键");
-    assert_eq!(err.code, "protectedSetting");
     assert_eq!(
         raw_value(&conn, "ai_config").unwrap(),
         "{\"apiKey\":\"sk-legacy-secret\"}",
@@ -186,21 +166,15 @@ fn generic_ipc_rejects_sensitive_keys_dedicated_commands_keep_working() {
         "专用命令内核读写往返必须保持"
     );
 
-    // 其余保护键同轴：通用读/写一律拒绝（greader_password 另受账号生命周期保护）
-    for key in ["local_sync_password", "miniflux_token", "greader_password"] {
+    for key in ["miniflux_token", "greader_password"] {
+        let mut obj = serde_json::Map::new();
+        obj.insert(key.to_string(), serde_json::Value::String("x".into()));
         assert_eq!(
-            app_lib::commands::read_setting(&conn, key)
+            app_lib::commands::apply_app_settings_patch(&conn, &serde_json::Value::Object(obj))
                 .unwrap_err()
                 .code,
-            "protectedSetting",
-            "{key} 通用读取必须拒绝"
-        );
-        assert_eq!(
-            app_lib::commands::apply_setting(&conn, key, "x")
-                .unwrap_err()
-                .code,
-            "protectedSetting",
-            "{key} 通用写入必须拒绝"
+            "validate",
+            "{key} 普通设置补丁必须拒绝"
         );
     }
 }

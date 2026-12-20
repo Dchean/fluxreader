@@ -5,8 +5,8 @@
 //! 固定端口 8765、不借用任何用户现有服务。CI 默认运行（无 #[ignore]）。
 //! 运行：cargo test --test ingestion_e2e -- --nocapture
 
-use app_lib::db;
 use app_lib::ingestion;
+use common::v3_harness as db;
 
 mod common;
 
@@ -123,7 +123,7 @@ async fn direct_fetch_pipeline_end_to_end() {
     )
     .unwrap();
     assert_eq!(items.len(), 2);
-    assert_eq!(items[0].source, "direct");
+    assert_eq!(items[0].first_source, "direct");
     assert!(!items[0].is_read, "new articles start unread");
     // newest_first：11:00 的条目应排在 10:00 之前
     assert!(items[0].title.contains("Direct"), "newest first ordering");

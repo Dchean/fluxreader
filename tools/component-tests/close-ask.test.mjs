@@ -24,9 +24,9 @@ const { selectVisibleEntries } = storeMod;
 /** 三行文章布局夹具：published_at 递进，newest-first 顺序确定为 [103, 102, 101]。 */
 function rows() {
   return [
-    mkRow({ id: 101, title: 'A1', published_at: '2026-10-01T10:00:00Z' }),
-    mkRow({ id: 102, title: 'A2', published_at: '2026-10-02T10:00:00Z' }),
-    mkRow({ id: 103, title: 'A3', published_at: '2026-10-03T10:00:00Z' }),
+    mkRow({ id: 101, title: 'A1', publishedAt: '2026-10-01T10:00:00Z' }),
+    mkRow({ id: 102, title: 'A2', publishedAt: '2026-10-02T10:00:00Z' }),
+    mkRow({ id: 103, title: 'A3', publishedAt: '2026-10-03T10:00:00Z' }),
   ];
 }
 
@@ -84,10 +84,10 @@ componentTest('OPT-016B CloseAskDialog：实际出现时键盘不改背后文章
   await selectAt('103'); // 首项：j 会前进、k 会回绕——若浮层守卫失效，两者都是真实状态变化
   await act(async () => { useAppStore.setState({ closeAskVisible: true }); });
   await flush(2);
-  const dialogVisible = [...entry.container.querySelectorAll('.mini-dialog-title')]
+  const dialogVisible = [...document.body.querySelectorAll('.mini-dialog-title')]
     .some((el) => el.textContent.includes('关闭 FluxReader'));
   assert.ok(dialogVisible, 'CloseAskDialog 应真实渲染在 DOM（不是仅 store 布尔）');
-  assert.ok(entry.container.querySelector('.modal-overlay.open .mini-dialog'), '确认框所在浮层应处于 open 态');
+  assert.ok(document.body.querySelector('[data-overlay-open="true"] .mini-dialog'), '确认框所在浮层应处于 open 态');
 
   const snapshot = () => JSON.stringify({
     active: active(),
@@ -107,7 +107,7 @@ componentTest('OPT-016B CloseAskDialog：实际出现时键盘不改背后文章
 
   // ---- C. 遮罩 / Escape 只取消，不提交关闭动作 ----
   clearInvokeCalls();
-  const openAsk = entry.container.querySelector('.modal-overlay.open');
+  const openAsk = document.body.querySelector('[data-layer="closeAsk"][data-overlay-open="true"]');
   assert.ok(openAsk, '前置：关闭确认框处于打开态');
   await act(async () => { openAsk.click(); });
   await flush(2);
@@ -122,7 +122,7 @@ componentTest('OPT-016B CloseAskDialog：实际出现时键盘不改背后文章
   focusTrigger.focus();
   await act(async () => { useAppStore.setState({ closeAskVisible: true }); });
   await flush(2);
-  const escCard = entry.container.querySelector('.modal-overlay.open .modal-card');
+  const escCard = document.body.querySelector('[data-layer="closeAsk"][data-overlay-open="true"] [role="dialog"]');
   assert.equal(document.activeElement, escCard, '前置：确认框打开后焦点移入面板');
   await act(async () => { pressKey('Escape'); });
   await flush(2);
@@ -136,14 +136,14 @@ componentTest('OPT-016B CloseAskDialog：实际出现时键盘不改背后文章
   focusTrigger.focus();
   await act(async () => { useAppStore.setState({ closeAskVisible: true }); });
   await flush(2);
-  const backdropCard = entry.container.querySelector('.modal-overlay.open .modal-card');
+  const backdropCard = document.body.querySelector('[data-layer="closeAsk"][data-overlay-open="true"] [role="dialog"]');
   assert.equal(document.activeElement, backdropCard, '前置：确认框打开后焦点移入面板');
   await act(async () => { backdropCard.parentElement.click(); });
   await flush(2);
   assert.equal(useAppStore.getState().closeAskVisible, false, '遮罩点击应隐藏确认框');
   assert.equal(invokeCalls.filter((c) => c.cmd === 'resolve_close').length, 0, '遮罩取消不得提交 resolve_close');
   assert.equal(document.activeElement, focusTrigger, '遮罩取消后焦点应回到原窗口控件');
-  assert.equal(invokeCalls.filter((c) => c.cmd === 'set_setting').length, 0, '取消询问不得写 set_setting');
+  assert.equal(invokeCalls.filter((c) => c.cmd === 'patch_app_settings').length, 0, '取消询问不得写 patch_app_settings');
 
   // ---- D. 显式按钮四组合：tray / exit × remember true / false ----
   const combinations = [
@@ -160,13 +160,13 @@ componentTest('OPT-016B CloseAskDialog：实际出现时键盘不改背后文章
       }));
     });
     await flush(2);
-    const askOverlay = entry.container.querySelector('.modal-overlay.open');
-    const rememberBox = askOverlay.querySelector('.mini-dialog-checkbox input[type="checkbox"]');
-    if (rememberBox.checked !== combo.remember) {
+    const askOverlay = document.body.querySelector('[data-layer="closeAsk"][data-overlay-open="true"]');
+    const rememberBox = askOverlay.querySelector('.mini-dialog-checkbox [role="switch"]');
+    if ((rememberBox.getAttribute('aria-checked') === 'true') !== combo.remember) {
       await act(async () => { rememberBox.click(); });
       await flush(1);
     }
-    assert.equal(rememberBox.checked, combo.remember, `前置：记住选择=${combo.remember}`);
+    assert.equal(rememberBox.getAttribute('aria-checked') === 'true', combo.remember, `前置：记住选择=${combo.remember}`);
 
     clearInvokeCalls();
     const actionBtn = [...askOverlay.querySelectorAll('.mini-dialog-actions button')]
@@ -180,7 +180,7 @@ componentTest('OPT-016B CloseAskDialog：实际出现时键盘不改背后文章
       [{ action: combo.action, remember: combo.remember }],
       `${combo.label} / remember=${combo.remember}：resolve_close 参数正确`,
     );
-    assert.equal(invokeCount('set_setting'), 0, '显式关闭按钮不得发 set_setting IPC');
+    assert.equal(invokeCount('patch_app_settings'), 0, '显式关闭按钮不得发 patch_app_settings IPC');
     assert.equal(useAppStore.getState().closeAskVisible, false, '显式按钮应关闭确认框');
     assert.equal(
       useAppStore.getState().settings.closeToTray,
@@ -197,7 +197,7 @@ componentTest('OPT-016B CloseAskDialog：实际出现时键盘不改背后文章
   // ---- F. 其它浮层（搜索面板）同口径回归 ----
   await act(async () => { useAppStore.getState().openSearch(); });
   await flush(2);
-  assert.ok(entry.container.querySelector('.search-modal-input'), '搜索面板应真实出现');
+  assert.ok(document.body.querySelector('.search-modal-input'), '搜索面板应真实出现');
   clearInvokeCalls();
   const beforeSearch = snapshot();
   for (const key of ['s', 'm']) {
@@ -209,4 +209,48 @@ componentTest('OPT-016B CloseAskDialog：实际出现时键盘不改背后文章
   await flush(1);
   assert.equal(useAppStore.getState().searchOpen, false, 'Escape 应关闭搜索面板（第二分支）');
   assert.equal(active(), '103', '关闭搜索不得动到阅读器选中文章');
+
+  // ---- G. 关闭询问（125）与右键菜单（120）同屏收起及双步 Escape 顺序 ----
+  const firstCard = entry.container.querySelector('.article-card');
+  assert.ok(firstCard, '存在文章卡供右键菜单触发');
+  await act(async () => {
+    firstCard.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 60, clientY: 60 }));
+  });
+  await flush(2);
+  assert.equal(useAppStore.getState().contextMenuOpen, true, '前置：右键菜单已打开');
+  assert.ok(document.body.querySelector('.ctx-menu'), '前置：右键菜单已挂载到 DOM');
+
+  // 模拟 app:close-ask 触发时同步关闭瞬态右键菜单
+  await act(async () => {
+    useAppStore.setState({ closeAskVisible: true, contextMenuOpen: false });
+  });
+  await flush(2);
+  assert.equal(document.body.querySelector('.ctx-menu'), null, '关闭询问触发时瞬态右键菜单应同步收起');
+  assert.ok(document.body.querySelector('[data-layer="closeAsk"][data-overlay-open="true"]'), '关闭询问应可见');
+  await act(async () => { pressKey('Escape'); });
+  await flush(2);
+  assert.equal(useAppStore.getState().closeAskVisible, false, 'Escape 关闭询问');
+
+  // 同屏共存层序验证：右键菜单（120）与关闭询问（125）并存时，第 1 次 Escape 必先关关闭询问，第 2 次再关右键菜单
+  await act(async () => {
+    firstCard.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 80 }));
+  });
+  await flush(2);
+  await act(async () => {
+    useAppStore.setState({ closeAskVisible: true });
+  });
+  await flush(2);
+  assert.ok(document.body.querySelector('.ctx-menu'), '共存前置：右键菜单仍在 DOM');
+  assert.ok(document.body.querySelector('[data-layer="closeAsk"][data-overlay-open="true"]'), '共存前置：关闭询问在顶层');
+  clearInvokeCalls();
+  await act(async () => { pressKey('Escape'); });
+  await flush(2);
+  assert.equal(useAppStore.getState().closeAskVisible, false, '第 1 次 Escape 应优先关闭高层 CloseAskDialog（125 > 120）');
+  assert.equal(invokeCalls.filter((c) => c.cmd === 'resolve_close').length, 0, 'Escape 取消关闭询问不得提交 resolve_close');
+  assert.equal(useAppStore.getState().contextMenuOpen, true, '第 1 次 Escape 不得提前关闭下层右键菜单');
+  assert.ok(document.body.querySelector('.ctx-menu'), '第 1 次 Escape 后右键菜单仍保留');
+  await act(async () => { pressKey('Escape'); });
+  await flush(2);
+  assert.equal(useAppStore.getState().contextMenuOpen, false, '第 2 次 Escape 应关闭下层右键菜单');
+  assert.equal(document.body.querySelector('.ctx-menu'), null, '第 2 次 Escape 后右键菜单卸载');
 });

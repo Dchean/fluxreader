@@ -7,16 +7,16 @@ export async function run(ctx) {
   const withScopeCounts = (enabled) => {
     if (!enabled) return;
     S.scopeCountsImpl = () => {
-      const own = ctx.countsFromRows().find((row) => row.feed_id === 10);
+      const own = ctx.countsFromRows().find((row) => row.feedId === 10);
       const counts = { total: own.total, unread: own.unread, starred: own.starred, today: own.today };
-      return { all: counts, folders: [{scope_id:1,...counts}], feeds: [{scope_id:10,...counts}] };
+      return { all: counts, folders: [{scopeId:1,...counts}], feeds: [{scopeId:10,...counts}] };
     };
   };
   for (const field of ['isRead', 'isStarred']) for (const initial of [false, true]) for (const scopeSnapshot of [false, true]) {
     for (const count of [2, 3]) {
       for (let mask = 0; mask < (1 << count); mask++) {
         await resetStore({ settings: { ...store.getState().settings, markReadOnOpen: false } });
-        const column = field === 'isRead' ? 'is_read' : 'is_starred';
+        const column = field;
         S.backendRows = [mkRow({ id: 88001, [column]: initial })];
         S.feedCountsImpl = ctx.countsFromRows;
         withScopeCounts(scopeSnapshot);
@@ -38,7 +38,7 @@ export async function run(ctx) {
             if (mask & (1 << index)) {
               expected = index % 2 === 0 ? !initial : initial;
               S.backendRows[0][column] = expected;
-              request.resolve(field === 'isRead' ? [{id:88001,feed_id:10}] : null);
+              request.resolve(field === 'isRead' ? [{id:88001,feedId:10}] : null);
             } else request.reject({ message: 'transaction rejected before commit' });
             await nTick(4);
           }
@@ -53,7 +53,7 @@ export async function run(ctx) {
   }
   for (const snippetChanged of [false, true]) {
     await resetStore({ settings: { ...store.getState().settings, markReadOnOpen: false, defaultOpenMode: 'rss' } });
-    const first = mkRow({ id: 88002, content_id: 41, content_revision: 1, snippet: 'old snippet', content_html: '<p>old body</p>' });
+    const first = mkRow({ id: 88002, contentId: 41, contentRevision: 1, snippet: 'old snippet', contentHtml: '<p>old body</p>' });
     S.backendRows = [first];
     S.getArticlesPlan = { rows: [first] };
     await store.getState().reloadFromBackend();
@@ -65,7 +65,7 @@ export async function run(ctx) {
     try {
       store.getState().selectArticle('88002');
       await nTick(3);
-      S.backendRows = [{ ...first, content_id: 42, content_revision: 1, snippet: snippetChanged ? 'new snippet' : first.snippet, content_html: '<p>new body</p>' }];
+      S.backendRows = [{ ...first, contentId: 42, contentRevision: 1, snippet: snippetChanged ? 'new snippet' : first.snippet, contentHtml: '<p>new body</p>' }];
       S.getArticlesPlan = { rows: S.backendRows };
       await store.getState().reloadFromBackend();
       store.getState().hydrateArticleContent(['88002']);
@@ -79,7 +79,7 @@ export async function run(ctx) {
   }
   for (const field of ['isRead', 'isStarred']) {
     await resetStore({ settings: { ...store.getState().settings } });
-    S.backendRows = [mkRow({ id: 88003, is_read: false, is_starred: false })];
+    S.backendRows = [mkRow({ id: 88003, isRead: false, isStarred: false })];
     S.feedCountsImpl = ctx.countsFromRows;
     await store.getState().reloadFromBackend();
     const held = [];
@@ -103,7 +103,7 @@ export async function run(ctx) {
       checkNew(`F1 ${field} settle间插入第三次toggle：三失败恢复基线`, store.getState().entries[0][field] === false);
       store.getState().toggleEntryFlag('88003', field);
       await nTick(2);
-      S.backendRows[0][field === 'isRead' ? 'is_read' : 'is_starred'] = true;
+      S.backendRows[0][field] = true;
       held[3].resolve(null);
       await nTick(35);
       checkNew(`F1 ${field} 失败链结束后新toggle：新版本正常成功`, store.getState().entries[0][field] === true);
@@ -114,7 +114,7 @@ export async function run(ctx) {
     for (const mask of [0, 1, 2, 3]) {
       const initial = mode.startsWith('toggle-first');
       await resetStore({ settings: { ...store.getState().settings, markReadOnOpen: true, defaultOpenMode: 'rss' } });
-      S.backendRows = [mkRow({ id: 88004, is_read: initial })];
+      S.backendRows = [mkRow({ id: 88004, isRead: initial })];
       S.feedCountsImpl = ctx.countsFromRows;
       withScopeCounts(scopeSnapshot);
       S.detailImpl = () => S.backendRows[0];
@@ -140,8 +140,8 @@ export async function run(ctx) {
           const request = held[index];
           if (mask & (1 << index)) {
             expected = request.cmd === 'set_read' ? request.args.read : true;
-            S.backendRows[0].is_read = expected;
-            request.resolve(request.cmd === 'mark_all_read' ? 1 : [{id:88004,feed_id:10}]);
+            S.backendRows[0].isRead = expected;
+            request.resolve(request.cmd === 'mark_all_read' ? 1 : [{id:88004,feedId:10}]);
           } else request.reject({ message: 'precommit rejected' });
           await nTick(5);
         }
@@ -167,10 +167,10 @@ export async function run(ctx) {
       await nTick(2);
       checkNew('AF1 read/star前沿独立：两字段均实际发出且保持即时乐观', held.length === 2
         && store.getState().entries[0].isRead && store.getState().entries[0].isStarred);
-      S.backendRows[0].is_starred = true;
+      S.backendRows[0].isStarred = true;
       held.find(({ cmd }) => cmd === 'set_starred').resolve(null);
       await nTick(2);
-      S.backendRows[0].is_read = true;
+      S.backendRows[0].isRead = true;
       held.find(({ cmd }) => cmd === 'set_read').resolve(null);
       await nTick(5);
     } finally { globalThis.__INVOKE__ = original; }
@@ -187,12 +187,12 @@ export async function run(ctx) {
       store.getState().toggleEntryFlag('88006', 'isRead'); store.getState().toggleEntryFlag('88006', 'isRead');
       await nTick(2);
       if (change === 'switch-view') store.getState().selectFeed('12');
-      else if (change === 'move-source') { S.backendRows[0].feed_id = 11; store.getState().selectLayout('social'); }
+      else if (change === 'move-source') { S.backendRows[0].feedId = 11; store.getState().selectLayout('social'); }
       else { S.backendRows = []; await store.getState().reloadFromBackend(); }
       await nTick(4);
       held[0].reject({ message: 'old first rejected' }); await nTick(3);
       held[1].reject({ message: 'old second rejected' }); await nTick(35);
-      const { localFlagWritesPending } = await import('../../dist-test/store/internals.js');
+      const { localFlagWritesPending } = await import('../../dist-test/store/optimisticArticleState.js');
       const row = store.getState().entries.find((entry) => entry.id === '88006');
       checkNew(`AF1 ${change}在途旧写结算：不复活窗口外实体，明确删除只保不可用占位并释放在途`, localFlagWritesPending() === 0
         && (change === 'move-source' ? row?.feedId === '11' && !row.isRead
@@ -204,7 +204,7 @@ export async function run(ctx) {
       store.setState({ activeFeedFilter: 'all', activeContentLayout: 'article' });
       await store.getState().reloadFromBackend();
       store.getState().toggleEntryFlag('88006', 'isRead'); await nTick(2);
-      S.backendRows[0].is_read = true; held[2].resolve(null); await nTick(5);
+      S.backendRows[0].isRead = true; held[2].resolve(null); await nTick(5);
       checkNew(`AF1 ${change}后新操作不继承旧链`, store.getState().entries[0].isRead && localFlagWritesPending() === 0);
     } finally { globalThis.__INVOKE__ = original; }
   }
@@ -214,16 +214,16 @@ export async function run(ctx) {
     const stale = markBodyLoading('evicted');
     for (let index = 0; index < BODY_CACHE_MAX; index++) markBodyLoading(`budget-${index}`);
     checkNew('NF1 LRU淘汰在途记录：迟到旧响应不能重建被淘汰正文',
-      !applyBodyRow('evicted', { content_html: '<p>old</p>' }, stale, { aiSummary: '', translatedContent: '' }) && !getBodyEntry('evicted'));
+      !applyBodyRow('evicted', { contentHtml: '<p>old</p>' }, stale, { aiSummary: '', translatedContent: '' }) && !getBodyEntry('evicted'));
     const fresh = markBodyLoading('evicted');
-    applyBodyRow('evicted', { content_html: '<p>new</p>' }, fresh, { aiSummary: '', translatedContent: '' });
+    applyBodyRow('evicted', { contentHtml: '<p>new</p>' }, fresh, { aiSummary: '', translatedContent: '' });
     checkNew('NF1 LRU重入队：新戳不复用且拒绝旧响应', fresh !== stale
-      && !applyBodyRow('evicted', { content_html: '<p>old</p>' }, stale, { aiSummary: '', translatedContent: '' })
+      && !applyBodyRow('evicted', { contentHtml: '<p>old</p>' }, stale, { aiSummary: '', translatedContent: '' })
       && getBodyEntry('evicted')?.content === '<p>new</p>');
     dropBodyEntry('evicted');
     const retry = markBodyLoading('evicted');
     checkNew('NF1 显式重试删档：新戳同样拒绝之前在途响应', retry !== fresh
-      && !applyBodyRow('evicted', { content_html: '<p>old</p>' }, fresh, { aiSummary: '', translatedContent: '' }));
+      && !applyBodyRow('evicted', { contentHtml: '<p>old</p>' }, fresh, { aiSummary: '', translatedContent: '' }));
     resetBodyCacheForTests();
   }
 }

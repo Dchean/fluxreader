@@ -5,7 +5,7 @@ import { installBackend, seedFromRows, mkRow, invokeCount, invokeCalls, setPlan,
 
 const { createElement, act } = await import('react');
 const { Reader } = await import('../../src/components/Reader.tsx');
-const { buildFeedIndex, buildSourceIndex } = await import('../../dist-test/store/internals.js');
+const { buildFeedIndex, buildSourceIndex } = await import('../../dist-test/store/queryScope.js');
 const { markBodyLoading, applyBodyRow, invalidateContentRevision, dropBodyEntry } = await import('../../dist-test/store/bodyCache.js');
 const { selectAiProductState, invalidateAiRequestsForLibraryRestore } = await import('../../dist-test/store/slices/ai.js');
 
@@ -35,7 +35,7 @@ function seed({ cid = 301, layout = 'article', auto = false, row: overrides = {}
     void promise.then(end, end); return promise;
   };
   const feed = { article: 10, social: 11, notification: 14, image: 12, podcast: 13 }[layout];
-  const row = mkRow({ id: 101, feed_id: feed, content_id: cid, content_revision: cid === null ? 0 : 1, content_html: '<p>original body</p>', ...overrides });
+  const row = mkRow({ id: 101, feedId: feed, contentId: cid, contentRevision: cid === null ? 0 : 1, contentHtml: '<p>original body</p>', ...overrides });
   seedFromRows([row], { layout });
   const categories = useAppStore.getState().categories.map(c => ({ ...c, summaryMode: 'inherit', translateMode: 'inherit', feeds: c.feeds.map(f => ({ ...f, summaryMode: 'inherit', translateMode: 'inherit' })) }));
   useAppStore.setState(s => ({ categories, feedIndex: buildFeedIndex(categories), sourceIndex: buildSourceIndex(categories),
@@ -94,7 +94,7 @@ lifecycleTest('AI lifecycle detached manual retry: current row/source identity, 
     await settle();
     const retry = useAppStore.getState().errors.find(e => e.key === 'ai:translate:101').action.run;
     const gate = deferred();
-    const detached = { ...row, translated_content: '<p>detached success</p>', translated_sig: 'sig' };
+    const detached = { ...row, translatedContent: '<p>detached success</p>', translatedSig: 'sig' };
     let done = false;
     await act(async () => {
       dropBodyEntry('101');
@@ -138,7 +138,7 @@ lifecycleTest('AI lifecycle stale stream terminal: a new body with signed clean 
   await act(async () => useAppStore.getState().toggleReaderTranslation());
   await waitFor(() => !!channel);
   await act(async () => channel.onmessage({ type: 'delta', data: '<p>old raw fragment</p>' }));
-  const fresh = { ...original, content_revision: 2, content_html: '<p>new body</p>', translated_content: '<h2>new verified translation</h2>', translated_sig: 'new-sig' };
+  const fresh = { ...original, contentRevision: 2, contentHtml: '<p>new body</p>', translatedContent: '<h2>new verified translation</h2>', translatedSig: 'new-sig' };
   await act(async () => {
     setCurrentRows([fresh]);
     useAppStore.setState(s => ({ entries: s.entries.map(e => ({ ...e, contentRevision: 2 })) }));
@@ -167,13 +167,13 @@ lifecycleTest('AI lifecycle no-CID input: changed HTML rejects stale delta, Done
   await waitFor(() => !!channel);
   await act(async () => { channel.onmessage({ type: 'delta', data: 'old fragment' }); channel.onmessage({ type: 'done' }); request.resolve(''); });
   await settle();
-  const fresh = { ...original, content_html: '<p>replacement no-CID body</p>', translated_content: '' };
+  const fresh = { ...original, contentHtml: '<p>replacement no-CID body</p>', translatedContent: '' };
   await act(async () => {
     applyBodyRow('101', fresh, getBodyEntry('101').contentRevision, { aiSummary: '', translatedContent: '' });
-    read.resolve({ ...original, translated_content: '<p>OLD CLEAN</p>', translated_sig: 'old-sig' });
+    read.resolve({ ...original, translatedContent: '<p>OLD CLEAN</p>', translatedSig: 'old-sig' });
   });
   await settle();
-  assert.equal(getBodyEntry('101').content, fresh.content_html);
+  assert.equal(getBodyEntry('101').content, fresh.contentHtml);
   assert.equal(getBodyEntry('101').translatedContent, '');
   assert.equal(invokeCount('ai_translate'), 1);
 });
@@ -197,7 +197,7 @@ lifecycleTest('AI lifecycle complete lifecycle: dual generation, async read and 
     channels.translation.onmessage({ type: 'done' }); requests.translation.resolve('');
   });
   await waitFor(() => safeReads.length === 2);
-  const finalRow = { ...row, ai_summary: 'final summary', ai_summary_sig: 'summary-sig', translated_content: '<p>final translation</p>', translated_sig: 'translation-sig' };
+  const finalRow = { ...row, aiSummary: 'final summary', aiSummarySig: 'summary-sig', translatedContent: '<p>final translation</p>', translatedSig: 'translation-sig' };
   await act(async () => { setPlan({ ai_cache_check: () => Promise.resolve(HIT) }); safeReads.forEach(g => g.resolve(finalRow)); });
   await settle();
   assert.equal(getBodyEntry('101').aiSummary, 'final summary');
@@ -234,7 +234,7 @@ lifecycleTest('AI lifecycle ownership: old read and error must not clear a newer
   await waitFor(() => runs.length === 2);
   await act(async () => {
     runs[1].channel.onmessage({ type: 'delta', data: 'new raw' });
-    reads[0].resolve({ ...row, translated_content: '<h1>old safe result</h1>', translated_sig: 'old' });
+    reads[0].resolve({ ...row, translatedContent: '<h1>old safe result</h1>', translatedSig: 'old' });
     runs[0].reject(new Error('late old IPC rejection'));
   });
   await settle();
@@ -244,7 +244,7 @@ lifecycleTest('AI lifecycle ownership: old read and error must not clear a newer
   assert.equal(useAppStore.getState().translateErrors['101'], '');
   await act(async () => { runs[1].channel.onmessage({ type: 'done' }); runs[1].resolve(''); });
   await waitFor(() => reads.length === 2);
-  await act(async () => { setPlan({ ai_cache_check: () => Promise.resolve(HIT) }); reads[1].resolve({ ...row, translated_content: '<h2>new safe result</h2>', translated_sig: 'new' }); });
+  await act(async () => { setPlan({ ai_cache_check: () => Promise.resolve(HIT) }); reads[1].resolve({ ...row, translatedContent: '<h2>new safe result</h2>', translatedSig: 'new' }); });
   await settle();
   assert.equal(getBodyEntry('101').translatedContent, '<h2>new safe result</h2>');
   assert.equal(useAppStore.getState().rawTranslatedIds['101'], undefined);
@@ -264,7 +264,7 @@ lifecycleTest('AI lifecycle adjacent products: summary rejection must leave tran
   assert.equal(useAppStore.getState().translatingIds['101'], true);
   assert.equal(useAppStore.getState().rawTranslatedIds['101'], true);
   await act(async () => {
-    setCurrentRows([{ ...row, translated_content: '<p>translation complete</p>', translated_sig: 'new' }]);
+    setCurrentRows([{ ...row, translatedContent: '<p>translation complete</p>', translatedSig: 'new' }]);
     setPlan({ ai_cache_check: () => Promise.resolve(HIT) });
     channel.onmessage({ type: 'done' }); translate.resolve('');
   });
@@ -313,7 +313,7 @@ for (const sig of [null, 'new-signed']) lifecycleTest(`AI-A1 相同HTML由安全
   try {
   await act(async () => channel.onmessage({ type: 'delta', data: html }));
   assert.equal(useAppStore.getState().rawTranslatedIds['101'], true);
-  const fresh = { ...row, content_revision: 2, content_html: '<p>new body</p>', translated_content: html, translated_sig: sig };
+  const fresh = { ...row, contentRevision: 2, contentHtml: '<p>new body</p>', translatedContent: html, translatedSig: sig };
   await act(async () => {
     setCurrentRows([fresh]);
     useAppStore.setState(s => ({ entries: s.entries.map(e => ({ ...e, contentRevision: 2 })) }));
@@ -351,7 +351,7 @@ lifecycleTest('AI-A1 失效仍自有raw被丢弃，新正文水合的loading/sta
   assert.equal(getBodyEntry('101').contentRevision, stamp);
   assert.equal(useAppStore.getState().rawTranslatedIds['101'], undefined);
   let accepted;
-  await act(async () => { accepted = applyBodyRow('101', { ...row, content_revision: 2, content_html: '<p>new body</p>' }, stamp, { aiSummary: '', translatedContent: '' }); });
+  await act(async () => { accepted = applyBodyRow('101', { ...row, contentRevision: 2, contentHtml: '<p>new body</p>' }, stamp, { aiSummary: '', translatedContent: '' }); });
   await settle();
   assert.equal(accepted, true);
   assert.equal(getBodyEntry('101').content, '<p>new body</p>');
@@ -370,7 +370,7 @@ lifecycleTest('AI 同输入真实失败保留partial/raw，明确手动继续完
   assert.equal(useAppStore.getState().translatingIds['101'], undefined);
   assert.equal(selectAiProductState(useAppStore.getState(), '101', 'translation'), 'partial');
   await act(async () => {
-    setCurrentRows([{ ...row, translated_content: '<p>complete</p>', translated_sig: 'new' }]);
+    setCurrentRows([{ ...row, translatedContent: '<p>complete</p>', translatedSig: 'new' }]);
     setPlan({ ai_cache_check: () => Promise.resolve(HIT), ai_translate: async args => { args.onChannel.onmessage({ type: 'delta', data: 'new part' }); args.onChannel.onmessage({ type: 'done' }); return ''; } });
     useAppStore.getState().translateEntry('101');
   });
@@ -395,7 +395,7 @@ lifecycleTest('AI fallback owner：未水合行raw随NULL产物水合进入缓�
   assert.equal(useAppStore.getState().entries[0].translatedContent, html);
   assert.equal(typeof useAppStore.getState().entries[0].translationDraftOwner, 'symbol');
   await act(async () => useAppStore.getState().ensureArticleContent('101'));
-  await act(async () => hydration.resolve({ ...row, translated_content: null }));
+  await act(async () => hydration.resolve({ ...row, translatedContent: null }));
   await settle();
   assert.equal(getBodyEntry('101').translatedContent, html);
   assert.equal(typeof getBodyEntry('101').translationDraftOwner, 'symbol');
@@ -407,7 +407,7 @@ lifecycleTest('AI fallback owner：未水合行raw随NULL产物水合进入缓�
   assert.ok(mounted.container.querySelector('.article-prose').textContent.includes('<h2>raw fallback</h2>'));
   await act(async () => { request.reject({ code: 'aiStream', message: 'partial' }); }); await settle();
   assert.equal(useAppStore.getState().rawTranslatedIds['101'], true, '真实失败保未消毒残段');
-  const safe = { ...row, translated_content: '<h2>safe finish</h2>', translated_sig: 'safe' };
+  const safe = { ...row, translatedContent: '<h2>safe finish</h2>', translatedSig: 'safe' };
   await act(async () => {
     setPlan({ ai_cache_check: () => Promise.resolve(HIT), get_article: () => Promise.resolve(safe), ai_translate: async args => { args.onChannel.onmessage({ type: 'done' }); return ''; } });
     useAppStore.getState().toggleReaderTranslation({ force: true });
@@ -430,7 +430,7 @@ lifecycleTest('AI fallback safe transfer：安全水合接管行草稿后缓存�
   await waitFor(() => !!channel);
   const html = '<h2>same safe text</h2>';
   await act(async () => channel.onmessage({ type: 'delta', data: html }));
-  await act(async () => applyBodyRow('101', { ...row, translated_content: html, translated_sig: 'safe' }, markBodyLoading('101'), { aiSummary: '', translatedContent: html }));
+  await act(async () => applyBodyRow('101', { ...row, translatedContent: html, translatedSig: 'safe' }, markBodyLoading('101'), { aiSummary: '', translatedContent: html }));
   await settle();
   assert.equal(useAppStore.getState().rawTranslatedIds['101'], undefined);
   await act(async () => dropBodyEntry('101'));

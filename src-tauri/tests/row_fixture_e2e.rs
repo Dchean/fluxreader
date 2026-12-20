@@ -4,7 +4,7 @@
 //! 与检入的 fixture 逐字段比对：Rust 侧漂移在此处失败；TS 侧漂移由
 //! frontend-regression 读同一 fixture 的映射断言捕获。
 
-use app_lib::db;
+use app_lib::commands;
 
 #[test]
 fn row_serialization_matches_fixture() {
@@ -15,7 +15,7 @@ fn row_serialization_matches_fixture() {
     .expect("fixture 文件必须存在");
     let expected: serde_json::Value = serde_json::from_str(&fixture_raw).unwrap();
 
-    let feed = db::FeedRow {
+    let feed = commands::FeedRow {
         id: 7,
         folder_id: 1,
         feed_url: "https://f.example/rss".into(),
@@ -23,19 +23,20 @@ fn row_serialization_matches_fixture() {
         title: "Fixture Feed".into(),
         favicon_url: Some("https://f.example/favicon.ico".into()),
         layout: "article".into(),
-        auto_summary: true,
-        auto_translate: false,
+        origin: "remote".into(),
+        fetch_policy: "inherit".into(),
+        remote_id: Some(107),
+        active: true,
         // OPT-011：两个 mode 取不同值——fixture 比对能抓住「接错数据源/漏映射」
         summary_mode: "inherit".into(),
         translate_mode: "off".into(),
         fetch_failed: false,
         fetch_error: None,
         last_fetched_at: None,
-        sync_id: "source-fixture".into(),
         subscription_state: "active".into(),
         effective_layout: "article".into(),
     };
-    let article = db::ArticleListItem {
+    let article = commands::ArticleListItem {
         id: 42,
         feed_id: 7,
         title: "Fixture Article".into(),
@@ -46,7 +47,9 @@ fn row_serialization_matches_fixture() {
         enclosure_mime: Some("audio/mpeg".into()),
         duration_sec: Some(1234),
         ai_summary: Some("fixture summary".into()),
-        source: "miniflux".into(),
+        first_source: "remote".into(),
+        display_origin: "remote".into(),
+        remote_id: Some(4200),
         published_at: Some("2026-09-19T01:00:00+08:00".into()),
         is_read: false,
         is_starred: true,

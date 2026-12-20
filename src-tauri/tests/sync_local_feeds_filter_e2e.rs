@@ -14,9 +14,9 @@
 mod common;
 mod mock_greader;
 
-use app_lib::db;
 use app_lib::media::MediaHandle;
 use app_lib::state::AppState;
+use common::v3_harness as db;
 use mock_greader::MockGReader;
 use tauri::ipc::{CallbackFn, InvokeBody};
 use tauri::webview::InvokeRequest;
@@ -119,8 +119,9 @@ fn seed_scope_case(
     let ctx = app_lib::sync::current_account(&conn)
         .unwrap()
         .expect("configured account");
-    let payload = serde_json::json!({ "folder_id": folder }).to_string();
-    db::enqueue_sync(&conn, None, Some(LEGACY_URL), "add_feed", Some(&payload)).unwrap();
+    // v3 统一由 subscription_outbox 承载订阅写回（旧 sync_queue add_feed 已退场）
+    let legacy_queue_id =
+        db::enqueue_subscribe(&conn, ctx.generation, &ctx.key, LEGACY_URL, None, None).unwrap();
     let existing_outbox_id =
         db::enqueue_subscribe(&conn, ctx.generation, &ctx.key, OUTBOX_URL, None, None).unwrap();
     db::enqueue_edit(
@@ -153,16 +154,14 @@ fn seed_scope_case(
         pending.iter().any(|item| item.id == existing_outbox_id),
         "pending subscribe fixture must exist"
     );
+    assert!(
+        pending.iter().any(|item| item.id == legacy_queue_id),
+        "second pending subscribe fixture must exist"
+    );
     let edit_outbox_id = pending
         .iter()
         .find(|item| item.action == db::ACTION_EDIT && item.feed_url == EDIT_URL)
         .expect("pending edit/move fixture")
-        .id;
-    let legacy_queue_id = db::take_sync_queue(&conn)
-        .unwrap()
-        .into_iter()
-        .find(|item| item.action == "add_feed" && item.feed_url.as_deref() == Some(LEGACY_URL))
-        .expect("legacy add_feed fixture")
         .id;
 
     for (id, url) in [(existing_legacy, LEGACY_URL), (existing_outbox, OUTBOX_URL)] {
@@ -256,10 +255,11 @@ fn invoke_sync_local_feeds(
         pending.iter().all(|item| item.feed_url != TARGET_URL),
         "target subscribe must be confirmed and removed"
     );
-    let queue = db::take_sync_queue(&conn).unwrap();
     assert!(
-        queue.iter().any(|item| item.id == fixture.legacy_queue_id),
-        "existing legacy add_feed must remain queued"
+        pending
+            .iter()
+            .any(|item| item.id == fixture.legacy_queue_id),
+        "other pending subscribe must remain queued"
     );
     let existing_left: i64 = conn
         .query_row(
@@ -416,12 +416,13 @@ async fn full_feeds_phase_still_executes_all_preexisting_intents() {
 
     drop(db);
     let conn = db::open(&path).unwrap();
-    let queue = db::take_sync_queue(&conn).unwrap();
-    assert!(
-        queue.iter().all(|item| item.id != fixture.legacy_queue_id),
-        "full sync must consume legacy add_feed"
-    );
     let pending = db::pending_outbox(&conn).unwrap();
+    assert!(
+        pending
+            .iter()
+            .all(|item| item.id != fixture.legacy_queue_id),
+        "full sync must confirm first outbox subscribe"
+    );
     assert!(
         pending
             .iter()

@@ -80,7 +80,7 @@ componentTest('浏览器无 Tauri 标记时，代理域封面、画廊和正文�
     const { Timeline } = await import('../../src/components/Timeline.tsx');
     const { ReaderProse } = await import('../../src/components/ReaderProse.tsx');
     const html = `<img src="${url}">`;
-    seedFromRows([mkRow({ id: 9802, feed_id: 12, url: page, image_url: url, gallery_first_image_url: url, image_count: 1 })], { layout: 'image', dataMode: 'mock' });
+    seedFromRows([mkRow({ id: 9802, feedId: 12, url: page, imageUrl: url, galleryFirstImageUrl: url, imageCount: 1 })], { layout: 'image', dataMode: 'mock' });
     const { container } = await mount(createElement('div', null,
       createElement(CoverImage, { src: url, pageUrl: page, className: 'browser-cover', alt: '封面' }),
       createElement(Timeline),
@@ -166,7 +166,7 @@ componentTest('封面：仅永久gone与当前owner能上报，network/direct de
 });
 componentTest('Reader图片：原URL灯箱另持租约、HTML/video节点稳定、源码和流式零新请求', async()=>{
   setup();const url=image('reader');const html=`<p>body</p><img width="600" height="400" src="${url}"><video src="https://plain.example/video.mp4"></video>`;
-  const row=mkRow({id:9801,url:page,content_html:html});seedFromRows([row]);setPlan({fetch_image:()=>png()});
+  const row=mkRow({id:9801,url:page,contentHtml:html});seedFromRows([row]);setPlan({fetch_image:()=>png()});
   const {Reader}=await import('../../src/components/Reader.tsx');const {Lightbox}=await import('../../src/components/Overlays.tsx');
   const view=await mount(createElement('div',null,createElement(Reader),createElement(Lightbox)));
   await act(async()=>useAppStore.getState().selectArticle('9801'));await flush(5);
@@ -176,14 +176,14 @@ componentTest('Reader图片：原URL灯箱另持租约、HTML/video节点稳定�
   assert.equal(useAppStore.getState().lightboxUrl,url);assert.equal(useAppStore.getState().lightboxPageUrl,page);
   assert.equal(invokeCount('fetch_image'),1);assert.equal(view.container.querySelector('.article-prose video'),video);
   await act(async()=>useAppStore.setState({isRawRenderMode:true}));await flush(2);
-  assert.ok(view.container.querySelector('.lightbox-img').src.startsWith('blob:'));
+  assert.ok(document.body.querySelector('.lightbox-img').src.startsWith('blob:'));
   assert.match(view.container.querySelector('.reader-source-view').textContent,/cdnfile/);
   assert.equal(invokeCount('fetch_image'),1);
   await act(async()=>useAppStore.getState().closeLightbox());
 });
 componentTest('播放器：常驻底栏/全屏按可见生命周期释放，空封面继承page归属', async()=>{
-  setup();const url=image('player');seedFromRows([mkRow({id:9901,feed_id:13,url:page,image_url:url,enclosure_url:'https://plain.example/audio.mp3'})],{layout:'podcast'});
-  setPlan({fetch_image:()=>png(),get_setting:()=>null});
+  setup();const url=image('player');seedFromRows([mkRow({id:9901,feedId:13,url:page,imageUrl:url,enclosureUrl:'https://plain.example/audio.mp3'})],{layout:'podcast'});
+  setPlan({fetch_image:()=>png()});
   const prototype=dom.window.HTMLMediaElement.prototype;const original={play:prototype.play,pause:prototype.pause};prototype.play=()=>Promise.resolve();prototype.pause=()=>{};
   const {PlayerBar}=await import('../../src/components/PlayerBar.tsx');
   try {await mount(createElement(PlayerBar));await act(async()=>useAppStore.getState().playPodcastEpisode('A','show',url,'https://plain.example/audio.mp3','9901'));await flush(3);
@@ -274,22 +274,22 @@ componentTest('Reader解码：先去src再归还lease，正文video不重建且�
 });
 
 componentTest('画廊解码：卡片与预览分别归还lease，重试版本不撤销健康消费者', async()=>{
-  setup();const url=image('gallery-decode');const row=mkRow({id:9961,feed_id:12,title:'decode gallery',url:page,image_url:url,gallery_first_image_url:url,image_count:1,images:[url]});
+  setup();const url=image('gallery-decode');const row=mkRow({id:9961,feedId:12,title:'decode gallery',url:page,imageUrl:url,galleryFirstImageUrl:url,imageCount:1,images:[url]});
   seedFromRows([row],{layout:'image'});setPlan({fetch_image:()=>png()});
   const {Timeline}=await import('../../src/components/Timeline.tsx');const {Lightbox}=await import('../../src/components/Overlays.tsx');
   const view=await mount(createElement('div',null,createElement(Timeline),createElement(Lightbox)));await flush(4);
   const trigger=view.container.querySelector('[data-id="9961"] .gallery-media-trigger');const cardImg=trigger.querySelector('img');assert.ok(cardImg?.src.startsWith('blob:'));
   await act(async()=>trigger.click());await flush(4);
-  const preview=view.container.querySelector('.lightbox-img');assert.ok(preview);assert.equal(preview.src,cardImg.src);
+  const preview=document.body.querySelector('.lightbox-img');assert.ok(preview);assert.equal(preview.src,cardImg.src);
   const twin=acquire(url,page);const old=twin.snapshot().src;const revoke=URL.revokeObjectURL;const revoked=[];const liveRevocations=[];
   URL.revokeObjectURL=src=>{revoked.push(src);if([...document.querySelectorAll('img')].some(img=>img.getAttribute('src')===src))liveRevocations.push(src);revoke(src);};
   try {
     await act(async()=>{cardImg.dispatchEvent(new Event('error',{bubbles:true}));preview.dispatchEvent(new Event('error',{bubbles:true}));});await flush(3);
-    assert.equal(trigger.querySelector('img'),null);assert.equal(view.container.querySelector('.lightbox-img'),null);
+    assert.equal(trigger.querySelector('img'),null);assert.equal(document.body.querySelector('.lightbox-img'),null);
     assert.equal(media.imageResourceStats().leases,1);assert.equal(twin.snapshot().src,old);assert.ok(!revoked.includes(old));
-    const retry=[...view.container.querySelectorAll('button')].find(button=>button.textContent==='重试图片');assert.ok(retry);
+    const retry=[...document.body.querySelectorAll('button')].find(button=>button.textContent==='重试图片');assert.ok(retry);
     await act(async()=>retry.click());await flush(4);
-    const retried=view.container.querySelector('.lightbox-img');assert.ok(retried?.src.startsWith('blob:'));assert.notEqual(retried.src,old);
+    const retried=document.body.querySelector('.lightbox-img');assert.ok(retried?.src.startsWith('blob:'));assert.notEqual(retried.src,old);
     assert.equal(media.imageResourceStats().leases,2);assert.ok(!revoked.includes(old));
     await act(async()=>twin.release());await flush(2);assert.ok(revoked.includes(old));assert.deepEqual(liveRevocations,[]);
     await act(async()=>useAppStore.getState().closeLightbox());await flush(3);assert.equal(media.imageResourceStats().leases,0);
@@ -312,7 +312,7 @@ componentTest('ReaderProse：源码/未净化流式不请求，净化译文原UR
   assert.equal(view.container.querySelector('video'),video);assert.equal(invokeCount('fetch_image'),1);
 });
 componentTest('恢复：等待已登记坏封面写入，失败保留代际且图片服务恢复可用', async()=>{
-  setup();const url=image('restore-report');const row=mkRow({id:9981,url:page,image_url:url});seedFromRows([row]);
+  setup();const url=image('restore-report');const row=mkRow({id:9981,url:page,imageUrl:url});seedFromRows([row]);
   const report=deferred();testPending.push(report);
   setPlan({fetch_image:()=>Promise.reject({code:'imageGone',message:'404 chain'}),report_broken_cover:()=>report.promise,
     restore_portable_backup:()=>Promise.reject({code:'fixture',message:'restore failed'})});
@@ -329,7 +329,7 @@ componentTest('恢复：等待已登记坏封面写入，失败保留代际且�
 for(const count of [24,96]) componentTest(`Reader改后对照：${count}延迟图退出仅启动4次且全部取消`, async()=>{
   setup();const pending=slowBackend();
   const html=Array.from({length:count},(_,i)=>`<p>image ${i}</p><img width="600" height="400" src="${image(`matched-${count}-${i}`)}">`).join('');
-  const row=mkRow({id:9300+count,url:page,content_html:html});seedFromRows([row]);
+  const row=mkRow({id:9300+count,url:page,contentHtml:html});seedFromRows([row]);
   const {Reader}=await import('../../src/components/Reader.tsx');await mount(createElement(Reader));
   await act(async()=>useAppStore.getState().selectArticle(String(row.id)));await flush(4);
   assert.equal(invokeCount('fetch_image'),4);assert.equal(media.imageResourceStats().active,4);

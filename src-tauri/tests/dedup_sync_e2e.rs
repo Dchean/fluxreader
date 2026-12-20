@@ -15,9 +15,8 @@
 //!   命不中另一源的行。真实 pull 路径的跨源隔离断言在
 //!   tests/entry_identity_e2e.rs（真实隔离库 + 两协议）。
 
-use app_lib::db;
-
 mod common;
+use common::v3_harness as db;
 
 fn temp_db(name: &str) -> std::path::PathBuf {
     let tmp = common::unique_db_path(&format!("dedup_{name}"));
@@ -111,12 +110,7 @@ fn cross_feed_same_url_keeps_both_rows_and_legacy_tombstone_is_inert() {
         .unwrap();
     assert_eq!(count, 2, "两源各一条；无第三行");
 
-    // 旧内容墓碑（历史遗留）：不再作为入库闸门
-    conn.execute(
-        "INSERT OR REPLACE INTO deduped_urls (url, kept_aid) VALUES ('http://x/same/legacy', ?1)",
-        [a1],
-    )
-    .unwrap();
+    // 跨源第三条（不同 feed、无旧 deduped_urls 墓碑闸门）同样独立入库
     db::insert_feed(
         &conn,
         "http://x/3.xml",
@@ -132,14 +126,7 @@ fn cross_feed_same_url_keeps_both_rows_and_legacy_tombstone_is_inert() {
     let (_, new4) =
         db::upsert_article_with_feed(&conn, 3, &article("http://x/same/legacy", "g3"), true)
             .unwrap();
-    assert!(
-        new4,
-        "旧墓碑（deduped_urls）不得再拦截新条目入库（有限兼容不再是身份闸门）"
-    );
-
-    // 开关关闭路径的清理仍可用且幂等（保留的有限兼容入口）
-    db::clear_dedup_tombstones(&conn).unwrap();
-    db::clear_dedup_tombstones(&conn).unwrap();
+    assert!(new4, "跨源新条目独立入库");
 
     let _ = std::fs::remove_file(&tmp);
 }

@@ -28,8 +28,8 @@ function componentTest(name, body) {
 
 const urls = ['https://img.example/first.png', 'https://img.example/second.png', 'https://img.example/third.png'];
 const row = (id, images = urls, extra = {}) => mkRow({
-  id, feed_id: 12, title: `图片条目 ${id}`, image_url: images[0] ?? null,
-  gallery_first_image_url: images[0] ?? null, image_count: images.length,
+  id, feedId: 12, title: `图片条目 ${id}`, imageUrl: images[0] ?? null,
+  galleryFirstImageUrl: images[0] ?? null, imageCount: images.length,
   images: [...images], ...extra,
 });
 
@@ -42,7 +42,7 @@ async function setup(rows, { timeline = true, markReadOnOpen = false } = {}) {
   const { Lightbox } = await import('../../src/components/Overlays.tsx');
   const mounted = await mount(createElement('div', null, timeline && createElement(Timeline), createElement(Lightbox)));
   await flush(2);
-  const query = (selector) => mounted.container.querySelector(selector);
+  const query = (selector) => mounted.container.querySelector(selector) ?? document.body.querySelector(selector);
   const click = async (selector) => {
     const target = query(selector);
     assert.ok(target, `动作入口存在：${selector}`);
@@ -157,14 +157,14 @@ componentTest('画廊多图：列表版本变更挡旧详情，重排保留URL�
   assert.equal(view.query('.lightbox-img'), null, '新版未返回时不再显示旧版图片');
   await view.act(async () => { old.resolve(original); });
   assert.equal(state().lightboxGallery.status, 'loading');
-  await view.act(async () => { updated.resolve({ ...original, media_revision: 2 }); });
+  await view.act(async () => { updated.resolve({ ...original, mediaRevision: 2 }); });
   await view.key('ArrowRight');
   assert.equal(state().lightboxUrl, urls[1]);
-  setPlan({ get_article: () => ({ ...original, media_revision: 3, images: [urls[2], urls[0], urls[1]] }) });
+  setPlan({ get_article: () => ({ ...original, mediaRevision: 3, images: [urls[2], urls[0], urls[1]] }) });
   await view.act(async () => { useAppStore.setState((s) => ({ entries: s.entries.map((entry) => ({ ...entry, mediaRevision: 3 })) })); });
   assert.equal(state().lightboxUrl, urls[1], '集合重排保留所看URL');
   assert.equal(state().lightboxGallery.index, 2);
-  setPlan({ get_article: () => ({ ...original, media_revision: 4, images: [urls[2], urls[0]] }) });
+  setPlan({ get_article: () => ({ ...original, mediaRevision: 4, images: [urls[2], urls[0]] }) });
   await view.act(async () => { useAppStore.setState((s) => ({ entries: s.entries.map((entry) => ({ ...entry, mediaRevision: 4, imageCount: 2 })) })); });
   assert.equal(state().lightboxGallery.index, 1, '删除原图后将旧下标2夹到最后1');
   assert.equal(state().lightboxUrl, urls[0]);
@@ -172,15 +172,15 @@ componentTest('画廊多图：列表版本变更挡旧详情，重排保留URL�
 });
 
 componentTest('画廊多图：详情身份/低版本拒绝，较新详情接受但不循环拉取', async () => {
-  const original = row(7401, urls, { media_revision: 5 });
+  const original = row(7401, urls, { mediaRevision: 5 });
   const view = await setup([original], { timeline: false });
-  for (const invalid of [{ id: 7402 }, { feed_id: 11 }, { media_revision: 4 }]) {
+  for (const invalid of [{ id: 7402 }, { feedId: 11 }, { mediaRevision: 4 }]) {
     setPlan({ get_article: () => ({ ...original, ...invalid }) });
     await view.open(original.id);
     assert.equal(state().lightboxGallery.status, 'error');
     assert.equal(view.query('.lightbox-img'), null, '错误身份与过期图片不可见');
   }
-  setPlan({ get_article: () => ({ ...original, media_revision: 6 }) });
+  setPlan({ get_article: () => ({ ...original, mediaRevision: 6 }) });
   await view.click('.lightbox-status button');
   assert.equal(state().lightboxGallery.status, 'ready');
   assert.equal(state().lightboxGallery.mediaRevision, 6);
@@ -206,7 +206,7 @@ componentTest('画廊多图：空集合与失败可重试，空详情不借首�
 });
 
 componentTest('画廊多图：无首图先取集合；失败/空态卡片重试，取到真实图片才打开与标读', async () => {
-  const original = row(7601, [], { image_count: 2 });
+  const original = row(7601, [], { imageCount: 2 });
   const view = await setup([original], { markReadOnOpen: true });
   const pending = deferred();
   setPlan({ get_article: () => pending.promise });
@@ -374,7 +374,7 @@ componentTest('画廊多图F1：Next聚焦后版本加载aria禁用动作，双�
     assert.equal(event.defaultPrevented, true, `加载期${shiftKey ? 'Shift+Tab' : 'Tab'}在首尾控件循环`);
     assert.equal(overlay.contains(document.activeElement), true);
   }
-  await view.act(async () => { pending.resolve({ ...original, media_revision: 2 }); });
+  await view.act(async () => { pending.resolve({ ...original, mediaRevision: 2 }); });
   assert.equal(next.getAttribute('aria-disabled'), 'false');
   await view.act(async () => { view.query('.lightbox-close').focus(); });
   await view.key('Tab', { shiftKey: true });

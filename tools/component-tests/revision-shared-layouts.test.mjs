@@ -25,23 +25,23 @@ const SHARED_CONTENT_ID = 7000;
 const marker = (rev, layout) => `共享内容 v${rev} ${layout}`;
 const rowFor = (layout, rev) => mkRow({
   id: PRIMARY_ID[layout],
-  feed_id: FEED[layout],
+  feedId: FEED[layout],
   title: `${layout} 共享文章`,
   snippet: `snippet ${layout}`,
   url: `https://example.com/${layout}`,
-  content_id: SHARED_CONTENT_ID,
-  content_revision: rev,
-  content_html: `<p>${marker(rev, layout)}</p>`,
+  contentId: SHARED_CONTENT_ID,
+  contentRevision: rev,
+  contentHtml: `<p>${marker(rev, layout)}</p>`,
 });
 const siblingRow = (rev) => mkRow({
   id: SOCIAL_SIBLING_ID,
-  feed_id: FEED.social,
+  feedId: FEED.social,
   title: 'social 共享文章（另一条目）',
   snippet: 'snippet social sibling',
   url: 'https://example.com/social-sibling',
-  content_id: SHARED_CONTENT_ID,
-  content_revision: rev,
-  content_html: `<p>${marker(rev, 'social-sibling')}</p>`,
+  contentId: SHARED_CONTENT_ID,
+  contentRevision: rev,
+  contentHtml: `<p>${marker(rev, 'social-sibling')}</p>`,
 });
 
 componentTest('OPT-008B R3 五布局共享正文修订：revision 推进后各布局条目失效、真实重水合与 Reader 渲染证据', { timeout: 60000 }, async () => {
@@ -122,7 +122,7 @@ componentTest('OPT-008B R3 五布局共享正文修订：revision 推进后各�
       assert.ok(rec && rec.state !== 'ready' && rec.content === '',
         `[${layout}] ${t} 在共享内容修订推进后失效清空（实际 ${rec?.state}/${rec?.content}）`);
     }
-    assert.ok(rowsCurrent.every((r) => r.content_id === SHARED_CONTENT_ID && r.content_revision === revision),
+    assert.ok(rowsCurrent.every((r) => r.contentId === SHARED_CONTENT_ID && r.contentRevision === revision),
       `[${layout}] 五布局行指向同一 contents 行的同一新修订`);
 
     /* 5) 真实重水合落地：记录带新修订身份，Reader 实际渲染新内容 */

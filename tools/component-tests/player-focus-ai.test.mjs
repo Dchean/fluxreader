@@ -6,7 +6,6 @@ import { installBackend, resetPlan, setPlan, seedFromRows, mkRow, clearInvokeCal
 
 async function playerFixture() {
   installBackend(); resetPlan(); resetStore();
-  setPlan({ get_setting: () => Promise.resolve(null) });
   const media = dom.window.HTMLMediaElement.prototype;
   const original = { play: media.play, pause: media.pause };
   const plays = [];
@@ -60,6 +59,7 @@ componentTest('F3：关闭重开同 URL 重装速率/元数据/进度/ended，�
     assert.equal(useAppStore.getState().player.positionSec, 20, '首次正常对照');
     await act(async () => useAppStore.getState().cyclePlaybackSpeed());
     await act(async () => useAppStore.getState().closePodcastBar());
+    localStorage.removeItem('last_playback');
     assert.equal(fixture.container.querySelector('audio'), null);
     await act(async () => useAppStore.getState().playPodcastEpisode('A', 'Show', '', 'https://audio.invalid/a.mp3'));
     const second = fixture.container.querySelector('audio');
@@ -120,7 +120,7 @@ componentTest('F5：搜索和改名先保存触发按钮再移焦，关闭回到
     const trigger = entry.container.querySelector(`#${triggerId}`);
     trigger.focus();
     await act(async () => trigger.click());
-    assert.equal(document.activeElement, entry.container.querySelector(selector));
+    assert.equal(document.activeElement, document.body.querySelector(selector));
     await act(async () => close());
     assert.equal(document.activeElement, trigger);
   }
@@ -130,19 +130,19 @@ componentTest('F5：设置内 Ctrl+K/Escape 返回设置触发点；触发点卸
   installBackend(); resetPlan(); resetStore(); seedFromRows([mkRow({ id: 101 })]);
   const { createElement, act } = await import('react');
   const { default: App } = await import('../../src/App.tsx');
-  const entry = await mount(createElement(App));
+  await mount(createElement(App));
   await flush(4);
   // 本用例需要一个随后可因切页卸载的真实input；明确建立通用页前置，
   // 不继承前面About用例的页签，也不依赖已退役OAuth套件偶然切到sync。
   await act(async () => useAppStore.getState().openSettingsTab('general'));
-  const settingsPanel = entry.container.querySelector('[role="dialog"][aria-label="设置"]');
+  const settingsPanel = document.body.querySelector('[role="dialog"][aria-label="设置"]');
   const trigger = settingsPanel.querySelector('button');
   trigger.focus();
   const key = async (name, ctrlKey = false) => act(async () => {
     document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: name, ctrlKey, bubbles: true, cancelable: true }));
   });
   await key('k', true);
-  assert.equal(document.activeElement, entry.container.querySelector('.search-modal-input'));
+  assert.equal(document.activeElement, document.body.querySelector('.search-modal-input'));
   await key('Escape');
   assert.equal(useAppStore.getState().settingsOpen, true);
   assert.equal(document.activeElement, trigger);
@@ -150,7 +150,7 @@ componentTest('F5：设置内 Ctrl+K/Escape 返回设置触发点；触发点卸
   assert.ok(disappearing, `F5卸载目标前置：tab=${useAppStore.getState().settingsTab}; title=${settingsPanel.querySelector('.settings-pane-title')?.textContent}; pane=${settingsPanel.querySelector('.settings-content-pane')?.innerHTML.slice(0, 900)}`);
   disappearing.focus();
   await key('k', true);
-  await act(async () => useAppStore.getState().switchSettingsTab('shortcuts'));
+  await act(async () => useAppStore.getState().switchSettingsTab('about'));
   assert.equal(disappearing.isConnected, false);
   await key('Escape');
   assert.equal(document.activeElement, settingsPanel, '原触发点失效时保留最上层存活浮层焦点');
@@ -159,7 +159,7 @@ componentTest('F5：设置内 Ctrl+K/Escape 返回设置触发点；触发点卸
 
 componentTest('F6：AiTab 保存成功沿实际 API 装配使当前 Reader 重新只读验签，失败不改配置代次', { timeout: 25000 }, async () => {
   installBackend(); resetPlan(); resetStore(); clearInvokeCalls();
-  seedFromRows([mkRow({ id: 101, content_id: 71, content_revision: 1, content_html: '<p>正文</p>', translated_content: '<p>旧译文</p>', translated_sig: 'old-sig' })]);
+  seedFromRows([mkRow({ id: 101, contentId: 71, contentRevision: 1, contentHtml: '<p>正文</p>', translatedContent: '<p>旧译文</p>', translatedSig: 'old-sig' })]);
   let verified = true;
   let fail = false;
   setPlan({
@@ -192,7 +192,7 @@ componentTest('F6：AiTab 保存成功沿实际 API 装配使当前 Reader 重�
 
 componentTest('F6：当前 Reader 提取全文后拒旧 complete，保留旧译文并只读重查', { timeout: 20000 }, async () => {
   installBackend(); resetPlan(); resetStore(); clearInvokeCalls();
-  seedFromRows([mkRow({ id: 101, content_id: 71, content_revision: 1, content_html: '<p>RSS body</p>', translated_content: '<p>RSS translation</p>', translated_sig: 'rss-sig' })]);
+  seedFromRows([mkRow({ id: 101, contentId: 71, contentRevision: 1, contentHtml: '<p>RSS body</p>', translatedContent: '<p>RSS translation</p>', translatedSig: 'rss-sig' })]);
   let extracted = false;
   setPlan({
     ai_cache_check: () => Promise.resolve({ summaryVerified: false, translationVerified: !extracted, translationSegments: { total: 1, completed: 0, discarded: 0 } }),
@@ -215,7 +215,7 @@ componentTest('F6：当前 Reader 提取全文后拒旧 complete，保留旧译�
 for (const [layout, feedId, cardClass] of [['social', 11, 'social-card'], ['notification', 14, 'notif-card']]) {
   componentTest(`B-P2-2：${layout} 仅片段重启后卡片可见 partial/继续/清除，状态查询按当前窗口去重`, { timeout: 20000 }, async () => {
     installBackend(); resetPlan(); resetStore(); clearInvokeCalls();
-    seedFromRows([mkRow({ id: 201, feed_id: feedId, content_id: 81, content_revision: 1, content_html: '<p>body</p>' })], { layout });
+    seedFromRows([mkRow({ id: 201, feedId: feedId, contentId: 81, contentRevision: 1, contentHtml: '<p>body</p>' })], { layout });
     setPlan({ ai_cache_check: () => Promise.resolve({ summaryVerified: false, translationVerified: false, translationSegments: { total: 4, completed: 2, discarded: 1 } }) });
     const { createElement, act } = await import('react');
     const { Timeline } = await import('../../src/components/Timeline.tsx');

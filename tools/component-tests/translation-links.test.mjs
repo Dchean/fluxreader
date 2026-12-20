@@ -16,16 +16,16 @@ for (const [layout, feedId, selector] of [
     test.after(() => { delete globalThis.__OPEN_URL_ERROR__; });
     const row = mkRow({
       id: 771,
-      feed_id: feedId,
-      content_html: '<p>正文</p>',
-      translated_content: TRANSLATED_HTML,
+      feedId: feedId,
+      contentHtml: '<p>正文</p>',
+      translatedContent: TRANSLATED_HTML,
     });
     seedFromRows([row], { layout });
     const feedIndex = new Map(useAppStore.getState().feedIndex);
     const binding = feedIndex.get(String(feedId));
     feedIndex.set(String(feedId), {
       ...binding,
-      feed: { ...binding.feed, autoTranslate: true, translateMode: 'on' },
+      feed: { ...binding.feed, translateMode: 'on' },
     });
     useAppStore.setState({ feedIndex });
 
@@ -73,16 +73,16 @@ componentTest('N-5：NotifCard 译文含媒体，重复渲染不重建译文 DOM
     + '<video src="https://example.com/clip.mp4"></video></p>';
   const row = mkRow({
     id: 772,
-    feed_id: 14,
-    content_html: '<p>正文</p>',
-    translated_content: MEDIA_TRANSLATED,
+    feedId: 14,
+    contentHtml: '<p>正文</p>',
+    translatedContent: MEDIA_TRANSLATED,
   });
   seedFromRows([row], { layout: 'notification' });
   const feedIndex = new Map(useAppStore.getState().feedIndex);
   const binding = feedIndex.get(String(14));
   feedIndex.set(String(14), {
     ...binding,
-    feed: { ...binding.feed, autoTranslate: true, translateMode: 'on' },
+    feed: { ...binding.feed, translateMode: 'on' },
   });
   useAppStore.setState({ feedIndex });
 

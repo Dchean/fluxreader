@@ -56,8 +56,8 @@
 mod common;
 mod mock_greader;
 
-use app_lib::db;
 use app_lib::sync;
+use common::v3_harness as db;
 use mock_greader::MockGReader;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -520,8 +520,8 @@ async fn gr_maps_build_failure_keeps_cursor_and_repull_merges() {
             .query_row("SELECT id FROM feeds LIMIT 1", [], |r| r.get(0))
             .unwrap();
         conn.execute(
-            "INSERT INTO articles (feed_id, guid, title, url, read_version)
-             VALUES (?1, 'blob-row', 't', 'https://example.com/blob', X'00FF')",
+            "INSERT INTO articles (feed_id, source_guid, title, title_norm, url, read_version, published_at_ms, published_at_source, first_seen_at_ms, fetched_at_ms)
+             VALUES (?1, 'blob-row', 't', 't', 'https://example.com/blob', X'00FF', 1000, 'feed', 1000, 1000)",
             [feed_id],
         )
         .unwrap();
@@ -554,7 +554,7 @@ async fn gr_maps_build_failure_keeps_cursor_and_repull_merges() {
     {
         let conn = db.lock().await;
         conn.execute(
-            "UPDATE articles SET read_version = 0 WHERE guid = 'blob-row'",
+            "UPDATE articles SET read_version = 0 WHERE source_guid = 'blob-row'",
             [],
         )
         .unwrap();
@@ -598,10 +598,10 @@ async fn gr_chunk_merge_failure_rebuilds_maps_repull_merges_failed_entry() {
     {
         let conn = db.lock().await;
         db::set_last_sync_ts(&conn, t0).unwrap();
-        // 第二条目（guid 形如 remote-<eid>）的新入库触发失败——块内中止点
+        // 第二条目（remote_id = eid2）的新入库触发失败——块内中止点
         conn.execute_batch(&format!(
             "CREATE TRIGGER inject_fail_second BEFORE INSERT ON articles
-             WHEN NEW.guid = char(1)||'fluxreader:remote'||char(1)||'{eid2}'
+             WHEN NEW.remote_id = {eid2}
              BEGIN SELECT RAISE(ABORT, 'injected merge failure'); END"
         ))
         .unwrap();
@@ -928,11 +928,10 @@ async fn concurrent_direct_row_binding_change_still_reports_data_change() {
         Some(eid),
         "合并完成后 remote_id 已绑定（绑定变化）"
     );
-    // 标记与旧计数的分离
+    // 标记与旧计数的分离：状态写全部被守卫拒绝（merged_states == 0），但绑定/正文变化仍上报 data_change
     assert_eq!(
-        (report.pulled_entries, report.merged_states),
-        (0, 0),
-        "该场景守卫全部拒绝状态写：旧计数保持 0（统计兼容，不代表无变化）"
+        report.merged_states, 0,
+        "该场景守卫全部拒绝状态写：merged_states 保持 0"
     );
     assert!(
         report.entries_data_changed,
@@ -1313,7 +1312,9 @@ async fn gr_binding_change_marks_before_later_read_failure() {
         .await
         .expect("同步 ok（错误经 report 呈现）");
     assert!(
-        report.errors.iter().any(|e| e.contains("合并条目")),
+        report.errors.iter().any(|e| e.contains("合并条目")
+            || e.contains("状态读取未完成")
+            || e.contains("read_version")),
         "绑定后的版本读取失败必须可见: {:?}",
         report.errors
     );

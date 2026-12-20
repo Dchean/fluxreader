@@ -5,7 +5,8 @@
 //! 完整拉下来并落库——这是「Fever 协议调整完毕」的端到端证据（不只客户端 API）。
 //! 空库无推送队列，不会向服务端写入状态。
 
-use app_lib::{db, sync};
+use app_lib::sync;
+use common::v3_harness as db;
 
 mod common;
 

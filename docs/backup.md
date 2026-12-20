@@ -1,58 +1,27 @@
-# 便携备份、同步与本机恢复
+# 便携备份与本机恢复
 
-订阅、读藏与正文保存在当前 Windows 用户的本机 SQLite。换机使用设置 → 关于 → **便携备份与换机**；纯本地多设备持续同步使用设置 → 同步 → **本地资料库 · WebDAV**。OPML 仅用于订阅列表交换。
-
-本页描述当前前后端职责与实际边界；仍未闭合的真实 WebDAV、原生文件选择器、跨机与规模验证见 [roadmap](roadmap.md)。
+订阅、读藏与正文保存在当前 Windows 用户的本机 SQLite。换机使用设置 → 关于 → **便携备份与换机**。设备间同步由设置 → 同步中配置的 Google Reader 或 Fever 服务承担；OPML 用于订阅列表交换。
 
 ## 当前数据空间
 
-2026-11-09 重构使用独立 `fluxreader-v2.db` 数据空间，格式由 application_id `1179796018`、schema version `1` 和当前必需结构共同识别。原 `fluxreader.db` 及其 `-wal`/`-shm` 原样保留，不自动迁移、不删除；首次发现旧库时新版进入新空间并提示旧文件保留位置。
+应用启动与全部后端命令已原子切流至 `storage::open`，运行主库为 `fluxreader-v3.db`（`application_id = 1179796019`、`user_version = 1`），并在 WAL/写入前只读拒绝旧格式和结构损坏库。旧 `fluxreader.db` / `fluxreader-v2.db` 与同名 `-wal` / `-shm` 原样保留，不自动升级或覆盖。
 
-新格式只初始化当前结构；缺少必需结构的早期试验格式也不自动升级。误把旧格式文件放到新空间时，打开入口先只读检查并明确拒绝，拒绝发生在 WAL、凭据或 schema 写入之前。旧数据与旧备份不属于兼容范围。
+## 便携备份（.flxb v5）
 
-## 便携备份（.flxb v4）
+唯一便携备份实现位于 `src-tauri/src/services/portable.rs`，对应 2.0 `storage/` 12 表结构。它包含分类、订阅（含 `fetch_policy`）、文章（含 `source_guid`、`display_origin` 与 `published_at_ms` / `first_seen_at_ms` / `fetched_at_ms` Unix 毫秒）、去重正文、`article_aliases` 与便携设置；退订收藏继续保留。每份被引用的 `contents` 只导出一次。
 
-从任意 RSS/WebDAV/纯本地模式导出，包含订阅、分类、普通设置、读藏状态及可用的未读/收藏正文，也保留已退订来源的收藏。凭据、AI 服务配置与产物、机器身份与发送队列不进入便携文件；同步/便携可见范围由 `db/settings.rs` 定义（见[契约单点](contracts.md)的设置名与值域）。缺少的正文单独计数，不伪造完整正文。文件未做口令加密，属于用户私有资料。
+备份明确排除所有凭据、`ai_config`、AI 摘要与译文、AI 分段、远端 ID、同步游标、读藏队列、订阅 outbox 和墓碑。`autoStart` 与 `closePromptShown` 两个 device 设置在恢复时保留本机原值。若导出源库配置了完整的非敏感 RSS 连接信息，文件只携带协议、地址和用户名，恢复后写成待确认连接建议，用户仍须重新输入凭据。
 
-v4 按头、分类、源、文章及唯一内容记录逐块编码，验证每块与完整容器摘要；格式单点为 `local_sync/backup.rs`。RSS 来源收藏不套用 WebDAV 的本地源过滤；同一内容被多条文章或 primary/RSS 引用时只写一份。缺少已经引用的正文块是损坏，不能当作声明缺正文后继续成功。旧配置快照和旧便携 v3 明确拒绝，不自动迁移；备份保存正文及媒体引用，不承诺永久镜像所有图片/音频二进制。
+容器以 16 字节 `FLUXREADER-BK5\0\0` 开头，后接 `u32 LE` 长度前缀 JSON 块、块级 SHA-256，末尾以长度 0 的 Footer 帧携带整包摘要十六进制值。单块上限为 128 MiB，总记录数上限为 1,000,000。格式常量位于 `contract/meta.rs` 与 `contract/limits.rs`，实现收口于 `src-tauri/src/services/portable.rs`，拒绝旧 `.flxb` v4 与其他格式，不自动迁移。
 
-**容器与恢复写边界。** 容器自描述：`MAGIC = b"FLUXREADER-BK4\0\0"`、`BACKUP_FORMAT = 4`、块目标 `BLOCK_TARGET` 1 MiB、单块上限 `BLOCK_LIMIT` 128 MiB、行数上限 `ROW_LIMIT` 1_000_000，每块自带哈希、末段是整容器摘要。恢复的写边界在 `local_sync/backup.rs::clear_for_restore`，**同一事务**内完成四件事：① DELETE **32 张表**（清单从 `ai_segments` 到 `local_sync_body_receipts`，逐项唯一无重复）；② 清理 `settings`——活动连接与凭据键（`sync_protocol`/`greader_endpoint`/`greader_username`/`greader_password`/`miniflux_token`/`ai_config`/`pending_connection_config`/`config_sync_credentials`）、`local_sync_*` 与 `folder_tombstones*` 的 GLOB、`sync_last_disconnected_account_key`、端点自适应缓存 `endpoint_resolved`（由 `crate::endpoint_resolve::clear_cached_base` 删；换号后旧的端点缓存不得压制新账号的解析），并把 `sync_last_sync`/`sync_last_entry_id` 归零；③ 重新生成本机 actor，归零 `seq`/`lamport`/逻辑修订与 lane 计数；④ 推进同步代际、重置 Fever 历史与两类发现节流键，并清订阅墓碑（`db::clear_feed_tombstones`，清 `FEED_TOMBSTONE_KEY` 与 `FEED_TOMBSTONE_LEGACY_V1_KEY`；换号后旧墓碑不得压制新账号的订阅导入，这一步只在恢复/换号做，断开连接不调用）。`syncMode` 缺省回 `direct`，格式号与常量见[契约单点](contracts.md)的「便携备份格式」行；导出等待窗口的规则见下节「WebDAV 持续同步」的失败与退避说明。
+**恢复写边界。** 预览只读验证魔数、帧、块摘要、行数与整包摘要。恢复再次核对文件实际摘要必须匹配预览令牌，否则以 `stalePreview` 拒绝并保留原库。恢复由 `storage::writer::write_transaction` 在同一事务清空并重建 v3 业务数据，清除凭据、远端 ID、AI 产物、队列、游标与墓碑，保留 `autoStart` / `closePromptShown`，并验证外键。校验或写入失败时事务回滚；`storage_v3_e2e` 注入清表后的文章插入错误，逐项确认原分类、订阅、文章、设置和凭据保持原值。
 
-- **导出**：以 WAL 读快照为截止点，之后提交的前台写入不进入文件；目标文件以 `create_new` 打开，已有文件不会被覆盖。远端状态候选仍在折叠应用时先等其收敛（上限 300 秒），超时以“远端状态正在应用到本地，请稍后重试便携导出”失败。结果给出文件路径与收藏、缺正文数量。
-- **预览校验**：只读打开（Windows 上拒绝其他写入/删除共享），验证完整文件及正文引用，不修改资料库；取消选择或预览不恢复数据。
-- **确认后替换**：恢复必须携带与已审阅预览相同的摘要，校验与解析同一输入；数据在一个事务内替换，分类/源/文章新 ID 高于旧库持久高水位（含已删除行），本机同步身份重新生成。校验、文件变化或事务失败时原资料库保持可读，需重新预览。恢复会断开 RSS 与 WebDAV，AI 服务和全部凭据须重新输入；本机开机启动/关闭提示保留，非敏感 `syncMode` 偏好可恢复。
-- **退出拒绝**：应用退出过程中，导出、预览、恢复三个入口直接拒绝（“应用正在退出，备份未开始/预览未开始/恢复未开始”），不进入写路径。
-- **成功**：导出完成并同步文件后，目标是可预览、可恢复的完整 v4 备份。
-- **普通返回失败**：只有本次 `create_new` 成功创建的目标会参与清理；若它不是完整且可预览的 v4 文件，返回错误时会尝试删除该目标，但清理自身失败时仍可能残留。路径、权限或创建失败不会清理任何文件；已有目标因 `create_new` 被拒绝时内容保持原样。完整文件同步成功后若事务提交报错，仍保留可预览的 v4 文件。
-- **取消与同名拒绝**：文件选择取消发生在导出开始前，不创建目标。目标已存在时导出拒绝覆盖，不改变原文件。
-- **进程中止**：强制结束进程或断电时不能保证执行返回错误清理；目标可能留下不完整文件，因 `create_new` 同名重试会被拒绝。先通过预览确认文件状态，再自行选择处理方式；恢复失败只回滚本机数据事务，不动已有备份文件。
-
-恢复期间界面处于明确忙态，既有设置、AI 配置、读藏、封面上报和播放记录写入先结清，图片请求暂停且旧灯箱请求失效，新的用户编辑暂时不可用；提交与回滚语义见上。前端清除旧选择、阅读位置、正文/AI/播放缓存，回读设置、RSS/WebDAV 状态和新数据。
-
-“资料库恢复已完成，但界面刷新失败”表示数据事务已提交。此时只使用“重试界面刷新”，不会再次替换资料库。普通 WebDAV 后台数据刷新仍保留当前阅读成员和位置，不调用恢复专用的重建入口。
-
-## WebDAV 持续同步
-
-仅纯本地模式可以连接 WebDAV；RSS 同步服务与 WebDAV 不能同时成为读藏状态权威。同步范围、独立读藏合并方向与协议边界见[同步兼容矩阵](sync-compat-matrix.md)的纯本地 WebDAV 段；可选实时或定时同步（间隔 1–1440 分钟，由 `local_sync/runtime.rs` 校验），并可手动“现在同步”。
-
-“已配置连接”只说明已保存连接；“状态同步确认”“正文同步确认”分别显示后端的确认时间。本机待补正文数不是上传进度；待处理状态/待确认批次与下一重试时间分别显示。状态轮次完成不代表正文已全部到达。错误不会擦除当前可读资料，断开也保留本地数据。
-
-同步失败按 lane 记录：`localSyncPending` **不计失败**、固定 5 秒后重试（云端清单落后、状态仍在折叠、正文仍缺都归这一类）；其它失败按 `5·2^failures` 指数退避、封顶 900 秒。设置页的「下一重试时间」与该记录同源，口径见[契约单点](contracts.md)的「本地同步失败语义、退避与前台等待窗口」行。
-
-WebDAV 目录对象数、PROPFIND 响应 XML 的字节上限与解析结构预算、actor 目录与已知 actor 身份数量上限，其数值与口径见[契约单点](contracts.md)的「同步对象与响应预算」行。触及限制时本机资料仍保留，可断开后继续本机使用；重试或重连不会降低远端对象数量。若当前状态允许，用户可以另存便携备份，但容量错误本身不保证导出可立即完成。
-
-本地同步的线格式与对象命名（远端根 `.fluxreader-v3/`、清单名 `{:020}-{digest}.json`、`library.json` 的格式号与必需能力集、两处同名常量 `MAX_FIELDS`）见[契约单点](contracts.md)的「本地同步线格式与对象命名」行。三个格式号互不相同，改动前先核对：`library.json` 的 `format` 为 3、fast 意图批的 `format` 为 2、本页的便携容器为 v4。
-
-远端物理删除当前关闭，容量与远端空间治理的缺口见 [roadmap](roadmap.md#sync-correctness)。正文保留的判定与释放见[契约单点](contracts.md)的「正文保留与释放（本机）」行（本机保留期 0 为永久、上限 3650 天，未读/收藏、队项与实际 hold 继续保护）。本页只保留与备份相关的边界：SQLite 故障快照保留本机年龄，便携格式不传年龄，恢复按本机时间重新开始。
-
-旧 Gist、GitHub 同步授权与手动配置快照前后端已退役。GitHub Releases 更新检查仍保留。
+文件没有口令加密，属于用户私有资料。备份保存文章中已有的封面、附件引用和正文图片元数据，不包含图片或音频二进制文件。
 
 ## 本机故障快照（高级）
 
-设置 → 关于 → **本机故障恢复（高级）** 中保留“创建数据库备份”。它生成当前数据库的完整 SQLite 快照，包含正文、同步队列、AI 缓存和 DPAPI 密文凭据，只适合当前 Windows 用户的本机故障恢复，不作为换机入口。
+设置 → 关于 → **本机故障恢复（高级）** 中的“创建数据库备份”生成完整 SQLite 快照，包含正文、同步队列、AI 缓存和 DPAPI 密文凭据，只用于当前 Windows 用户的本机故障恢复，不作为换机入口。
 
-快照使用 `VACUUM INTO` 读取 WAL 中已提交数据，生成自包含文件，校验后交付。位置为 `%APPDATA%\com.fluxreader.app\backups\`；手动快照不自动清理。历史迁移/配置镜像文件按其原规则保留，新数据空间不再执行旧升级和镜像配置流程。决定与历史证据见[数据库快照决定](../.agents/archive/legacy-workflow/notes/implemented/architecture/2026-11-05-数据库快照与恢复边界.md)。
+快照使用 SQLite 一致性备份机制读取已提交数据，位置为 `%APPDATA%\com.fluxreader.app\backups\`。手动快照不自动清理。应用外恢复时先完全退出 FluxReader 与托盘，保留当前现场，再放回快照及其匹配的数据库路径后启动验证。跨 Windows 用户或机器不能复用 DPAPI 凭据。
 
-本机快照的恢复仍在应用外进行：完全退出 FluxReader 和托盘，保留当前现场后将选定自包含快照复制为 `fluxreader-v2.db`，并移除同目录当前 `fluxreader-v2.db-wal` / `fluxreader-v2.db-shm` 旁文件，再启动验证。跨 Windows 用户/机器不能复用 DPAPI 凭据；便携换机请使用上面的 `.flxb` 流程。
-
-不能分别复制运行中的主库/WAL/SHM 来冒充一致快照，也不能以文件哈希或 `quick_check` 代替恢复后的功能验证。真实原生选择器、跨机器与断电恢复需各自环境证据。
+真实原生文件选择器、跨机器恢复与断电恢复仍需各自环境验证，验收追踪见 [.agents/specs/current-spec.md](../.agents/specs/current-spec.md)。

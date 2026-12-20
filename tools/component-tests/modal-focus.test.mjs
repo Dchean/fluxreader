@@ -14,9 +14,9 @@ import { componentTest, mount, flush, waitFor, resetStore, useAppStore } from '.
 import { installBackend, seedFromRows, mkRow, clearInvokeCalls } from './fixtures.mjs';
 
 const ROWS = [
-  mkRow({ id: 101, title: 'A1', published_at: '2026-10-01T10:00:00Z' }),
-  mkRow({ id: 102, title: 'A2', published_at: '2026-10-02T10:00:00Z' }),
-  mkRow({ id: 103, title: 'A3', published_at: '2026-10-03T10:00:00Z' }),
+  mkRow({ id: 101, title: 'A1', publishedAt: '2026-10-01T10:00:00Z' }),
+  mkRow({ id: 102, title: 'A2', publishedAt: '2026-10-02T10:00:00Z' }),
+  mkRow({ id: 103, title: 'A3', publishedAt: '2026-10-03T10:00:00Z' }),
 ];
 
 /** 在元素上派发 Tab 键（React 合成事件走冒泡）。返回事件以便断言 defaultPrevented。 */
@@ -48,9 +48,9 @@ componentTest('W4 模态焦点陷阱：CloseAskDialog 打开移入/边界回绕/
   await flush(2);
 
   /* dialog 语义（W4 第 3 项）：role + aria-modal + aria-label */
-  const card = entry.container.querySelector('.modal-overlay.open .modal-card');
+  const card = document.body.querySelector('[data-layer="closeAsk"][data-overlay-open="true"] [role="dialog"]');
   assert.ok(card, '浮层卡真实渲染');
-  assert.equal(card.getAttribute('role'), 'dialog', 'ModalOverlay 容器应带 role="dialog"');
+  assert.equal(card.getAttribute('role'), 'dialog', 'Modal 容器应带 role="dialog"');
   assert.equal(card.getAttribute('aria-modal'), 'true', '应带 aria-modal="true"');
   assert.equal(card.getAttribute('aria-label'), '关闭 FluxReader', 'aria-label 应为面板标题');
 
@@ -107,12 +107,14 @@ componentTest('W4 模态焦点陷阱：ConfirmDialog 同契约（role/aria-label
   await act(async () => { trigger.click(); });
   await flush(2);
 
-  /* ConfirmDialog portal 挂 body；role="dialog" + aria-modal + aria-label=标题 */
-  const dialog = document.body.querySelector('.confirm-overlay .confirm-dialog');
+  /* ConfirmDialog portal 挂 body；role="dialog" + aria-modal + aria-labelledby=标题 */
+  const dialog = document.body.querySelector('[data-layer="confirm"][data-overlay-open="true"] [role="dialog"]');
   assert.ok(dialog, '确认弹窗真实渲染（portal）');
   assert.equal(dialog.getAttribute('role'), 'dialog', 'ConfirmDialog 面板应带 role="dialog"');
   assert.equal(dialog.getAttribute('aria-modal'), 'true', '应带 aria-modal="true"');
-  assert.ok(dialog.getAttribute('aria-label'), 'aria-label 应为确认标题');
+  const labelId = dialog.getAttribute('aria-labelledby');
+  assert.ok(dialog.getAttribute('aria-label') || (labelId && document.getElementById(labelId)?.textContent),
+    '确认弹窗应具备有效可访问标题');
 
   assert.equal(document.activeElement, dialog, '打开后焦点应移入确认面板');
 
@@ -126,15 +128,15 @@ componentTest('W4 模态焦点陷阱：ConfirmDialog 同契约（role/aria-label
   assert.equal(document.activeElement, first, '末元素 Tab 应回绕到首个按钮');
 });
 
-componentTest('ModalOverlay：空面板 Tab 留在容器，portal 控件 Tab 交还控件自身', { timeout: 40000 }, async () => {
+componentTest('Modal：空面板 Tab 留在容器，portal 控件 Tab 交还控件自身', { timeout: 40000 }, async () => {
   installBackend();
   resetStore();
   const { createElement, act } = await import('react');
   const { createPortal } = await import('react-dom');
-  const { ModalOverlay } = await import('../../src/components/primitives.tsx');
-  const entry = await mount(createElement(ModalOverlay, { open: true, ariaLabel: '焦点测试面板', onClose() {} },
+  const { Modal } = await import('../../src/ui/index.ts');
+  await mount(createElement(Modal, { open: true, headless: true, ariaLabel: '焦点测试面板', onClose() {} },
     createPortal(createElement('button', { id: 'focus-portal-control' }, '浮层下拉控件'), document.body)));
-  const panel = entry.container.querySelector('[role="dialog"]');
+  const panel = document.body.querySelector('[role="dialog"]');
   assert.ok(panel && document.activeElement === panel, '面板打开后焦点在容器');
   assert.equal(panel.querySelectorAll('button, input, [tabindex]').length, 0, '面板 DOM 内没有可聚焦后代');
   for (const shift of [false, true]) {

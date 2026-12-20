@@ -6,7 +6,8 @@ mod common;
 mod mock_greader;
 
 use app_lib::sync::runtime::{self, RuntimeResult};
-use app_lib::{db, diagnostics, ingestion, sync};
+use app_lib::{diagnostics, ingestion, sync};
+use common::v3_harness as db;
 use mock_greader::MockGReader;
 use std::sync::Arc;
 

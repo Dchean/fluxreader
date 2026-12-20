@@ -13,8 +13,8 @@
 mod common;
 mod mock_greader;
 
-use app_lib::db;
 use app_lib::sync;
+use common::v3_harness as db;
 use mock_greader::MockGReader;
 
 #[tokio::test]
@@ -207,15 +207,15 @@ async fn miniflux_sync_end_to_end() {
 
     let ingested: Option<(String, String)> = conn
         .query_row(
-            "SELECT title, source FROM articles WHERE url = 'http://127.0.0.1:8765/new-fallback-entry'",
+            "SELECT title, first_source FROM articles WHERE url = 'http://127.0.0.1:8765/new-fallback-entry'",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .ok();
     let fb = ingested.expect("remote entry on a bound feed must be ingested");
     assert_eq!(
-        fb.1, "miniflux",
-        "bound-feed remote entry must be stored with source='miniflux'"
+        fb.1, "remote",
+        "bound-feed remote entry must be stored with first_source='remote'"
     );
     assert!(fb.0.contains("Fallback"));
 
@@ -479,20 +479,22 @@ async fn remote_unsubscribe_keeps_feed_with_pending_queue_item() {
             feed_id_by_url(&conn, "http://example.com/remote-only.xml").is_some(),
             "remote-only feed pulled to local"
         );
-        // 模拟「本地刚改名、尚未推送」：入队一条该 URL 的变更
-        db::enqueue_sync(
+        // 模拟「本地刚改名、尚未推送」：v3 统一经 subscription_outbox 承载订阅写回
+        let ctx = app_lib::sync::current_account(&conn)
+            .unwrap()
+            .expect("configured account");
+        db::enqueue_subscribe(
             &conn,
+            ctx.generation,
+            &ctx.key,
+            "http://example.com/remote-only.xml",
+            Some("改名未推送"),
             None,
-            Some("http://example.com/remote-only.xml"),
-            "add_feed",
-            Some(r#"{"title":"改名未推送"}"#),
         )
         .unwrap();
     }
 
-    // 服务端退订该源，并让本轮的 push 失败 —— 队项因此保留在 sync_queue
-    // （feeds_phase 先 push 再 pull；push 成功会把队项 prune 掉，那样 pending
-    //  保护就无从验证。注入失败正是「本地变更尚未回传」的真实形态。）
+    // 服务端退订该源，并让本轮的 push 失败 —— 队项因此保留在 subscription_outbox
     server.remove_remote_subscription("feed/11");
     server.set_fail_quick_add(true);
     let report = sync::feeds_phase(&db, &http)
@@ -504,7 +506,7 @@ async fn remote_unsubscribe_keeps_feed_with_pending_queue_item() {
     // 前置：队项确实还在（否则本用例没有验证到保护逻辑）
     let queued: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM sync_queue WHERE feed_url = ?1",
+            "SELECT COUNT(*) FROM subscription_outbox WHERE feed_url = ?1 AND status IN ('pending', 'retry_wait')",
             rusqlite::params!["http://example.com/remote-only.xml"],
             |r| r.get(0),
         )
@@ -602,7 +604,7 @@ async fn remote_unsubscribe_keeps_feed_with_article_scoped_pending() {
         let n: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sync_queue
-                 WHERE article_id = ?1 AND action = 'star' AND feed_url IS NULL",
+                 WHERE article_id = ?1 AND field = 'star' AND desired_state = 1",
                 rusqlite::params![article_id],
                 |r| r.get(0),
             )
@@ -635,7 +637,7 @@ async fn remote_unsubscribe_keeps_feed_with_article_scoped_pending() {
     assert_eq!(article_alive, 1, "its article must survive too");
     let still_queued: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM sync_queue WHERE article_id = ?1 AND action = 'star'",
+            "SELECT COUNT(*) FROM sync_queue WHERE article_id = ?1 AND field = 'star' AND desired_state = 1",
             rusqlite::params![article_id],
             |r| r.get(0),
         )
