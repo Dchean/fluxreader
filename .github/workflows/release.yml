@@ -22,6 +22,7 @@ jobs:
     outputs:
       tag: ${{ steps.validate.outputs.tag }}
       version: ${{ steps.validate.outputs.version }}
+      channel: ${{ steps.validate.outputs.channel }}
       sha: ${{ steps.validate.outputs.sha }}
       body_b64: ${{ steps.validate.outputs.body_b64 }}
     steps:
@@ -34,7 +35,7 @@ jobs:
           node-version-file: .node-version
 
       # tag 附注保持数据形态，不拼进 shell；检查在依赖安装和构建前完成。
-      - name: Validate annotated tag, main ancestry and all version files
+      - name: Validate annotated tag, channel ancestry and all version files
         id: validate
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -55,6 +56,7 @@ jobs:
     env:
       RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
       RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
+      RELEASE_CHANNEL: ${{ needs.preflight.outputs.channel }}
       RELEASE_SHA: ${{ needs.preflight.outputs.sha }}
       RELEASE_BODY_B64: ${{ needs.preflight.outputs.body_b64 }}
     steps:

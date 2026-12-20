@@ -1,29 +1,34 @@
 # 发布流程与说明文案
 
-## 分支与发布
+## 分支与双通道发布（Beta / Stable）
 
-`dev` 承接调整，提交推送并验证后常规合并进 `main`；版本 bump 与发布 tag 在 `main`。两个分支项目内容同源。安装包为 Windows x64 `setup.exe` 与 `.msi`，发布在 [Releases](https://github.com/Dchean/fluxreader/releases)。
+`dev` 承接调整与 **Beta 预发布**，测试稳定后常规合并进 `main` 进行 **Stable 正式发布**；两个分支项目内容同源。安装包为 Windows x64 `setup.exe` 与 `.msi`，发布在 [Releases](https://github.com/Dchean/fluxreader/releases)。
+
+| 通道 | 归属分支 | Annotated Tag 格式 | 项目 5 个版本文件 | GitHub Release 属性 | 是否更新 `/releases/latest` |
+| --- | --- | --- | --- | --- | --- |
+| **Beta** | `dev` | `vX.Y.Z-beta.N`（`N ≥ 1`） | `X.Y.Z`（纯数字三段式） | `prerelease: true`（Pre-release） | 否（不影响正式用户更新检查） |
+| **Stable** | `main` | `vX.Y.Z` | `X.Y.Z` | `prerelease: false`（Latest） | 是（开放全量应用内更新检查） |
 
 发布顺序：
 
-1. 在 `tmp/release-notes-vX.Y.Z.md` 起草附注，只写本版真实用户变化。
-2. 在 `main` 做独立版本 bump 提交，推送并等待该 SHA 的 CI 通过。
-3. 以 main tip 的 bump 提交创建 annotated tag：`git tag -a vX.Y.Z <bump提交> -F <附注文件>`，再推送 tag。
-4. Release 工作流先核对 tag、main 归属与版本文件，再调用该提交的完整 `ci.yml`。全部通过后才构建 Windows x64 安装包，上传草稿并验证内容，最后公开 Release。
+1. 在 `tmp/release-notes-<tag>.md` 起草附注，只写本版真实用户变化。
+2. 若目标分支版本号尚未对齐 `X.Y.Z`，做独立版本 bump 提交（`chore(release): 升级版本号至 X.Y.Z`），推送并等待该 SHA 的 CI 全部通过（Beta 在 `dev`；Stable 先将已测稳的 `dev` 合入 `main`，若版本已为 `X.Y.Z` 可直接复用，否则在 `main` 提交版本 bump）。
+3. 以目标分支 tip 提交创建 annotated tag：`git tag -a <tag> <目标提交> -F <附注文件>`，再推送 tag。
+4. Release 工作流先核对 tag、通道分支归属（`Stable → main`、`Beta → dev`）与全部版本文件，再调用该提交的完整 `ci.yml`。全部通过后才构建 Windows x64 安装包，上传草稿并验证内容，最后按通道属性公开为正式版或 Pre-release。
 
 `ci.yml` 对 main/dev push、面向 main 的 PR 及 `workflow_call` 触发。`v*` tag 只触发 `release.yml`，由它调用同一提交的 `ci.yml`（不另起重复 CI、不轮询历史成功记录），保留 frontend、Windows Edge 布局和 Windows Rust 三个 job 的全部门禁，任一失败或超时都阻止构建发布。发布前仍须满足 [AGENTS.md](../AGENTS.md) 的审计与验证要求；本文件不是执行发布的授权。
 
-发布只接受稳定 `vX.Y.Z` annotated tag，附注非空、直接指向本次 workflow SHA，且该提交可达于远端 main。tag 版本必须与 `package.json`、`package-lock.json` 的根与本包版本、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 和 `Cargo.lock` 的 app 包版本一致。CI 与构建都检出固定 SHA；构建前和公开前复核 tag，防止等待期间 tag 被改指。流程仍要求创建 tag 时指向 main tip；可达性检查允许 main 后来前进时恢复尚未公开的草稿。
+发布仅接受两种 annotated tag：Stable 通道 `vX.Y.Z`（提交必须可达于远端 `main`）与 Beta 通道 `vX.Y.Z-beta.N`（`N` 为不带前导零的正整数，提交必须可达于远端 `dev`）；其余后缀（如 `-rc.1`、`-beta.0`、`+build`）一律拒绝。附注必须非空且直接指向本次 workflow SHA。因 Windows WiX MSI 仅接受纯数字 `X.Y.Z` 版本号，两通道均校验 5 个版本文件 6 处值等于基础版本号 `X.Y.Z`（`package.json`、`package-lock.json` 的根与本包、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 和 `src-tauri/Cargo.lock` 的 `app` 包）；因此同号 Beta（`vX.Y.Z-beta.N`）与正式版（`vX.Y.Z`）客户端内部 `appVersion` 均为 `X.Y.Z`——Beta 用户升级至同号正式版请从 Releases 页手动覆盖安装，后续发布更高正式版（`> X.Y.Z`）时应用内「检查更新」自动恢复升级提示。CI 与构建都检出固定 SHA；构建前和公开前复核 tag、通道与版本，防止等待期间被改指。流程仍要求创建 tag 时指向对应分支 tip；可达性检查允许目标分支后来前进时恢复尚未公开的草稿。
 
 tag 逐版推送，等本版完成后再推下一版；Release 用全局并发组且不取消运行中的发布，但 GitHub 默认只保留一个等待中的 run，不是无限发布队列。
 
-main bump 后 dev 版本短暂落后是分支内容一致约定的临时例外。下一次 dev 开发前将 main 合回 dev，使版本文件重新对齐。
+`main` 版本 bump 后若 `dev` 短暂落后，下一次 `dev` 开发前将 `main` 合回 `dev` 对齐版本文件；反之在 `dev` 测试 `X.Y.Z` Beta 期间 `main` 保持上一正式版本属于双通道分流的正常隔离态。
 
-发布脚本本体是 `tools/release/release-lib.mjs`，四个子命令与 `release.yml` 的 job/step 一一对应：`preflight` ↔ `preflight` job 的「Validate annotated tag, main ancestry and all version files」；`validate-checkout` ↔ `build` job 的「Recheck fixed checkout and tag before building」；`validate-artifacts` ↔ `build` job 的「Validate installer names, versions and contents」；`publish` ↔ `build` job 的「Upload, verify and publish draft release」。`validateProjectVersions` 校验 5 个文件 6 个值：`package.json`、`package-lock.json` 的根与本包各算一值、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`Cargo.lock` 的 app 包。产物名必须匹配 `^FluxReader_{ver}_x64-setup\.exe$` 与 `^FluxReader_{ver}_x64(?:_[A-Za-z0-9.-]+)?\.msi$`（msi 允许语言后缀）。它们只跑在 tag ref 上，**不是 npm 门禁**；自身回归是 `node --test tools/release/release.test.mjs`。
+发布脚本本体是 `tools/release/release-lib.mjs`，四个子命令与 `release.yml` 的 job/step 一一对应：`preflight` ↔ `preflight` job 的「Validate annotated tag, channel ancestry and all version files」（输出 `tag`/`version`/`channel`/`sha`/`body_b64`）；`validate-checkout` ↔ `release` job 的「Recheck fixed checkout and tag before building」（连同 `RELEASE_CHANNEL` 一并复核）；`validate-artifacts` ↔ `release` job 的「Validate installer names, versions and contents」；`publish` ↔ `release` job 的「Upload, verify and publish draft release」（按 `parseReleaseTag(tag)` 强绑定 `prerelease` 标志，禁外部误降级）。`validateProjectVersions` 校验 5 个文件 6 个值：`package.json`、`package-lock.json` 的根与本包各算一值、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 的 `app` 包。产物名必须匹配 `^FluxReader_{ver}_x64-setup\.exe$` 与 `^FluxReader_{ver}_x64(?:_[A-Za-z0-9.-]+)?\.msi$`（msi 允许语言后缀）。它们只跑在 tag ref 上，**不是 npm 门禁**；自身回归是 `node --test tools/release/release.test.mjs`。
 
 ## 说明来源与格式
 
-新版本 Release 正文以 annotated tag 附注为唯一来源。工作流通过 GitHub API 读取 tag 对象 `message` 并原样传递；轻量 tag 或空附注会失败。附注作为数据编码传递，不插进 shell 命令。手动重试同样只能在 tag ref 上运行：`gh workflow run release.yml --ref vX.Y.Z`；在分支上手动运行会失败。
+新版本 Release 正文以 annotated tag 附注为唯一来源。工作流通过 GitHub API 读取 tag 对象 `message` 并原样传递；轻量 tag 或空附注会失败。附注作为数据编码传递，不插进 shell 命令。手动重试同样只能在 tag ref 上运行：`gh workflow run release.yml --ref <tag>`（如 `v0.19.1` 或 `v0.19.1-beta.1`）；在分支上手动运行会失败。
 
 ```text
 FluxReader vX.Y.Z

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   GitHubApi, ReleaseError, decodeBody, encodeBody, hashBytes,
-  parseStableTag, publishRelease, readTagAnnotation, validateBuildArtifacts,
+  parseReleaseTag, parseStableTag, publishRelease, readTagAnnotation, validateBuildArtifacts,
   validateCommitIdentity, validateProjectVersions, validateTagRef, verifyAssets,
 } from './release-lib.mjs';
 
@@ -346,7 +346,88 @@ test('workflow wiring keeps complete CI before build and never passes release in
   assert.doesNotMatch(ci, /\n\s+tags:/);
   assert.match(release, /needs: \[preflight, ci\]/);
   assert.match(release, /uses: \.\/\.github\/workflows\/ci\.yml/);
+  assert.match(release, /channel: \$\{\{ steps\.validate\.outputs\.channel \}\}/);
+  assert.match(release, /RELEASE_CHANNEL: \$\{\{ needs\.preflight\.outputs\.channel \}\}/);
   assert.doesNotMatch(release, /^\s+(tagName|releaseName|releaseId|releaseDraft):/m);
   for (const command of ['npm run lint', 'npm run build', 'npm run test:frontend', 'npm run test:components', 'npm run test:ui-layout', 'cargo fmt', 'cargo check', 'cargo clippy', 'cargo test']) assert.ok(ci.includes(command), command);
   assert.equal(readFileSync(new URL('../../.node-version', import.meta.url), 'utf8').trim(), '24');
+});
+
+test('dual-channel tag parsing routes stable to main and beta to dev while rejecting malformed suffixes', () => {
+  assert.deepEqual(parseReleaseTag('v1.2.3'), {
+    tag: 'v1.2.3',
+    version: '1.2.3',
+    channel: 'stable',
+    targetBranch: 'main',
+    prerelease: false,
+  });
+  assert.deepEqual(parseReleaseTag('v1.2.3-beta.1'), {
+    tag: 'v1.2.3-beta.1',
+    version: '1.2.3',
+    channel: 'beta',
+    targetBranch: 'dev',
+    prerelease: true,
+  });
+  assert.equal(validateTagRef({ ref: 'refs/tags/v1.2.3-beta.1', tag: 'v1.2.3-beta.1', sha }), '1.2.3');
+  assert.throws(() => parseStableTag('v1.2.3-beta.1'), /stable vX\.Y\.Z/);
+  for (const badTag of ['main', 'v1.2', 'v01.2.3', 'v1.2.3-beta', 'v1.2.3-beta.0', 'v1.2.3-beta.01', 'v1.2.3-rc.1', 'v1.2.3+build', 'v1.2.3-beta.1\n']) {
+    assert.throws(() => parseReleaseTag(badTag), /vX\.Y\.Z/);
+  }
+});
+
+test('beta tag ancestry enforces dev branch while stable tag ancestry enforces main branch', async () => {
+  const betaTag = `v${version}-beta.1`;
+  const comparedBranches = [];
+  const devClient = tagClient({
+    compare: async (_repo, base) => {
+      comparedBranches.push(base);
+      return { status: base === 'dev' ? 'identical' : 'ahead' };
+    },
+  });
+  assert.equal((await readTagAnnotation(devClient, { repo: 'o/r', tag: betaTag, sha })).message, body);
+  assert.deepEqual(comparedBranches, ['dev']);
+  await assert.rejects(
+    readTagAnnotation(devClient, { repo: 'o/r', tag, sha }),
+    /not reachable from main/,
+  );
+
+  const nonDevClient = tagClient({ compare: async () => ({ status: 'ahead' }) });
+  await assert.rejects(
+    readTagAnnotation(nonDevClient, { repo: 'o/r', tag: betaTag, sha }),
+    /not reachable from dev/,
+  );
+});
+
+test('beta release publishes as prerelease with draft recovery and rejects mismatched prerelease flags', async (t) => {
+  const f = fixture(t);
+  const betaTag = `v${version}-beta.1`;
+  const client = releaseClient();
+  const release = await publishRelease({ client, repo: 'o/r', tag: betaTag, sha, body, artifacts: artifacts(f) });
+  assert.equal(release.draft, false);
+  assert.equal(release.prerelease, true);
+  assert.equal(release.name, `FluxReader ${betaTag}`);
+
+  const recoveryClient = releaseClient({
+    draft: {
+      id: 1,
+      tag_name: betaTag,
+      draft: true,
+      prerelease: false,
+      upload_url: 'https://uploads.github.com/repos/o/r/releases/1/assets{?name,label}',
+      assets: [{ id: 1, name: `FluxReader_${version}_x64-setup.exe`, state: 'uploaded' }],
+    },
+  });
+  const recovered = await publishRelease({ client: recoveryClient, repo: 'o/r', tag: betaTag, sha, body, artifacts: artifacts(f), prerelease: true });
+  assert.equal(recovered.prerelease, true);
+  assert.equal(recoveryClient.writes[0].payload.prerelease, true);
+  assert.equal(Object.hasOwn(recoveryClient.writes[0].payload, 'draft'), false);
+
+  await assert.rejects(
+    publishRelease({ client: releaseClient(), repo: 'o/r', tag: betaTag, sha, body, artifacts: artifacts(f), prerelease: false }),
+    /Channel prerelease mismatch/,
+  );
+  await assert.rejects(
+    publishRelease({ client: releaseClient(), repo: 'o/r', tag, sha, body, artifacts: artifacts(f), prerelease: true }),
+    /Channel prerelease mismatch/,
+  );
 });

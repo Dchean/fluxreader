@@ -4,7 +4,7 @@
 
 ## 一、目标与已拍板共识
 
-- **产品定位**：本地优先、架构简洁、高性能的 Windows 桌面 RSS 阅读客户端（Tauri 2 + React 19 + TypeScript + Zustand + Rust + SQLite），目标版本 `0.20.0` / 2.0 数据格式代际（`fluxreader-v3.db`）。
+- **产品定位**：本地优先、架构简洁、高性能的 Windows 桌面 RSS 阅读客户端（Tauri 2 + React 19 + TypeScript + Zustand + Rust + SQLite），采用 2.0 数据格式代际（`fluxreader-v3.db`），先行在 `dev` 通过 Beta 通道（`v0.19.1-beta.1`）供本机安装验收，稳定后再合入 `main` 发正式版。
 - **已拍板核心共识**：
   1. **清退 WebDAV 持续同步**：物理移除 [历史] `src-tauri/src/local_sync/`、[历史] `src-tauri/src/webdav_transport.rs` 与 [历史] `src/components/settings/LocalSyncSection.tsx`；保留「纯本地直连阅读 + Google Reader / Fever 双向同步 + 本机定时快照 + 单文件 `.flxb` v5 便携换机备份 + OPML 导入导出」。
   2. **彻底清零旧数据兼容**：完全不考虑旧 SQLite（`fluxreader.db` / `fluxreader-v2.db`）、旧便携包（`.flxb` v4）及旧明文凭据的向下兼容与自动迁移；坏结构与旧格式只读拒绝，不留兼容垫片。

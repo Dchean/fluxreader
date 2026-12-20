@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 
 const DEFAULT_API_URL = 'https://api.github.com';
-const RELEASE_TAG_RE = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const STABLE_TAG_RE = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const BETA_TAG_RE = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-beta\.([1-9]\d*)$/;
 const APP_NAME = 'FluxReader';
 
 // Note: tag 来源、精确提交门禁及草稿验包后公开的边界，见
@@ -24,12 +25,41 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+export function parseReleaseTag(tag) {
+  const stable = STABLE_TAG_RE.exec(tag ?? '');
+  if (stable && stable[0] === tag) {
+    return {
+      tag,
+      version: stable.slice(1, 4).join('.'),
+      channel: 'stable',
+      targetBranch: 'main',
+      prerelease: false,
+    };
+  }
+  const beta = BETA_TAG_RE.exec(tag ?? '');
+  if (beta && beta[0] === tag) {
+    return {
+      tag,
+      version: beta.slice(1, 4).join('.'),
+      channel: 'beta',
+      targetBranch: 'dev',
+      prerelease: true,
+    };
+  }
+  throw new ReleaseError(`Tag must be vX.Y.Z (stable) or vX.Y.Z-beta.N (beta): ${tag || '(empty)'}`);
+}
+
 export function parseStableTag(tag) {
-  const match = RELEASE_TAG_RE.exec(tag ?? '');
-  if (!match || match[0] !== tag) {
+  let parsed;
+  try {
+    parsed = parseReleaseTag(tag);
+  } catch {
     throw new ReleaseError(`Tag must be a stable vX.Y.Z version: ${tag || '(empty)'}`);
   }
-  return match.slice(1).join('.');
+  if (parsed.channel !== 'stable') {
+    throw new ReleaseError(`Tag must be a stable vX.Y.Z version: ${tag || '(empty)'}`);
+  }
+  return parsed.version;
 }
 
 export function validateTagRef({ ref, tag, sha }) {
@@ -42,7 +72,7 @@ export function validateTagRef({ ref, tag, sha }) {
   if (!sha || !/^[0-9a-f]{40}$/i.test(sha)) {
     throw new ReleaseError(`Invalid tagged commit SHA: ${sha || '(empty)'}`);
   }
-  return parseStableTag(tag);
+  return parseReleaseTag(tag).version;
 }
 
 export function validateCommitIdentity({ expectedSha, workflowSha, checkedOutSha }) {
@@ -297,6 +327,7 @@ export class GitHubApi {
 }
 
 export async function readTagAnnotation(client, { repo, tag, sha }) {
+  const { targetBranch } = parseReleaseTag(tag);
   const ref = await client.getTagRef(repo, tag);
   if (ref?.object?.type !== 'tag') throw new ReleaseError(`Tag ${tag} is lightweight; an annotated tag is required`);
   const tagObject = await client.getTagObject(repo, ref.object.sha);
@@ -305,9 +336,9 @@ export async function readTagAnnotation(client, { repo, tag, sha }) {
   }
   const message = typeof tagObject.message === 'string' ? tagObject.message : '';
   if (!message.trim()) throw new ReleaseError(`Tag ${tag} has an empty annotation`);
-  const compare = await client.compare(repo, 'main', sha);
+  const compare = await client.compare(repo, targetBranch, sha);
   if (!['behind', 'identical'].includes(compare?.status)) {
-    throw new ReleaseError(`Tagged commit ${sha} is not reachable from main (status ${compare?.status || 'unknown'})`);
+    throw new ReleaseError(`Tagged commit ${sha} is not reachable from ${targetBranch} (status ${compare?.status || 'unknown'})`);
   }
   return { message, tagObject };
 }
@@ -359,7 +390,11 @@ export async function verifyAssets(client, { repo, releaseId, artifacts }) {
   return verified;
 }
 
-export async function publishRelease({ client, repo, tag, sha, body, artifacts, appName = APP_NAME, beforePublish = async () => {} }) {
+export async function publishRelease({ client, repo, tag, sha, body, artifacts, appName = APP_NAME, prerelease, beforePublish = async () => {} }) {
+  const { prerelease: expectedPrerelease } = parseReleaseTag(tag);
+  if (prerelease !== undefined && prerelease !== expectedPrerelease) {
+    throw new ReleaseError(`Channel prerelease mismatch for ${tag}: expected ${expectedPrerelease}, got ${prerelease}`);
+  }
   if (!Array.isArray(artifacts) || artifacts.length !== 2) throw new ReleaseError('Exactly the validated exe and msi artifacts are required');
   const published = await client.getPublishedRelease(repo, tag);
   if (published && published.draft !== true) throw new ReleaseError(`Release ${tag} is already published; refusing to rewrite it`);
@@ -378,14 +413,14 @@ export async function publishRelease({ client, repo, tag, sha, body, artifacts, 
       name: `${appName} ${tag}`,
       body,
       draft: true,
-      prerelease: false,
+      prerelease: expectedPrerelease,
     });
     validateDraftRelease(release, { releaseId: release?.id, tag });
   } else {
     const releaseId = release.id;
     await requireCurrentDraft(client, { repo, releaseId, tag });
     // A recovery write must never turn a release published by another client back into a draft.
-    release = await client.updateRelease(repo, releaseId, { name: `${appName} ${tag}`, body, prerelease: false });
+    release = await client.updateRelease(repo, releaseId, { name: `${appName} ${tag}`, body, prerelease: expectedPrerelease });
     validateDraftRelease(release, { releaseId, tag });
   }
 
@@ -413,13 +448,13 @@ export async function publishRelease({ client, repo, tag, sha, body, artifacts, 
   await requireCurrentDraft(client, { repo, releaseId, tag });
 
   try {
-    await client.updateRelease(repo, releaseId, { name: `${appName} ${tag}`, body, draft: false, prerelease: false });
+    await client.updateRelease(repo, releaseId, { name: `${appName} ${tag}`, body, draft: false, prerelease: expectedPrerelease });
   } catch (error) {
     throw new ReleaseError(`Publishing ${tag} did not return success; inspect its current state before retrying. ${error.message}`);
   }
   const finalRelease = await client.getPublishedRelease(repo, tag);
   if (!finalRelease || finalRelease.id !== releaseId || finalRelease.draft !== false
-      || finalRelease.prerelease !== false || finalRelease.tag_name !== tag || finalRelease.name !== `${appName} ${tag}` || finalRelease.body !== body) {
+      || finalRelease.prerelease !== expectedPrerelease || finalRelease.tag_name !== tag || finalRelease.name !== `${appName} ${tag}` || finalRelease.body !== body) {
     throw new ReleaseError(`Published release ${tag} failed final verification`);
   }
   await verifyAssets(client, { repo, releaseId: finalRelease.id, artifacts });
@@ -442,6 +477,7 @@ async function commandPreflight() {
   const tag = env('GITHUB_REF_NAME');
   const sha = env('GITHUB_SHA').toLowerCase();
   const version = validateTagRef({ ref: env('GITHUB_REF'), tag, sha });
+  const { channel } = parseReleaseTag(tag);
   const root = process.env.GITHUB_WORKSPACE || process.cwd();
   const checkedOutSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
   validateCommitIdentity({ expectedSha: sha, workflowSha: sha, checkedOutSha });
@@ -450,23 +486,33 @@ async function commandPreflight() {
   const { message } = await readTagAnnotation(client, { repo: env('GITHUB_REPOSITORY'), tag, sha });
   output('tag', tag);
   output('version', version);
+  output('channel', channel);
   output('sha', sha);
   output('body_b64', encodeBody(message));
-  console.log(`Preflight passed for ${tag} (${sha})`);
+  console.log(`Preflight passed for ${tag} [${channel}] (${sha})`);
 }
 
 async function validateReleaseIdentity(client) {
   const tag = env('RELEASE_TAG');
-  const sha = env('RELEASE_SHA');
+  const sha = env('RELEASE_SHA').toLowerCase();
+  const expectedVersion = env('RELEASE_VERSION');
+  const expectedChannel = env('RELEASE_CHANNEL');
   const repo = env('GITHUB_REPOSITORY');
   const root = process.env.GITHUB_WORKSPACE || process.cwd();
   const checkedOutSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
-  validateCommitIdentity({ expectedSha: sha, workflowSha: env('GITHUB_SHA'), checkedOutSha });
+  validateCommitIdentity({ expectedSha: sha, workflowSha: env('GITHUB_SHA').toLowerCase(), checkedOutSha });
   const version = validateTagRef({ ref: env('GITHUB_REF'), tag, sha });
+  const { channel, prerelease } = parseReleaseTag(tag);
+  if (version !== expectedVersion) {
+    throw new ReleaseError(`Release version mismatch for ${tag}: expected ${expectedVersion}, got ${version}`);
+  }
+  if (channel !== expectedChannel) {
+    throw new ReleaseError(`Release channel mismatch for ${tag}: expected ${expectedChannel}, got ${channel}`);
+  }
   validateProjectVersions(root, version);
   const { message } = await readTagAnnotation(client, { repo, tag, sha });
   if (message !== decodeBody(env('RELEASE_BODY_B64'))) throw new ReleaseError('Tag annotation changed after preflight');
-  return { tag, sha, repo, version, body: message };
+  return { tag, sha, repo, version, channel, prerelease, body: message };
 }
 
 async function commandValidateCheckout() {
@@ -493,7 +539,7 @@ function commandValidateArtifacts() {
 async function commandPublish() {
   const manifest = JSON.parse(readFileSync(env('ARTIFACT_MANIFEST_PATH'), 'utf8'));
   const client = new GitHubApi({ token: env('GITHUB_TOKEN'), baseUrl: process.env.GITHUB_API_URL || DEFAULT_API_URL });
-  const { tag, sha, repo, version, body } = await validateReleaseIdentity(client);
+  const { tag, sha, repo, version, prerelease, body } = await validateReleaseIdentity(client);
   const artifacts = validateBuildArtifacts({
     artifactPaths: manifest.map((artifact) => artifact.path),
     appVersion: env('RELEASE_VERSION'),
@@ -506,6 +552,7 @@ async function commandPublish() {
     sha,
     body,
     artifacts,
+    prerelease,
     beforePublish: () => validateReleaseIdentity(client),
   });
   console.log(`Published ${release.html_url || release.tag_name}`);

@@ -50,4 +50,4 @@ src/ → src/lib/api.ts → src-tauri/src/commands/ → services/、sync/、stor
 
 - [同步协议与服务端兼容矩阵](../docs/sync-compat-matrix.md) — Google Reader / Fever 外部协议能力差异与真实服务端实测边界
 - [便携备份与本机恢复](../docs/backup.md) — `.flxb` v5 二进制帧规范、OPML 边界与 SQLite 本机快照说明
-- [发布流程与说明文案](../docs/release.md) — `dev → main`、GitHub Actions Release 与 `vX.Y.Z` tag 附注协议
+- [发布流程与说明文案](../docs/release.md) — `dev`（Beta `vX.Y.Z-beta.N`）/ `main`（Stable `vX.Y.Z`）双通道分流、GitHub Actions Release 与 annotated tag 附注协议
