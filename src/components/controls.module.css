@@ -1,0 +1,416 @@
+/* ============================================================
+   跨模块共享基础控件样式（CSS Modules 收口）
+   ============================================================ */
+
+/* Window / Chrome Icon Buttons */
+.win-btn {
+  width: 32px;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  font-size: 11px;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.win-btn:hover {
+  background: var(--badge-bg);
+  color: var(--text-primary);
+}
+
+.win-btn.close:hover {
+  background: var(--button-danger-bg);
+  color: var(--button-danger-text);
+}
+
+.win-btn.skip-btn {
+  gap: 3px;
+  font-size: 10.5px;
+  width: auto;
+  min-width: 44px;
+  padding: 0 8px;
+}
+
+/* Keyboard Shortcut Tag */
+.kbd-tag {
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 10px;
+  background: var(--badge-bg);
+  padding: 1px 5px;
+  border-radius: 4px;
+  margin-left: auto;
+  border: 1px solid var(--border-subtle);
+}
+
+/* Feed Favicon & Fallback */
+.feed-favicon {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  margin-right: 6px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.feed-favicon-fallback {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  background: var(--badge-bg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-right: 6px;
+  flex-shrink: 0;
+}
+
+/* Action Buttons & Variants (合并 REQ-008 命中区与变体) */
+.toggle-action-btn {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 11.5px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast), opacity var(--transition-fast);
+  font-family: inherit;
+  white-space: nowrap;
+}
+
+.toggle-action-btn:hover {
+  background: var(--bg-card-hover);
+  border-color: var(--border-strong);
+}
+
+.toggle-action-btn.active-accent {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+  color: var(--accent-light);
+}
+
+.toggle-action-btn.icon-btn {
+  padding: 0;
+  width: var(--icon-btn-hit-sm);
+  height: var(--icon-btn-hit-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--accent-light);
+  border-color: var(--accent-light);
+}
+
+.btn-danger {
+  background: var(--button-danger-bg);
+  border-color: var(--button-danger-bg);
+  color: var(--button-danger-text);
+}
+
+.btn-danger:hover:not(:disabled) {
+  filter: brightness(1.12);
+}
+
+.btn-danger-text {
+  color: var(--danger);
+}
+
+.btn-danger-text:hover:not(:disabled) {
+  border-color: var(--danger);
+}
+
+.toggle-action-btn:disabled,
+.btn-primary:disabled,
+.btn-danger:disabled,
+.btn-danger-text:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  filter: none;
+}
+
+/* Text Input */
+.setting-input {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+  width: 240px;
+}
+
+/* Loading Spinner */
+@keyframes loadMoreSpin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes controlFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.load-more-spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--border-subtle);
+  border-top-color: var(--accent-light);
+  border-radius: 50%;
+  animation: loadMoreSpin 0.7s linear infinite, controlFadeIn var(--transition-fast);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .load-more-spinner {
+    animation: loadMoreSpin 0.7s linear infinite !important;
+  }
+}
+
+/* Circular Play Button (PodcastCard & PlayerBar) */
+.podcast-play-circle {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-fg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform var(--transition-fast);
+  border: none;
+  flex-shrink: 0;
+}
+
+.podcast-play-circle:hover {
+  transform: scale(1.08);
+}
+
+/* Modal Card & Mini Dialog Shell (App / Overlays / Settings 共用) */
+.modal-card {
+  /* 容器外观由 src/ui/Modal.tsx 的 modalHeadless 承担，此处仅保留语义类锚点 */
+  display: block;
+}
+
+.mini-dialog {
+  width: 440px;
+  max-width: calc(100vw - 32px);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  padding: 20px;
+  box-shadow: var(--shadow-elevation);
+  box-sizing: border-box;
+}
+
+.mini-dialog-title {
+  font-weight: 700;
+  font-size: 15px;
+  margin-bottom: 14px;
+  color: var(--text-primary);
+}
+
+.mini-dialog-field {
+  margin-bottom: 12px;
+}
+
+.mini-dialog-field label {
+  display: block;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  margin-bottom: 4px;
+}
+
+.mini-dialog-hint {
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-tertiary);
+}
+
+.mini-dialog-checkbox-row {
+  display: flex;
+  gap: 16px;
+  margin-top: 10px;
+}
+
+.mini-dialog-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  cursor: pointer;
+  color: var(--text-secondary);
+}
+
+.mini-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+/* AI Status & Error Controls (Reader & Timeline 共用) */
+.ai-generating-hint {
+  color: var(--accent-light);
+}
+
+.ai-unverified-tag {
+  font-size: 11px;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 4px;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--text-secondary) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--text-secondary) 30%, transparent);
+  white-space: nowrap;
+  cursor: help;
+}
+
+.ai-partial-hint {
+  font-size: 11px;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 4px;
+  color: var(--accent-light);
+  background: color-mix(in srgb, var(--accent-light) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-light) 30%, transparent);
+  white-space: nowrap;
+}
+
+.ai-state-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.ai-error-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.ai-error-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--danger);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-retry-btn {
+  flex-shrink: 0;
+  background: transparent;
+  color: var(--accent-light);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  padding: 3px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color var(--transition-fast);
+}
+
+.ai-retry-btn:hover {
+  background: var(--accent-subtle);
+}
+
+/* Hydration Placeholder & Retry (Timeline Cards / Reader / HydrateFailure 共用) */
+.hydrate-placeholder {
+  opacity: 0.45;
+  display: block;
+  line-height: 1.55;
+}
+
+.hydrate-retry {
+  display: block;
+  line-height: 1.55;
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  opacity: 0.6;
+  cursor: pointer;
+  text-align: left;
+  text-decoration: underline;
+}
+
+/* 卡片水合占位维持最小高度，Reader 按正文流自然排布 */
+:global([data-article-card="true"]) .hydrate-placeholder,
+:global([data-article-card="true"]) .hydrate-retry {
+  min-height: 60px;
+}
+
+.hydrate-failure {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 60px;
+  line-height: 1.55;
+  opacity: 0.7;
+}
+
+.hydrate-failure .hydrate-retry {
+  display: inline-flex;
+  align-items: center;
+  min-height: 0;
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: var(--accent-light);
+  opacity: 1;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+/* Cover Fallback & Inline Image Retry */
+.cover-fallback {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-card-hover);
+  color: var(--text-tertiary);
+  overflow: hidden;
+}
+
+.image-retry {
+  color: var(--text-secondary);
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  padding: 2px 5px;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.cover-fallback > .image-retry {
+  position: absolute;
+  inset-inline: 2px;
+  bottom: 2px;
+}

@@ -1,0 +1,29 @@
+:root {
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --sidebar-width: 260px;
+  --list-width-min: 280px;
+  --list-width-default: 380px;
+  --list-width-max: 420px;
+  --icon-btn-hit-sm: 28px;
+  --icon-btn-hit-md: 32px;
+  --control-height-sm: 28px;
+  --control-height-md: 32px;
+  --switch-w-md: 40px;
+  --switch-h-md: 22px;
+  --switch-w-sm: 32px;
+  --switch-h-sm: 18px;
+  --modal-width: 560px;
+  --menu-width: 200px;
+  --tooltip-width: 280px;
+}

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { isTauri } from '../../lib/api';
+import { autostartIsEnabled, autostartSetEnabled, isTauri } from '../../lib/api';
 import { useAppStore } from '../../store';
-import { Switch, SettingCard } from '../primitives';
+import { SettingRow, Switch } from '../../ui';
 
 /** 自启动开关：真实读写注册表（tauri-plugin-autostart），设置值只做镜像 */
 export function AutoStartSwitch() {
@@ -13,8 +13,7 @@ export function AutoStartSwitch() {
   /* 挂载时读注册表真值（可能与镜像不一致：用户在任务管理器里改过） */
   useEffect(() => {
     if (!isTauri()) return;
-    void import('@tauri-apps/plugin-autostart')
-      .then(({ isEnabled }) => isEnabled())
+    void autostartIsEnabled()
       .then(setRegEnabled)
       .catch(() => setRegEnabled(null));
   }, []);
@@ -22,9 +21,7 @@ export function AutoStartSwitch() {
   const toggle = async (v: boolean) => {
     updateSettings({ autoStart: v });
     try {
-      const { enable, disable } = await import('@tauri-apps/plugin-autostart');
-      if (v) await enable();
-      else await disable();
+      await autostartSetEnabled(v);
       setRegEnabled(v);
     } catch {
       showToast('自启动设置失败');
@@ -37,8 +34,8 @@ export function AutoStartSwitch() {
   };
 
   return (
-    <SettingCard title="开机自启动" desc="登录系统后自动在后台启动 FluxReader">
-      <Switch checked={regEnabled ?? settings.autoStart} onChange={(v) => void toggle(v)} />
-    </SettingCard>
+    <SettingRow title="开机自启动" description="登录系统后自动在后台启动 FluxReader">
+      <Switch checked={regEnabled ?? settings.autoStart} onCheckedChange={(v) => void toggle(v)} />
+    </SettingRow>
   );
 }

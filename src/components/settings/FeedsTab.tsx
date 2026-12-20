@@ -1,15 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { useAppStore, resolveFeedLayout } from '../../store';
-import { api, extractError } from '../../lib/api';
+import { api } from '../../lib/api';
+import { importOpmlFile } from '../../lib/opmlImport';
 import { deleteRemoteLine } from '../../lib/syncPill';
 import { Icons } from '../icons';
-import { FluxDropdown, ConfirmDialog, AiModeSelect } from '../primitives';
+import { ConfirmDialog, Dropdown } from '../../ui';
+import { AiModeSelect } from './AiModeSelect';
 import { normalizeFeedAiMode } from '../../types';
 import { aiCapabilities, categoryAiDefaults, layoutAiDefaults } from '../../store/aiPolicy';
 import type { ContentLayoutType } from '../../types';
 import { LAYOUT_OPTIONS } from './layoutOptions';
 import { LAYOUT_NO_AI, type PendingDelete } from './shared';
 import { unknownDeleteImpactWarning } from '../../lib/copyPolicy';
+import styles from '../Settings.module.css';
+import ctrl from '../controls.module.css';
 
 /* ---------- TAB 4: 订阅 ----------
    交互结构：
@@ -36,7 +40,6 @@ export function FeedsTab() {
   const toggleFeedTranslate = useAppStore((s) => s.toggleFeedTranslate);
   const toggleSettingsCatCollapse = useAppStore((s) => s.toggleSettingsCatCollapse);
   const showToast = useAppStore((s) => s.showToast);
-  const reloadFromBackend = useAppStore((s) => s.reloadFromBackend);
   const syncConnected = useAppStore((s) => s.syncConnected);
   /** OPT-009 B3：订阅写回能力矩阵（确认弹窗远端语义句的单一事实源）。 */
   const caps = useAppStore((s) => s.subscriptionCapabilities);
@@ -48,16 +51,12 @@ export function FeedsTab() {
     void useAppStore.getState().loadSubscriptionCapabilities();
   }, []);
 
-  /* OPML 导入：<input file> 读文本 → 后端解析入库 → 重载 */
+  /* OPML 导入：复用共享 importOpmlFile（含 reloadFromBackend({ recapture: true })） */
   const handleOpmlImport = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = ''; // 允许重复选同一文件
     if (!file) return;
-    void file.text().then((content) => api.opmlImport(content)).then((r) => {
-      if (!r) { showToast('演示模式不支持导入'); return; }
-      showToast(`OPML 导入完成：新增 ${r.imported} 个源${r.skipped > 0 ? `，跳过 ${r.skipped} 个已存在` : ''}`);
-      return reloadFromBackend();
-    }).catch((err) => showToast(`OPML 导入失败：${extractError(err)}`));
+    void importOpmlFile(file);
   };
 
   /* OPML 导出：后端生成 → Blob 下载 */
@@ -114,16 +113,16 @@ export function FeedsTab() {
 
   return (
     <>
-      <div className="feeds-tab-toolbar">
+      <div className={styles['feeds-tab-toolbar']}>
         <input ref={fileInputRef} type="file" accept=".opml,.xml" style={{ display: 'none' }} onChange={handleOpmlImport} />
-        <div className="feeds-tab-actions">
-          <button className="toggle-action-btn" onClick={() => fileInputRef.current?.click()} title="从 OPML 文件导入订阅">
+        <div className={styles['feeds-tab-actions']}>
+          <button className={ctrl['toggle-action-btn']} onClick={() => fileInputRef.current?.click()} title="从 OPML 文件导入订阅">
             导入 OPML
           </button>
-          <button className="toggle-action-btn" onClick={handleOpmlExport} title="导出全部订阅为 OPML 文件">
+          <button className={ctrl['toggle-action-btn']} onClick={handleOpmlExport} title="导出全部订阅为 OPML 文件">
             导出 OPML
           </button>
-          <button className="toggle-action-btn btn-primary" onClick={openNewCategoryModal}>
+          <button className={`${ctrl['toggle-action-btn']} ${ctrl['btn-primary']}`} onClick={openNewCategoryModal}>
             + 新建分类
           </button>
         </div>
@@ -131,7 +130,7 @@ export function FeedsTab() {
 
       {/* Fever 的常驻句与操作标题都明确本地边界；完整矩阵在同步页展开。 */}
       {feverLocal && (
-        <div className="mini-dialog-hint" style={{ marginTop: 0, marginBottom: 8 }}>
+        <div className={ctrl['mini-dialog-hint']} style={{ marginTop: 0, marginBottom: 8 }}>
           {caps?.overview}
         </div>
       )}
@@ -143,24 +142,24 @@ export function FeedsTab() {
         const groupTranslate = aiCapabilities(cat.layout).translation
           || cat.feeds.some((feed) => aiCapabilities(resolveFeedLayout(feed, cat.layout)).translation);
         return (
-          <div className="feed-group-mgr-box" key={cat.id}>
-            <div className="group-mgr-header">
+          <div className={styles['feed-group-mgr-box']} key={cat.id}>
+            <div className={styles['group-mgr-header']}>
               <button
-                className="group-mgr-title"
+                className={styles['group-mgr-title']}
                 onClick={() => toggleSettingsCatCollapse(cat.id)}
                 aria-expanded={!cat.settingsCollapsed}
                 title="展开/收起该分类"
               >
-                <span className={`group-mgr-chevron ${cat.settingsCollapsed ? 'collapsed' : ''}`}>
+                <span className={`${styles['group-mgr-chevron']} ${cat.settingsCollapsed ? styles['collapsed'] : ''}`}>
                   <Icons.chevronDown />
                 </span>
                 <span>{cat.name}</span>
-                <span className="group-mgr-feed-count">{cat.feeds.length} 个源</span>
+                <span className={styles['group-mgr-feed-count']}>{cat.feeds.length} 个源</span>
               </button>
 
-              <div className="group-mgr-controls" onClick={(e) => e.stopPropagation()}>
+              <div className={styles['group-mgr-controls']} onClick={(e) => e.stopPropagation()}>
                 <button
-                  className="toggle-action-btn"
+                  className={`${ctrl['toggle-action-btn']} ${styles['mgr-act-btn']}`}
                   onClick={() => openAddFeedModal(cat.id)}
                   title={feverLocal
                     ? 'Fever：新订阅仅本地保存，同步服务不会改变'
@@ -172,7 +171,7 @@ export function FeedsTab() {
                 </button>
 
                 <label
-                  className="mgr-checkbox-label"
+                  className={styles['mgr-checkbox-label']}
                   title="分类默认：自动生成 AI 摘要（继承布局默认；源显式选择优先）"
                   style={!groupSummary ? { display: 'none' } : undefined}
                 >
@@ -186,7 +185,7 @@ export function FeedsTab() {
                   摘要
                 </label>
                 <label
-                  className="mgr-checkbox-label"
+                  className={styles['mgr-checkbox-label']}
                   title="分类默认：自动翻译正文（继承布局默认；源显式选择优先）"
                   style={!groupTranslate ? { display: 'none' } : undefined}
                 >
@@ -200,8 +199,8 @@ export function FeedsTab() {
                   翻译
                 </label>
 
-                <div className="group-mgr-layout-control">
-                  <FluxDropdown
+                <div className={styles['group-mgr-layout-control']}>
+                  <Dropdown
                     width={96}
                     ariaLabel={`${cat.name}默认布局`}
                     value={cat.layout}
@@ -211,7 +210,7 @@ export function FeedsTab() {
                 </div>
 
                 <button
-                  className="toggle-action-btn icon-btn"
+                  className={`${ctrl['toggle-action-btn']} ${ctrl['icon-btn']} ${styles['mgr-icon-btn']}`}
                   title={feverLocal
                     ? 'Fever：分类改名仅本地，同步服务不会改变'
                     : '重命名该分类'}
@@ -220,8 +219,7 @@ export function FeedsTab() {
                   <Icons.edit />
                 </button>
                 <button
-                  className="toggle-action-btn btn-danger-text"
-                 
+                  className={`${ctrl['toggle-action-btn']} ${ctrl['btn-danger-text']} ${styles['mgr-act-btn']}`}
                   title={feverLocal
                     ? 'Fever：分类删除仅本地，同步服务不会改变'
                     : '删除该分类及其全部订阅源'}
@@ -233,9 +231,9 @@ export function FeedsTab() {
               </div>
             </div>
 
-            <div className={`group-mgr-body${cat.settingsCollapsed ? '' : ' open'}`}>
+            <div className={`${styles['group-mgr-body']}${cat.settingsCollapsed ? '' : ` ${styles['open']}`}`}>
               {cat.feeds.length === 0 && (
-                <div className="group-mgr-empty">此分类还没有订阅源</div>
+                <div className={styles['group-mgr-empty']}>此分类还没有订阅源</div>
               )}
               {cat.feeds.map((f) => {
                 /* AI 开关只对使用 AI 的布局有意义（文章/通知/社交——翻译）；
@@ -243,24 +241,24 @@ export function FeedsTab() {
                 const effLayout = f.layout === 'inherit' ? cat.layout : (f.layout as ContentLayoutType);
                 const noAi = LAYOUT_NO_AI.has(effLayout);
                 return (
-                <div className="group-mgr-child-row" key={f.id}>
-                  <div className="group-mgr-feed-info">
+                <div className={styles['group-mgr-child-row']} key={f.id}>
+                  <div className={styles['group-mgr-feed-info']}>
                     {f.favicon ? (
-                      <img src={f.favicon} alt="" className="feed-favicon" referrerPolicy="no-referrer" />
+                      <img src={f.favicon} alt="" className={`${ctrl['feed-favicon']} ${styles['mgr-favicon']}`} referrerPolicy="no-referrer" />
                     ) : (
-                      <span className="feed-favicon-fallback"><Icons.dot /></span>
+                      <span className={`${ctrl['feed-favicon-fallback']} ${styles['mgr-favicon']}`}><Icons.dot /></span>
                     )}
-                    <div className="group-mgr-feed-text">
-                      <div className="group-mgr-feed-name">{f.name}</div>
-                      <div className="group-mgr-feed-url">{f.url}</div>
+                    <div className={styles['group-mgr-feed-text']}>
+                      <div className={styles['group-mgr-feed-name']}>{f.name}</div>
+                      <div className={styles['group-mgr-feed-url']}>{f.url}</div>
                     </div>
                   </div>
-                  <div className="group-mgr-feed-controls">
+                  <div className={styles['group-mgr-feed-controls']}>
                     {/* OPT-011：源级 AI 开关是三态（继承分类 / 开启 / 关闭）——
                         显式关闭压过分类开启；显示值只取 mode 真值。关闭的生效边界：只阻止尚未发起的
                         自动请求，已发送的请求不会撤销（不声称可撤销已发送内容）。 */}
                     <span
-                      className="mgr-ai-mode-label"
+                      className={styles['mgr-ai-mode-label']}
                       style={noAi || effLayout === 'social' ? { display: 'none' } : undefined}
                     >
                       <AiModeSelect
@@ -273,7 +271,7 @@ export function FeedsTab() {
                       摘要
                     </span>
                     <span
-                      className="mgr-ai-mode-label"
+                      className={styles['mgr-ai-mode-label']}
                       style={noAi ? { display: 'none' } : undefined}
                     >
                       <AiModeSelect
@@ -285,7 +283,7 @@ export function FeedsTab() {
                       />
                       翻译
                     </span>
-                    <FluxDropdown
+                    <Dropdown
                       width={96}
                       ariaLabel={`${f.name}内容布局`}
                       value={f.layout}
@@ -296,7 +294,7 @@ export function FeedsTab() {
                       ]}
                     />
                     <button
-                      className="toggle-action-btn icon-btn"
+                      className={`${ctrl['toggle-action-btn']} ${ctrl['icon-btn']} ${styles['mgr-icon-btn']}`}
                       title={feverLocal
                         ? 'Fever：编辑仅本地保存，同步服务不会改变'
                         : '编辑该订阅源（重命名/移动分类/布局/AI 开关）'}
@@ -305,8 +303,7 @@ export function FeedsTab() {
                       <Icons.edit />
                     </button>
                     <button
-                      className="toggle-action-btn btn-danger-text"
-
+                      className={`${ctrl['toggle-action-btn']} ${ctrl['btn-danger-text']} ${styles['mgr-act-btn']}`}
                       title={feverLocal
                         ? 'Fever：删除仅本地，同步服务中的订阅不会改变'
                         : '删除该订阅源'}
@@ -327,10 +324,11 @@ export function FeedsTab() {
       <ConfirmDialog
         open={pending !== null}
         title={dialogText?.title ?? ''}
-        message={dialogText?.message ?? ''}
-        confirmText="确认删除"
+        description={dialogText?.message ?? ''}
+        confirmLabel="确认删除"
+        cancelLabel="取消"
         onConfirm={confirmDelete}
-        onCancel={() => setPending(null)}
+        onClose={() => setPending(null)}
       />
     </>
   );

@@ -9,6 +9,8 @@ import { useEnteringClass } from './useEnteringClass';
 import { ReaderProse } from './ReaderProse';
 import { HydrateFailure } from './HydrateFailure';
 import { useReaderAutomaticAi } from './useAutomaticAi';
+import styles from './Reader.module.css';
+import ctrl from './controls.module.css';
 
 /* ============================================================
    Reader —— 右侧沉浸阅读器
@@ -71,7 +73,7 @@ export function Reader() {
   const hasOriginalUrl = isHttpUrl(art?.url);
   /* 文章之间切换、以及原文↔译文视图切换时，正文淡入一次（REQ-005） */
   const readerViewRef = useRef<HTMLDivElement>(null);
-  useEnteringClass(readerViewRef, `${art?.id ?? ''}|${isShowingTranslatedProse}`, 'reader-entering');
+  useEnteringClass(readerViewRef, `${art?.id ?? ''}|${isShowingTranslatedProse}`, styles['reader-entering']);
   /* 正文图片代理（防盗链）：对少数派等白名单式防盗链域名，走后端 fetch_image
      由 ReaderProse 按可见图片节点获取共享租约；正文缓存仍保留原 URL。 */
   const baseHtml = showFulltext || !body.rawContent ? body.content : body.rawContent;
@@ -79,7 +81,7 @@ export function Reader() {
      RSS 原文/提取全文/已消毒译文，未经图片代理——显示代理 base64 会冒充源码），
      渲染态按节点获取图片资源，不重写正文缓存。流式未消毒译文两路都是纯文本。
      Note: 为何源码不能继续走 dangerouslySetInnerHTML、分离契约与取舍 —— 见
-     .agents/notes/implemented/architecture/2026-11-13-身份时间与协议边角.md */
+     .agents/decisions.md */
   const renderHtml = isShowingTranslatedProse
     ? body.translatedContent
     : baseHtml;
@@ -173,31 +175,31 @@ export function Reader() {
   };
 
   return (
-    <main className="reader-col" id="readerContainerCol">
+    <main className={styles['reader-col']} id="readerContainerCol" data-reader-col="true">
       {!art && (
-        <div className="reader-empty-state">
+        <div className={styles['reader-empty-state']}>
           <div style={{ fontSize: 32, marginBottom: 12 }}>📖</div>
-          <h4 className="reader-empty-title">未选择文章</h4>
-          <p className="reader-empty-desc">
+          <h4 className={styles['reader-empty-title']}>未选择文章</h4>
+          <p className={styles['reader-empty-desc']}>
             在左侧选择一篇文章开始阅读。
           </p>
         </div>
       )}
 
       {art && (
-        <div className="reader-active-view visible" ref={readerViewRef}>
+        <div className={`${styles['reader-active-view']} ${styles['visible']}`} ref={readerViewRef}>
           {/* 顶栏（不随正文滚动）：文章状态操作——标为已读/收藏/源网页/播放 */}
-          <div className="reader-topbar">
-            <button className="toggle-action-btn" onClick={toggleCurrentReadStatus} title={art.isRead ? '标为未读' : '标为已读'}>
+          <div className={styles['reader-topbar']}>
+            <button className={ctrl['toggle-action-btn']} onClick={toggleCurrentReadStatus} title={art.isRead ? '标为未读' : '标为已读'}>
               {art.isRead ? <Icons.unreadDot /> : <Icons.check />}
               <span>{art.isRead ? '标为未读' : '标为已读'}</span>
             </button>
-            <button className="toggle-action-btn" onClick={toggleCurrentStar} title={art.isStarred ? '取消收藏' : '收藏'}>
+            <button className={ctrl['toggle-action-btn']} onClick={toggleCurrentStar} title={art.isStarred ? '取消收藏' : '收藏'}>
               {art.isStarred ? <Icons.starFilled /> : <Icons.star />}
               <span>{art.isStarred ? '取消收藏' : '收藏'}</span>
             </button>
             <button
-              className="toggle-action-btn"
+              className={ctrl['toggle-action-btn']}
               disabled={!hasOriginalUrl}
               onClick={() => {
                 if (!art.url) { showToast('该条目没有原文链接'); return; }
@@ -210,7 +212,7 @@ export function Reader() {
             </button>
             {art.enclosureUrl && (
               <button
-                className={`toggle-action-btn ${player.audioUrl === art.enclosureUrl ? 'active-accent' : ''}`}
+                className={`${ctrl['toggle-action-btn']} ${player.audioUrl === art.enclosureUrl ? ctrl['active-accent'] : ''}`}
                 onClick={() => {
                   /* 播客/音频附件：阅读视图内直接进 PlayerBar（与播客卡片同一播放器） */
                   playPodcastEpisode(art.title, feedName, art.imageUrl ?? '', art.enclosureUrl ?? '', art.id);
@@ -223,15 +225,15 @@ export function Reader() {
             )}
           </div>
 
-          <div className="reader-scroll-content" ref={scrollRef} style={{ maxWidth: settings.maxWidth }} data-ctx="reader">
-            <span className="reader-feed-badge">{feedName}</span>
-            <h1 className="reader-article-title">{art.title}</h1>
+          <div className={styles['reader-scroll-content']} data-reader-scroll="true" ref={scrollRef} style={{ maxWidth: settings.maxWidth }} data-ctx="reader">
+            <span className={styles['reader-feed-badge']}>{feedName}</span>
+            <h1 className={styles['reader-article-title']}>{art.title}</h1>
 
-              <div className="reader-byline">
+              <div className={styles['reader-byline']}>
                 {/* TASK-100：署名中文化（此前 `By {author}` 中英混杂，其余 UI 全中文） */}
                 {art.author && <span>作者：{art.author}</span>}
               {art.author && <span>·</span>}
-              <span className="reader-meta-time">{formatRelativeTime(art.publishedAt)}</span>
+              <span className={styles['reader-meta-time']}>{formatRelativeTime(art.publishedAt)}</span>
               {art.tags.length > 0 && (
                 <>
                   <span>·</span>
@@ -241,16 +243,16 @@ export function Reader() {
               {settings.showReadTime && readTime && (
                 <>
                   <span>·</span>
-                  <span className="reader-meta-read-time">{readTime}</span>
+                  <span className={styles['reader-meta-read-time']}>{readTime}</span>
                 </>
               )}
             </div>
 
             {/* 阅读功能工具栏（标题与正文之间）：摘要/翻译/全文/渲染 */}
-            <div className="reader-actions-toolbar">
-              <div className="reader-actions-left">
+            <div className={styles['reader-actions-toolbar']}>
+              <div className={styles['reader-actions-left']}>
                 <button
-                  className={`toggle-action-btn ${summaryOpen ? 'active-accent' : ''}`}
+                  className={`${ctrl['toggle-action-btn']} ${summaryOpen ? ctrl['active-accent'] : ''}`}
                   onClick={() => {
                     /* 未开自动摘要的源：点开即展开卡片并触发生成（有缓存直接展示）；再点收起 */
                     if (!summaryOpen) triggerReaderSummary();
@@ -260,7 +262,7 @@ export function Reader() {
                   <Icons.spark />
                   <span>摘要</span>
                 </button>
-                <button className="toggle-action-btn" onClick={() => toggleReaderTranslation()}>
+                <button className={ctrl['toggle-action-btn']} onClick={() => toggleReaderTranslation()}>
                   <Icons.globe />
                   <span>{isShowingTranslatedProse ? '显示原文' : '翻译'}</span>
                 </button>
@@ -272,24 +274,24 @@ export function Reader() {
                     生成中/失败态沿用既有流式与错误行呈现；完整态无标记。 */}
                 {translationState === 'stale' ? (
                   <>
-                    <span className="ai-unverified-tag" title="该译文与当前模型/提示词/正文不匹配（或没有缓存签名）——仍可显示，重新生成即更新为已验证版本">
+                    <span className={ctrl['ai-unverified-tag']} title="该译文与当前模型/提示词/正文不匹配（或没有缓存签名）——仍可显示，重新生成即更新为已验证版本">
                       已过期
                     </span>
-                    <button className="ai-retry-btn" onClick={() => toggleReaderTranslation({ force: true })}>
+                    <button className={ctrl['ai-retry-btn']} onClick={() => toggleReaderTranslation({ force: true })}>
                       重新生成
                     </button>
                   </>
                 ) : null}
                 {translationState === 'partial' && translationSegments ? (
                   <>
-                    <span className="ai-partial-hint">
+                    <span className={ctrl['ai-partial-hint']}>
                       部分完成（已完成 {translationSegments.completed}/{translationSegments.total} 段）
                     </span>
-                    <button className="ai-retry-btn" onClick={() => toggleReaderTranslation({ force: true })}>
+                    <button className={ctrl['ai-retry-btn']} onClick={() => toggleReaderTranslation({ force: true })}>
                       继续
                     </button>
                     <button
-                      className="ai-retry-btn"
+                      className={ctrl['ai-retry-btn']}
                       title="删除本机保存的全部分段进度与整篇译文，之后重新生成从零开始"
                       onClick={() => void clearAiProduct(art.id, 'translation')}
                     >
@@ -299,7 +301,7 @@ export function Reader() {
                 ) : null}
                 {fulltextAction && (
                   <button
-                    className={`toggle-action-btn ${showFulltext ? 'active-accent' : ''}`}
+                    className={`${ctrl['toggle-action-btn']} ${showFulltext ? ctrl['active-accent'] : ''}`}
                     disabled={fulltextAction.disabled}
                     onClick={toggleReaderFulltext}
                     title={
@@ -314,7 +316,7 @@ export function Reader() {
                     <span>{fulltextAction.label}</span>
                   </button>
                 )}
-                <button className="toggle-action-btn" onClick={toggleReaderRenderMode} title={isRawRenderMode ? '切换到 HTML 渲染' : '查看原始 HTML 源码'}>
+                <button className={ctrl['toggle-action-btn']} onClick={toggleReaderRenderMode} title={isRawRenderMode ? '切换到 HTML 渲染' : '查看原始 HTML 源码'}>
                   {isRawRenderMode ? <Icons.doc /> : <Icons.code />}
                   <span>{isRawRenderMode ? '渲染' : '源码'}</span>
                 </button>
@@ -322,9 +324,9 @@ export function Reader() {
             </div>
 
             {/* AI 摘要卡片 */}
-            <div className={`ai-reader-box ${summaryOpen ? 'open' : ''}`}>
-              <div className="ai-box-head">
-                <div className="ai-badge-label">
+            <div className={`${styles['ai-reader-box']} ${summaryOpen ? styles['open'] : ''}`}>
+              <div className={styles['ai-box-head']}>
+                <div className={styles['ai-badge-label']}>
                   <Icons.spark />
                   <span>摘要</span>
                 </div>
@@ -332,28 +334,28 @@ export function Reader() {
                     重新生成入口（triggerReaderSummary 走后端校验，未命中即重生成）。 */}
                 {summaryState === 'stale' ? (
                   <>
-                    <span className="ai-unverified-tag" title="该摘要与当前模型/提示词/正文不匹配（或没有缓存签名）——仍可显示，重新生成即更新为已验证版本">
+                    <span className={ctrl['ai-unverified-tag']} title="该摘要与当前模型/提示词/正文不匹配（或没有缓存签名）——仍可显示，重新生成即更新为已验证版本">
                       已过期
                     </span>
-                    <button className="ai-retry-btn" onClick={() => triggerReaderSummary()}>
+                    <button className={ctrl['ai-retry-btn']} onClick={() => triggerReaderSummary()}>
                       重新生成
                     </button>
                   </>
                 ) : null}
               </div>
-              <div className="ai-body-content">
+              <div className={styles['ai-body-content']}>
                 {summaryGenerating ? (
                   /* TASK-100：生成中文案统一「正在生成摘要…」（与通知卡一致） */
-                  <span className="ai-generating-hint">正在生成摘要…</span>
+                  <span className={ctrl['ai-generating-hint']}>正在生成摘要…</span>
                 ) : summaryError ? (
-                  <div className="ai-error-row">
-                    <span className="ai-error-text" title={summaryError}>摘要生成失败：{summaryError}</span>
-                    <button className="ai-retry-btn" onClick={() => triggerReaderSummary()}>重试</button>
+                  <div className={ctrl['ai-error-row']}>
+                    <span className={ctrl['ai-error-text']} title={summaryError}>摘要生成失败：{summaryError}</span>
+                    <button className={ctrl['ai-retry-btn']} onClick={() => triggerReaderSummary()}>重试</button>
                   </div>
                 ) : body.state === 'cleared' && !body.aiSummary ? (
                   /* TASK-122：AI 缓存已被清理（cleared 判别态）——呈现「已清空」而非
                      与「从未生成过」混同的空白（'' vs cleared 语义区分） */
-                  <span className="ai-generating-hint">AI 缓存已清空，可重新生成</span>
+                  <span className={ctrl['ai-generating-hint']}>AI 缓存已清空，可重新生成</span>
                 ) : (
                   <p>{body.aiSummary}</p>
                 )}
@@ -362,16 +364,16 @@ export function Reader() {
 
             {/* 翻译失败内联提示（正文上方，切换按钮旁） */}
             {translateError && !isShowingTranslatedProse && !translating && (
-              <div className="ai-error-row reader-translate-error">
-                <span className="ai-error-text" title={translateError}>翻译失败：{translateError}</span>
-                <button className="ai-retry-btn" onClick={() => toggleReaderTranslation({ force: true })}>重试</button>
+              <div className={`${ctrl['ai-error-row']} ${styles['reader-translate-error']}`}>
+                <span className={ctrl['ai-error-text']} title={translateError}>翻译失败：{translateError}</span>
+                <button className={ctrl['ai-retry-btn']} onClick={() => toggleReaderTranslation({ force: true })}>重试</button>
               </div>
             )}
 
             {body.fulltextError && (
-              <div className="ai-error-row" role="status">
-                <span className="ai-error-text">{body.fulltextError}</span>
-                {!locallyMissingBody && <button className="ai-retry-btn"
+              <div className={ctrl['ai-error-row']} role="status">
+                <span className={ctrl['ai-error-text']}>{body.fulltextError}</span>
+                {!locallyMissingBody && <button className={ctrl['ai-retry-btn']}
                   disabled={body.extractingFulltext || libraryRestoreBusy} onClick={extractCurrentArticle}>重试</button>}
               </div>
             )}
@@ -388,27 +390,27 @@ export function Reader() {
                  不走本分支（切译文前正文已 ready；译文为空时由 ReaderProse
                 按既有契约呈现。
                   Note: 为何在调用点分支、译文与空正文的边界 — 见
-                  .agents/notes/implemented/feature/2026-11-02-前端交互正确性与感知体验.md */
+                  .agents/decisions.md */
               body.state === 'failed' ? (
                 <HydrateFailure
                   message={body.message}
                   onRetry={() => useAppStore.getState().retryHydration(art.id)}
                 />
               ) : body.state === 'missing' ? (
-                <span className="hydrate-placeholder">{body.message}</span>
+                <span className={ctrl['hydrate-placeholder']}>{body.message}</span>
               ) : (
-                <span className="hydrate-placeholder">加载正文…</span>
+                <span className={ctrl['hydrate-placeholder']}>加载正文…</span>
               )
             ) : !isShowingTranslatedProse && locallyMissingBody ? (
-              <div className="hydrate-failure" role="group" aria-label="本机未保存正文" aria-busy={body.extractingFulltext}>
-                <span className="hydrate-placeholder">本机未保存正文</span>
+              <div className={ctrl['hydrate-failure']} role="group" aria-label="本机未保存正文" aria-busy={body.extractingFulltext}>
+                <span className={ctrl['hydrate-placeholder']}>本机未保存正文</span>
                 {hasOriginalUrl && dataMode === 'tauri' ? (
-                  <button type="button" className="hydrate-retry"
+                  <button type="button" className={ctrl['hydrate-retry']}
                     disabled={body.extractingFulltext || libraryRestoreBusy} onClick={extractCurrentArticle}>
                     {body.extractingFulltext ? '正在获取…' : '从原网页重新获取'}
                   </button>
                 ) : (
-                  <span className="hydrate-placeholder">没有可用的原文链接，无法重新获取</span>
+                  <span className={ctrl['hydrate-placeholder']}>没有可用的原文链接，无法重新获取</span>
                 )}
               </div>
             ) : (

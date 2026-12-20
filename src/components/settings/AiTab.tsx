@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { enqueueAiConfigWrite, useAppStore } from '../../store';
+import { resolveDefaultPrompts } from '../../store/settingsValidation';
 import { api, extractError } from '../../lib/api';
 import { Icons } from '../icons';
-import { FluxDropdown, SettingCard } from '../primitives';
-import { DEFAULT_PROMPTS, type AiConfigState } from './shared';
+import { Dropdown, SettingRow } from '../../ui';
+import type { AiConfigState } from './shared';
 import { mergeConfigFields, mergePromptsOnly } from './aiConfig';
+import styles from '../Settings.module.css';
+import ctrl from '../controls.module.css';
 
 /* ---------- TAB 5: AI服务 ---------- */
 
@@ -24,12 +27,14 @@ function parseSavedConfig(raw: string | null): Partial<AiConfigState> {
 
 export function AiTab() {
   const showToast = useAppStore((s) => s.showToast);
+  const defaultPrompts = useAppStore((s) => s.defaultPrompts);
+  const initialPrompts = resolveDefaultPrompts(defaultPrompts);
   const [cfg, setCfg] = useState<AiConfigState>({
     baseUrl: '',
     apiKey: '',
     model: '',
-    summaryPrompt: DEFAULT_PROMPTS.summary,
-    translatePrompt: DEFAULT_PROMPTS.translate,
+    summaryPrompt: initialPrompts.summary,
+    translatePrompt: initialPrompts.translate,
   });
   const [models, setModels] = useState<string[]>([]);
   const [testing, setTesting] = useState(false);
@@ -38,9 +43,10 @@ export function AiTab() {
   const [loadAttempt, setLoadAttempt] = useState(0);
   /* 初始回读只拥有尚未被用户意图接管的字段；编辑和显式操作均会接管。
      接管直到卸载才结束，成功/失败不能把字段重新交给更早的初始快照。
-     Note: .agents/notes/implemented/architecture/2026-11-13-AI与设置边界.md */
+     Note: .agents/decisions.md */
   const cfgRef = useRef(cfg);
   const claimedFields = useRef(new Set<keyof AiConfigState>());
+  const savedPromptFields = useRef(new Set<(typeof PROMPT_FIELDS)[number]>());
   const endpointRevision = useRef(0);
   const mounted = useRef(true);
   useEffect(() => {
@@ -71,7 +77,12 @@ export function AiTab() {
       const saved = parseSavedConfig(raw);
       const next = { ...cfgRef.current };
       for (const key of Object.keys(next) as (keyof AiConfigState)[]) {
-        if (!claimedFields.current.has(key) && typeof saved[key] === 'string') next[key] = saved[key];
+        if (!claimedFields.current.has(key) && typeof saved[key] === 'string') {
+          next[key] = saved[key];
+          if (key === 'summaryPrompt' || key === 'translatePrompt') {
+            savedPromptFields.current.add(key);
+          }
+        }
       }
       if (ENDPOINT_FIELDS.some((key) => next[key] !== cfgRef.current[key])) {
         endpointRevision.current++;
@@ -85,6 +96,26 @@ export function AiTab() {
     });
     return () => { active = false; };
   }, [loadAttempt]);
+
+  // 后端 app_bootstrap 异步下发 defaultPrompts 时，仅回填未被用户编辑且尚未从库中读回的提示词（绝不 claimFields）
+  useEffect(() => {
+    if (!defaultPrompts) return;
+    const resolved = resolveDefaultPrompts(defaultPrompts);
+    let changed = false;
+    const next = { ...cfgRef.current };
+    if (!claimedFields.current.has('summaryPrompt') && !savedPromptFields.current.has('summaryPrompt') && next.summaryPrompt !== resolved.summary) {
+      next.summaryPrompt = resolved.summary;
+      changed = true;
+    }
+    if (!claimedFields.current.has('translatePrompt') && !savedPromptFields.current.has('translatePrompt') && next.translatePrompt !== resolved.translate) {
+      next.translatePrompt = resolved.translate;
+      changed = true;
+    }
+    if (changed) {
+      cfgRef.current = next;
+      setCfg(next);
+    }
+  }, [defaultPrompts]);
 
   /** 测试连通性（/models）→ 拉模型列表 → 保存配置 */
   const testAndSave = async () => {
@@ -170,37 +201,37 @@ export function AiTab() {
   return (
     <>
       {loadError && (
-        <div role="alert" className="settings-action-row">
+        <div role="alert" className={styles['settings-action-row']}>
           <span>{loadError}</span>
-          <button className="toggle-action-btn" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>重试读取</button>
+          <button className={ctrl['toggle-action-btn']} onClick={() => setLoadAttempt((attempt) => attempt + 1)}>重试读取</button>
         </div>
       )}
-      <div className="settings-group-title">API 端点</div>
-      <SettingCard title="服务协议">
+      <div className={styles['settings-group-title']}>API 端点</div>
+      <SettingRow title="服务协议">
         <span>OpenAI 兼容</span>
-      </SettingCard>
-      <SettingCard title="API Base URL">
+      </SettingRow>
+      <SettingRow title="API Base URL">
         <input
           type="text"
           aria-label="API Base URL"
-          className="setting-input"
+          className={ctrl['setting-input']}
           placeholder="服务地址"
           value={cfg.baseUrl}
           onChange={(e) => changeDraft({ baseUrl: e.target.value })}
         />
-      </SettingCard>
-      <SettingCard title="API Key">
+      </SettingRow>
+      <SettingRow title="API Key">
         <input
           type="password"
           aria-label="API Key"
-          className="setting-input"
+          className={ctrl['setting-input']}
           value={cfg.apiKey}
           onChange={(e) => changeDraft({ apiKey: e.target.value })}
         />
-      </SettingCard>
-      <SettingCard title="当前使用模型" desc={models.length > 0 ? `端点返回 ${models.length} 个模型` : undefined}>
+      </SettingRow>
+      <SettingRow title="当前使用模型" description={models.length > 0 ? `端点返回 ${models.length} 个模型` : undefined}>
         {models.length > 0 ? (
-          <FluxDropdown
+          <Dropdown
             width={200}
             value={cfg.model}
             onChange={(v) => void selectModel(v)}
@@ -210,16 +241,16 @@ export function AiTab() {
           <input
             type="text"
             aria-label="当前使用模型"
-            className="setting-input"
+            className={ctrl['setting-input']}
             placeholder="请填写模型名"
             value={cfg.model}
             onChange={(e) => changeDraft({ model: e.target.value })}
           />
         )}
-      </SettingCard>
-      <div className="settings-action-row">
+      </SettingRow>
+      <div className={styles['settings-action-row']}>
         <button
-          className="toggle-action-btn btn-primary"
+          className={`${ctrl['toggle-action-btn']} ${ctrl['btn-primary']}`}
           disabled={testing}
           onClick={() => void testAndSave()}
         >
@@ -228,28 +259,28 @@ export function AiTab() {
         </button>
       </div>
 
-      <div className="settings-group-title">系统提示词</div>
-      <div className="prompt-editor-card">
-        <div className="prompt-editor-title">摘要提示词</div>
+      <div className={styles['settings-group-title']}>系统提示词</div>
+      <div className={styles['prompt-editor-card']}>
+        <div className={styles['prompt-editor-title']}>摘要提示词</div>
         <textarea
           aria-label="摘要提示词"
-          className="setting-prompt-textarea"
+          className={styles['setting-prompt-textarea']}
           value={cfg.summaryPrompt}
           onChange={(e) => changeDraft({ summaryPrompt: e.target.value })}
         />
       </div>
-      <div className="prompt-editor-card">
-        <div className="prompt-editor-title">翻译提示词</div>
+      <div className={styles['prompt-editor-card']}>
+        <div className={styles['prompt-editor-title']}>翻译提示词</div>
         <textarea
           aria-label="翻译提示词"
-          className="setting-prompt-textarea"
+          className={styles['setting-prompt-textarea']}
           value={cfg.translatePrompt}
           onChange={(e) => changeDraft({ translatePrompt: e.target.value })}
         />
       </div>
-      <div className="settings-action-row">
+      <div className={styles['settings-action-row']}>
         <button
-          className="toggle-action-btn btn-primary"
+          className={`${ctrl['toggle-action-btn']} ${ctrl['btn-primary']}`}
           disabled={savingPrompts}
           onClick={() => void savePrompts()}
         >

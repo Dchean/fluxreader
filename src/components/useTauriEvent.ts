@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { isTauri } from '../lib/api';
+import { isTauri, listenEvent } from '../lib/api';
 
 /**
  * Tauri 事件订阅 hook：组件生命周期内订阅一个事件，卸载时退订。
@@ -24,8 +24,7 @@ export function useTauriEvent<T>(event: string, handler: (payload: T) => void): 
     let unlisten: (() => void) | undefined;
     void (async () => {
       try {
-        const { listen } = await import('@tauri-apps/api/event');
-        const fn = await listen<T>(event, (e) => handlerRef.current(e.payload));
+        const fn = await listenEvent<T>(event, (payload) => handlerRef.current(payload));
         if (disposed) {
           fn();
           return;

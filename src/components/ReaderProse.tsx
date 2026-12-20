@@ -1,5 +1,6 @@
 import type { CSSProperties, MouseEvent } from 'react';
 import { useProseImages } from './useProseImages';
+import styles from './Reader.module.css';
 
 /* ============================================================
    ReaderProse —— 阅读器正文的「源码 / 渲染」分离呈现（审计 F14 / OPT-012）
@@ -19,7 +20,7 @@ import { useProseImages } from './useProseImages';
    - 渲染态   ：现有 .article-prose + dangerouslySetInnerHTML（消毒后 HTML），
                 链接/图片点击代理由调用方传入的 onClick 照旧处理。
 
-   决定与取舍见 .agents/notes/implemented/architecture/2026-11-13-身份时间与协议边角.md；
+   决定与取舍见 .agents/decisions.md；
    真实 SSR 输出回归见 tools/frontend-regression.mjs 的 OPT-012 块。
    ============================================================ */
 
@@ -54,24 +55,24 @@ export function ReaderProse({
   const { ref: imagesRef, markup } = useProseImages(isSourceMode || isStreamingTranslation ? '' : renderHtml, imagePageUrl, imageOwner, imagesEnabled && !isSourceMode && !isStreamingTranslation);
   if (isSourceMode) {
     /* Note: 源码态必须是文本节点插值（React 负责转义）——改回 dangerouslySetInnerHTML
-       即恢复 F14（源码被当 HTML 创建/执行）。见 .agents/notes/implemented/architecture/2026-11-13-身份时间与协议边角.md */
+       即恢复 F14（源码被当 HTML 创建/执行）。见 .agents/decisions.md */
     return (
-      <div className="article-prose raw-render-mode" style={style} onClick={onClick}>
-        <pre className="reader-source-view">{sourceText}</pre>
+      <div className={`${styles['article-prose']} ${styles['raw-render-mode']}`} style={style} onClick={onClick}>
+        <pre className={styles['reader-source-view']}>{sourceText}</pre>
       </div>
     );
   }
   if (isStreamingTranslation) {
     /* 未消毒流式译文：纯文本插值（TASK-065 N11），不进 HTML 渲染路径 */
     return (
-      <div className="article-prose" style={style} onClick={onClick}>
+      <div className={styles['article-prose']} style={style} onClick={onClick}>
         {renderHtml}
       </div>
     );
   }
   return (
     <div
-      className="article-prose"
+      className={styles['article-prose']}
       style={style}
       onClick={onClick}
       ref={imagesRef}

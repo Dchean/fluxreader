@@ -1,6 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
+import styles from '../App.module.css';
 
-// Note: 边界放产品树顶层、为什么不在每个卡片包 — 见 .agents/notes/implemented/architecture/2026-11-01-产品树错误边界放顶层.md
+// Note: 边界放产品树顶层、为什么不在每个卡片包
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -35,10 +36,10 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     const { error } = this.state;
     if (!error) return this.props.children;
     return (
-      <div className="error-boundary-splash bootstrap-error" role="alert">
-        <div className="app-loading-logo"><img src="/logo.svg" alt="" draggable={false} /></div>
-        <p className="bootstrap-error-text">界面渲染出现异常：{error.message || String(error)}</p>
-        <button className="bootstrap-error-retry" onClick={this.reset}>重试</button>
+      <div className={`${styles['error-boundary-splash']} ${styles['bootstrap-error']}`} role="alert">
+        <div className={styles['app-loading-logo']}><img src="/logo.svg" alt="" draggable={false} /></div>
+        <p className={styles['bootstrap-error-text']}>界面渲染出现异常：{error.message || String(error)}</p>
+        <button className={styles['bootstrap-error-retry']} onClick={this.reset}>重试</button>
       </div>
     );
   }

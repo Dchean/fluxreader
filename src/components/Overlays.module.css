@@ -1,0 +1,421 @@
+/* ============================================================
+   全局浮层样式：搜索/命令面板、灯箱、Toast 浮层、错误中心
+   ============================================================ */
+
+/* 全局搜索弹窗 & 命令面板 */
+.search-modal-header {
+  padding: 14px 18px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.search-modal-input {
+  flex: 1;
+  background: transparent;
+  border: none;
+  outline: none;
+  font-size: 14px;
+  color: var(--text-primary);
+  font-family: inherit;
+}
+
+.cp-list {
+  max-height: 60vh;
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.cp-group-title {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+  padding: 10px 12px 4px;
+}
+
+.cp-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 13.5px;
+  color: var(--text-secondary);
+}
+
+.cp-item.active {
+  background: var(--bg-card-hover);
+  color: var(--text-primary);
+}
+
+.cp-item .cp-ico {
+  color: var(--text-tertiary);
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.cp-item.active .cp-ico {
+  color: var(--accent);
+}
+
+.cp-item .cp-label {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cp-item .cp-hint {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  font-family: "Cascadia Mono", Consolas, monospace;
+}
+
+.cp-footer {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 11px;
+  color: var(--text-tertiary);
+  background: var(--bg-elevated);
+  white-space: nowrap;
+}
+
+.cp-footer > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.cp-footer kbd {
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  border: 1px solid var(--border-subtle);
+}
+
+.search-empty {
+  text-align: center;
+  color: var(--text-tertiary);
+  padding: 24px;
+  font-size: 12px;
+}
+
+.search-error-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 24px;
+}
+
+/* 灯箱 */
+.lightbox-overlay {
+  position: fixed;
+  inset: 0;
+  background: var(--bg-overlay);
+  backdrop-filter: blur(14px);
+  z-index: var(--z-lightbox);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: zoom-out;
+}
+
+@keyframes lightboxCardScaleIn {
+  from { opacity: 0; transform: translateY(8px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+
+.lightbox-img {
+  max-width: 85vw;
+  max-height: 80vh;
+  border-radius: 8px;
+  box-shadow: var(--shadow-lightbox-img);
+  animation: lightboxCardScaleIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.lightbox-img[data-cover-fallback="true"] {
+  width: min(480px, 70vw);
+  aspect-ratio: 4 / 3;
+}
+
+.lightbox-img[data-cover-fallback="true"] :global(.svg-icon) {
+  width: 32px;
+  height: 32px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lightbox-img {
+    animation: none !important;
+  }
+}
+
+.lightbox-gallery {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 72px);
+  color: var(--media-overlay-fg);
+  cursor: default;
+}
+
+.lightbox-gallery .lightbox-img {
+  display: block;
+  max-width: min(85vw, calc(100vw - 32px));
+  max-height: calc(100vh - 200px);
+  object-fit: contain;
+}
+
+.lightbox-gallery-image {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 120px;
+}
+
+.lightbox-image-loading {
+  position: absolute;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: var(--media-overlay-bg-strong);
+  white-space: nowrap;
+}
+
+.lightbox-control {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--media-overlay-border);
+  border-radius: 8px;
+  background: var(--media-overlay-bg);
+  color: var(--media-overlay-fg);
+  cursor: pointer;
+}
+
+.lightbox-control:hover {
+  background: var(--media-overlay-hover);
+}
+
+.lightbox-control:disabled,
+.lightbox-control[aria-disabled="true"] {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.lightbox-control:focus-visible {
+  outline: 2px solid var(--media-overlay-fg);
+  outline-offset: 2px;
+}
+
+.lightbox-close {
+  position: absolute;
+  right: 16px;
+  top: 16px;
+}
+
+.lightbox-navigation,
+.lightbox-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
+.lightbox-status {
+  flex-wrap: wrap;
+  padding: 12px;
+}
+
+.lightbox-position {
+  min-width: 64px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.lightbox-previous :global(.svg-icon) {
+  transform: rotate(90deg);
+}
+
+.lightbox-next :global(.svg-icon) {
+  transform: rotate(-90deg);
+}
+
+/* Toast 浮层容器（通过 data-player-offset 避让底部播放条，消除 body.classList 副作用） */
+.toast-layer {
+  position: fixed;
+  right: 20px;
+  bottom: 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  z-index: var(--z-toast-tooltip);
+  pointer-events: none;
+  max-width: min(460px, calc(100vw - 40px));
+  transition: transform 0.25s ease;
+}
+
+.toast-layer[data-player-offset="mini"] {
+  transform: translateY(-72px);
+}
+
+.toast-layer[data-player-offset="expanded"] {
+  transform: translateY(0);
+}
+
+.toast-pill {
+  position: relative;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-toast);
+  padding: 10px 20px;
+  border-radius: var(--radius-md);
+  font-size: 12.5px;
+  font-weight: 500;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(12px) scale(0.96);
+  transition: opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1), transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  text-align: center;
+  white-space: normal;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.toast-pill.visible {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.toast-pill.with-action {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  white-space: normal;
+  max-width: 460px;
+  pointer-events: auto;
+}
+
+.toast-text {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.toast-action-btn {
+  flex-shrink: 0;
+  background: var(--accent);
+  color: var(--accent-fg);
+  border: none;
+  border-radius: var(--radius-sm);
+  padding: 4px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: filter var(--transition-fast);
+}
+
+.toast-action-btn:hover {
+  filter: brightness(1.15);
+}
+
+/* 错误中心弹窗内容 */
+.error-center-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.error-center-close,
+.error-center-dismiss {
+  display: flex;
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  transition: color var(--transition-fast);
+}
+
+.error-center-close:hover,
+.error-center-dismiss:hover {
+  color: var(--text-primary);
+}
+
+.error-center-close :global(.svg-icon) {
+  width: 14px;
+  height: 14px;
+}
+
+.error-center-dismiss :global(.svg-icon) {
+  width: 12px;
+  height: 12px;
+}
+
+.error-center-list {
+  margin: 10px 0;
+  max-height: 320px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.error-center-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--danger) 6%, transparent);
+}
+
+.error-center-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.error-center-retry {
+  flex-shrink: 0;
+  background: var(--accent);
+  color: var(--accent-fg);
+  border: none;
+  border-radius: var(--radius-sm);
+  padding: 3px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: filter var(--transition-fast);
+}
+
+.error-center-retry:hover {
+  filter: brightness(1.15);
+}
+
+.error-center-empty {
+  margin: 18px 0;
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}

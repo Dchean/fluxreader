@@ -5,6 +5,7 @@ import { isTauri } from '../lib/api';
 import { reportCoverFailure } from '../lib/coverImage';
 import { needsImageProxy } from '../lib/imageProxy';
 import { useImageResource } from './useImageResource';
+import ctrl from './controls.module.css';
 
 export interface CoverImageProps {
   src: string | null | undefined;
@@ -52,10 +53,11 @@ export function CoverImage({ src, articleId, pageUrl, className, alt, loading, f
     referrerPolicy={ready.direct ? 'no-referrer' : undefined} data-cover-route={ready.direct ? 'direct' : 'proxy'}
     onError={() => lease?.failDecode()} />;
   const failed = snapshot.status === 'failed';
-  return <div ref={el => { node.current = el; }} className={fallbackClassName ?? `${className} cover-fallback`}
+  return <div ref={el => { node.current = el; }} className={fallbackClassName ?? `${className} ${ctrl['cover-fallback']}`}
+    data-cover-fallback="true"
     data-cover-state={failed ? 'failed' : 'pending'} {...(!failed ? alt ? { role: 'img', 'aria-label': alt } : { 'aria-hidden': true } : {})}>
     <Icons.image />
-    {failed && <button type="button" className="image-retry" aria-label="重新加载图片" title={snapshot.status === 'failed' && snapshot.reason === 'too-large' ? '图片过大，无法加载' : '图片加载失败，重试'}
+    {failed && <button type="button" className={ctrl['image-retry']} aria-label="重新加载图片" title={snapshot.status === 'failed' && snapshot.reason === 'too-large' ? '图片过大，无法加载' : '图片加载失败，重试'}
       onClick={event => { event.stopPropagation(); retry(); }}>重试</button>}
   </div>;
 }

@@ -1,22 +1,22 @@
+import type { ReactElement } from 'react';
+import type { SettingsTabId } from '../../store/types';
 import { Icons } from '../icons';
 
-export const TAB_META: { id: string; title: string; subtitle: string; icon: () => React.ReactElement }[] = [
+export const TAB_META: { id: SettingsTabId; title: string; subtitle: string; icon: () => ReactElement }[] = [
   { id: 'general', title: '通用', subtitle: '订阅源刷新、默认行为、启动方式', icon: Icons.settings },
-  { id: 'appearance', title: '外观', subtitle: '深浅主题模式、全局调色盘方案', icon: Icons.appearance },
-  { id: 'reading', title: '阅读', subtitle: '正文字体、字号、版面、打开方式', icon: Icons.article },
+  { id: 'reading', title: '外观与阅读', subtitle: '深浅主题、调色盘、正文字体、版面与打开方式', icon: Icons.appearance },
   { id: 'feeds', title: '订阅', subtitle: '分类管理、内容布局绑定、AI规则', icon: Icons.rss },
-  { id: 'ai', title: 'AI服务', subtitle: '模型端点配置、连通性探测、自定义提示词', icon: Icons.spark },
   { id: 'sync', title: '同步', subtitle: '同步服务连接、双向增量同步', icon: Icons.refresh },
-  { id: 'shortcuts', title: '快捷键', subtitle: '全键盘导航流转、全局指令', icon: Icons.keyboard },
-  { id: 'about', title: '关于', subtitle: '客户端版本信息、底层架构', icon: Icons.info },
+  { id: 'ai', title: 'AI服务', subtitle: '模型端点配置、连通性探测、自定义提示词', icon: Icons.spark },
+  { id: 'about', title: '数据与关于', subtitle: '便携备份、缓存清理、快捷键与版本信息', icon: Icons.info },
 ];
 
 export const PALETTES = [
-  { id: 'blue', name: '幻境蓝', color: '#4880c8' },
-  { id: 'zinc', name: '锌灰', color: '#6b7280' },
-  { id: 'purple', name: '堇紫', color: '#7873b8' },
-  { id: 'emerald', name: '翡翠', color: '#419e79' },
-  { id: 'terracotta', name: '赤陶', color: '#c46d54' },
+  { id: 'blue', name: '幻境蓝', color: 'var(--palette-swatch-blue)' },
+  { id: 'zinc', name: '锌灰', color: 'var(--palette-swatch-zinc)' },
+  { id: 'purple', name: '堇紫', color: 'var(--palette-swatch-purple)' },
+  { id: 'emerald', name: '翡翠', color: 'var(--palette-swatch-emerald)' },
+  { id: 'terracotta', name: '赤陶', color: 'var(--palette-swatch-terracotta)' },
 ] as const;
 
 /* 字体选项：一律用系统本地字体，不依赖 CDN webfont。
@@ -51,11 +51,6 @@ export interface AiConfigState {
   summaryPrompt: string;
   translatePrompt: string;
 }
-
-export const DEFAULT_PROMPTS = {
-  summary: '你是一名资讯编辑。请用简洁的中文总结这篇文章，输出 3-5 个要点，每个要点一行，以 - 开头。不要重复文章标题。',
-  translate: '你是一名专业译者。请把用户提供的 HTML 片段翻译成简体中文：保留所有 HTML 标签和属性原样不动，只翻译标签内的文本内容。直接输出翻译后的 HTML，不要任何解释或代码块包裹。',
-};
 
 export const CACHE_PERIODS = [
   { days: 7, label: '1 周' },

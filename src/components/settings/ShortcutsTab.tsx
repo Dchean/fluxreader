@@ -1,3 +1,6 @@
+import styles from '../Settings.module.css';
+import ctrl from '../controls.module.css';
+
 /* ---------- TAB 7: 快捷键 ---------- */
 
 export function ShortcutsTab() {
@@ -14,11 +17,11 @@ export function ShortcutsTab() {
     ['Esc', '清除选中/关闭浮层', '全局'],
   ];
   return (
-    <table className="shortcuts-table">
+    <table className={styles['shortcuts-table']}>
       <tbody>
         {rows.map(([key, action, scope]) => (
           <tr key={key}>
-            <td style={{ padding: '8px 0' }}><span className="kbd-tag" style={{ marginLeft: 0 }}>{key}</span></td>
+            <td style={{ padding: '8px 0' }}><span className={ctrl['kbd-tag']} style={{ marginLeft: 0 }}>{key}</span></td>
             <td>{action}</td>
             <td>{scope}</td>
           </tr>

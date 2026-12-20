@@ -12,6 +12,8 @@ import {
 import { Icons } from './icons';
 import { SYNC_SUCCESS_LABEL_MS, syncPillView } from '../lib/syncPill';
 import type { ContentLayoutType, ViewFilterType } from '../types';
+import styles from './Sidebar.module.css';
+import ctrl from './controls.module.css';
 
 /* ============================================================
    Sidebar —— 视图过滤 / 内容布局 / 订阅树 / 同步状态 / 设置入口
@@ -39,12 +41,12 @@ const LAYOUT_ITEMS: { id: ContentLayoutType; label: string; icon: () => React.Re
 function FeedFavicon({ src }: { src: string }) {
   const [failed, setFailed] = useState(false);
   if (!src || failed) {
-    return <span className="feed-favicon-fallback"><Icons.dot /></span>;
+    return <span className={ctrl['feed-favicon-fallback']}><Icons.dot /></span>;
   }
   return (
     <img
       src={src}
-      className="feed-favicon"
+      className={ctrl['feed-favicon']}
       alt=""
       loading="lazy"
       referrerPolicy="no-referrer"
@@ -62,9 +64,6 @@ export function Sidebar() {
   const syncFailure = useAppStore((s) => s.syncFailure);
   const backgroundSyncing = useAppStore((s) => s.backgroundSyncing);
   const syncConnected = useAppStore((s) => s.syncConnected);
-  const localSync = useAppStore((s) => s.localSyncState);
-  const localSyncBusy = useAppStore((s) => s.localSyncBusy);
-  const localSyncError = useAppStore((s) => s.localSyncError);
   const syncAccount = useAppStore((s) => s.syncAccount);
   const syncProtocol = useAppStore((s) => s.syncProtocol);
   const syncLastSync = useAppStore((s) => s.syncLastSync);
@@ -72,7 +71,6 @@ export function Sidebar() {
   /* TASK-116 四态展示：队列统计（等待/部分失败），启动装载与同步完成后的 reload 刷新 */
   const syncWaiting = useAppStore((s) => s.syncWaiting);
   const syncFailed = useAppStore((s) => s.syncFailed);
-  const syncLocalOnly = useAppStore((s) => s.syncLocalOnly);
   const syncBindableRetry = useAppStore((s) => s.syncBindableRetry);
   const syncExpiredUnconfirmed = useAppStore((s) => s.syncExpiredUnconfirmed);
   const syncQueueLastError = useAppStore((s) => s.syncQueueLastError);
@@ -128,13 +126,11 @@ export function Sidebar() {
     syncStatus,
     backgroundSyncing,
     syncConnected,
-    localSync, localSyncBusy, localSyncError,
     account: syncAccount,
     protocol: syncProtocol,
     lastSync: syncLastSync,
     waiting: syncWaiting,
     failed: syncFailed,
-    localOnly: syncLocalOnly,
     bindableRetry: syncBindableRetry,
     expiredUnconfirmed: syncExpiredUnconfirmed,
     subscription: subOutboxStats,
@@ -146,63 +142,63 @@ export function Sidebar() {
   });
 
   return (
-    <aside className="sidebar">
-      <div className="sidebar-fixed-top">
-        <div className="sidebar-brand">
-          <img className="brand-icon" src="/logo.svg" alt="FluxReader" draggable={false} />
+    <aside className={styles['sidebar']} data-sidebar="true">
+      <div className={styles['sidebar-fixed-top']}>
+        <div className={styles['sidebar-brand']}>
+          <img className={styles['brand-icon']} src="/logo.svg" alt="FluxReader" draggable={false} />
           <div>
-            <div className="brand-name">FluxReader</div>
-            <div className="brand-badge">Local-First</div>
+            <div className={styles['brand-name']}>FluxReader</div>
+            <div className={styles['brand-badge']}>Local-First</div>
           </div>
         </div>
 
-        <button type="button" className="sidebar-search-pill" onClick={openSearch}>
+        <button type="button" className={styles['sidebar-search-pill']} data-search-pill="true" onClick={openSearch}>
           <Icons.search />
           <span>全局搜索…</span>
-          <span className="kbd-tag">Ctrl+K</span>
+          <span className={ctrl['kbd-tag']}>Ctrl+K</span>
         </button>
 
         {/* Section 1: 视图 */}
-        <div className="nav-section-title">视图</div>
+        <div className={styles['nav-section-title']}>视图</div>
         {VIEW_ITEMS.map((v) => (
           <button
             key={v.id}
-            className={`nav-tab-item ${activeViewFilter === v.id ? 'active-view' : ''}`}
+            className={`${styles['nav-tab-item']} ${activeViewFilter === v.id ? styles['active-view'] : ''}`}
             onClick={() => selectView(v.id)}
             aria-pressed={activeViewFilter === v.id}
           >
-            <span className="nav-icon"><v.icon /></span>
+            <span className={styles['nav-icon']}><v.icon /></span>
             <span>{v.label}</span>
-            <span className="count-badge">{badge[v.id]}</span>
+            <span className={styles['count-badge']}>{badge[v.id]}</span>
           </button>
         ))}
 
         {/* Section 2: 内容布局 */}
-        <div className="nav-section-title" style={{ marginTop: 6 }}>内容布局</div>
+        <div className={styles['nav-section-title']} style={{ marginTop: 6 }}>内容布局</div>
         {LAYOUT_ITEMS.map((l) => (
           <button
             key={l.id}
-            className={`nav-tab-item ${activeContentLayout === l.id ? 'active-layout' : ''}`}
+            className={`${styles['nav-tab-item']} ${activeContentLayout === l.id ? styles['active-layout'] : ''}`}
             onClick={() => selectLayout(l.id)}
             aria-pressed={activeContentLayout === l.id}
           >
-            <span className="nav-icon"><l.icon /></span>
+            <span className={styles['nav-icon']}><l.icon /></span>
             <span>{l.label}</span>
           </button>
         ))}
 
         {/* Section 3: 订阅源工具栏 */}
-        <div className="nav-section-title" style={{ marginTop: 6 }}>
+        <div className={styles['nav-section-title']} style={{ marginTop: 6 }}>
           <span>订阅源</span>
-          <div className="feed-header-actions">
-            <button className="icon-sub-btn" onClick={toggleAllFolders} title="展开/收起全部">
+          <div className={styles['feed-header-actions']}>
+            <button className={styles['icon-sub-btn']} onClick={toggleAllFolders} title="展开/收起全部">
               <Icons.eye />
             </button>
-            <button className="icon-sub-btn" onClick={openNewCategoryModal} title="新建分类">
+            <button className={styles['icon-sub-btn']} onClick={openNewCategoryModal} title="新建分类">
               <Icons.newFolder />
             </button>
             <button
-              className="icon-sub-btn"
+              className={styles['icon-sub-btn']}
               onClick={() => openAddFeedModal(categories[0]?.id ?? '')}
               title="添加订阅源"
             >
@@ -213,17 +209,17 @@ export function Sidebar() {
       </div>
 
       {/* 中部滚动订阅树 */}
-      <div className="sidebar-scrollable-feeds">
+      <div className={styles['sidebar-scrollable-feeds']}>
         <button
-          className={`feed-leaf-item feed-all-row ${activeFeedFilter === 'all' ? 'active-feed' : ''}`}
+          className={`${styles['feed-leaf-item']} ${styles['feed-all-row']} ${activeFeedFilter === 'all' ? styles['active-feed'] : ''}`}
           onClick={() => selectFeed('all')}
           aria-current={activeFeedFilter === 'all' ? 'true' : undefined}
         >
-          <div className="feed-leaf-name">
-            <span className="feed-favicon-fallback"><Icons.grid /></span>
-            <span className="feed-leaf-title" style={{ fontWeight: 600 }}>全部订阅源</span>
+          <div className={styles['feed-leaf-name']}>
+            <span className={ctrl['feed-favicon-fallback']}><Icons.grid /></span>
+            <span className={styles['feed-leaf-title']} style={{ fontWeight: 600 }}>全部订阅源</span>
           </div>
-          <span className="feed-count-badge">{treeCounts.get('all') ?? 0}</span>
+          <span className={styles['feed-count-badge']}>{treeCounts.get('all') ?? 0}</span>
         </button>
 
         {filteredCategories.length === 0 && (
@@ -237,21 +233,21 @@ export function Sidebar() {
             (f) => resolveFeedLayout(f, cat.layout) === activeContentLayout,
           );
           return (
-            <div className="feed-group-tree" key={cat.id}>
-              <div className={`feed-folder-header ${activeFeedFilter === cat.id ? 'active-feed' : ''}`}>
+            <div className={styles['feed-group-tree']} key={cat.id}>
+              <div className={`${styles['feed-folder-header']} ${activeFeedFilter === cat.id ? styles['active-feed'] : ''}`}>
                 <button
                   type="button"
-                  className="feed-folder-title"
+                  className={styles['feed-folder-title']}
                   onClick={() => selectFeed(cat.id)}
                   aria-current={activeFeedFilter === cat.id ? 'true' : undefined}
                 >
-                  <span className="nav-icon"><Icons.folder /></span>
+                  <span className={styles['nav-icon']}><Icons.folder /></span>
                   <span>{cat.name}</span>
                 </button>
-                <div className="feed-folder-right">
-                  <span className="feed-count-badge" title="当前筛选下的条数">{treeCounts.get(cat.id) ?? 0}</span>
+                <div className={styles['feed-folder-right']}>
+                  <span className={styles['feed-count-badge']} title="当前筛选下的条数">{treeCounts.get(cat.id) ?? 0}</span>
                   <button
-                    className="feed-row-act-btn"
+                    className={styles['feed-row-act-btn']}
                     onClick={(e) => {
                       e.stopPropagation();
                       openRenameCatModal(cat.id);
@@ -261,7 +257,7 @@ export function Sidebar() {
                     <Icons.edit />
                   </button>
                   <button
-                    className={`folder-chevron-btn ${cat.collapsed ? 'collapsed' : ''}`}
+                    className={`${styles['folder-chevron-btn']} ${cat.collapsed ? styles['collapsed'] : ''}`}
                     onClick={(e) => {
                       e.stopPropagation();
                       toggleFolderCollapse(cat.id);
@@ -274,13 +270,14 @@ export function Sidebar() {
                 </div>
               </div>
               {!cat.collapsed && (
-                <div className="feed-sub-list">
+                <div className={styles['feed-sub-list']}>
                   {matchingFeeds.map((f) => (
                     <div
                       key={f.id}
-                      className={`feed-leaf-item ${activeFeedFilter === f.id ? 'active-feed' : ''}`}
+                      className={`${styles['feed-leaf-item']} ${activeFeedFilter === f.id ? styles['active-feed'] : ''}`}
                       title={f.name}
                       data-ctx="feed"
+                      data-feed-row="true"
                       data-id={f.id}
                       data-cat={cat.id}
                       onClick={(e) => {
@@ -291,28 +288,29 @@ export function Sidebar() {
                     >
                       <button
                         type="button"
-                        className="feed-leaf-select"
+                        className={styles['feed-leaf-select']}
+                        data-feed-select="true"
                         onClick={() => selectFeed(f.id)}
                         aria-current={activeFeedFilter === f.id ? 'true' : undefined}
                       >
-                        <span className="feed-leaf-name">
+                        <span className={styles['feed-leaf-name']}>
                           <FeedFavicon src={f.favicon ?? ''} />
-                          <span className="feed-leaf-title">{f.name}</span>
+                          <span className={styles['feed-leaf-title']}>{f.name}</span>
                           {f.fetchFailed && (
                             <span
-                              className="feed-error-dot"
+                              className={styles['feed-error-dot']}
                               title="最近一次抓取失败"
                             >
                               ⚠
                             </span>
                           )}
                         </span>
-                        <span className="feed-count-badge" title="当前筛选下的条数">{treeCounts.get(f.id) ?? 0}</span>
+                        <span className={styles['feed-count-badge']} title="当前筛选下的条数">{treeCounts.get(f.id) ?? 0}</span>
                       </button>
-                      <span className="feed-leaf-actions">
+                      <span className={styles['feed-leaf-actions']} data-feed-actions="true">
                         <button
                           type="button"
-                          className="feed-row-act-btn"
+                          className={styles['feed-row-act-btn']}
                           onClick={(e) => {
                             e.stopPropagation();
                             refreshOneFeed(f.id);
@@ -325,7 +323,7 @@ export function Sidebar() {
                         </button>
                         <button
                           type="button"
-                          className="feed-row-act-btn"
+                          className={styles['feed-row-act-btn']}
                           onClick={(e) => {
                             e.stopPropagation();
                             openEditFeedModal(f.id);
@@ -347,44 +345,39 @@ export function Sidebar() {
       </div>
 
       {/* 底部固定区 */}
-      <div className="sidebar-fixed-bottom">
+      <div className={styles['sidebar-fixed-bottom']}>
         {/* OPT-017E：错误中心入口——仅在有待处理错误时渲染（条目清空即消失）；
             点击打开面板，逐条可重试/忽略。不占常驻空间、不与 toast 角标互挤。 */}
         {errors.length > 0 && (
           <button
-            className="sidebar-error-center"
+            className={styles['sidebar-error-center']}
             onClick={openErrorCenter}
             title="查看失败记录与重试入口"
           >
             <Icons.notification />
             <span>错误中心</span>
-            <span className="error-center-badge">{errors.length}</span>
+            <span className={styles['error-center-badge']}>{errors.length}</span>
           </button>
         )}
-        <div className={`sync-status-row sync-status-row--${syncView.tone}`}>
+        <div className={`${styles['sync-status-row']}${styles[`sync-status-row--${syncView.tone}`] ? ` ${styles[`sync-status-row--${syncView.tone}`]}` : ''}`}>
           <button
             type="button"
-            className="sync-indicator-button"
+            className={styles['sync-indicator-button']}
+            data-sync-indicator="true"
             onClick={() => {
-              const state = useAppStore.getState();
-              if (!state.syncConnected && state.localSyncState?.connected) void state.runLocalSync();
-              else if (!state.syncConnected && state.localSyncState === null) {
-                void state.refreshLocalSyncStatus().then((status) => {
-                  if (status.connected) void useAppStore.getState().runLocalSync();
-                  else void triggerManualSync();
-                }).catch(() => { state.openSettingsTab('sync'); });
-              } else void triggerManualSync();
+              void triggerManualSync();
             }}
             disabled={syncView.busy}
             aria-label={syncView.syncAriaLabel}
             aria-busy={syncView.busy}
             title={syncView.title}
           >
-            <span className={`sync-dot sync-dot--${syncView.tone}`} aria-hidden="true" />
+            <span className={`${styles['sync-dot']} ${styles[`sync-dot--${syncView.tone}`]}`} aria-hidden="true" />
           </button>
           <button
             type="button"
-            className="sync-status-pill"
+            className={styles['sync-status-pill']}
+            data-sync-pill="true"
             onClick={() => openSettingsTab('sync')}
             aria-label={syncView.settingsAriaLabel}
             title={syncView.title}
@@ -395,10 +388,10 @@ export function Sidebar() {
             {syncView.announcement}
           </span>
         </div>
-        <button className="nav-tab-item" onClick={openSettings}>
-          <span className="nav-icon"><Icons.settings /></span>
+        <button className={styles['nav-tab-item']} onClick={openSettings}>
+          <span className={styles['nav-icon']}><Icons.settings /></span>
           <span>设置中心</span>
-          <span className="kbd-tag">Ctrl+,</span>
+          <span className={ctrl['kbd-tag']}>Ctrl+,</span>
         </button>
       </div>
     </aside>

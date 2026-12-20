@@ -1,0 +1,35 @@
+:root {
+  --bg-base: var(--surface-base);
+  --bg-sidebar: var(--surface-sidebar);
+  --bg-timeline: var(--surface-timeline);
+  --bg-reader: var(--surface-reader);
+  --bg-card: var(--surface-card);
+  --bg-card-hover: var(--surface-hover);
+  --bg-card-active: var(--surface-selected);
+  --bg-elevated: var(--surface-elevated);
+  --bg-overlay: var(--surface-overlay);
+  --text-primary: var(--foreground-primary);
+  --text-secondary: var(--foreground-secondary);
+  --text-tertiary: var(--foreground-tertiary);
+  --border-subtle: var(--border-divider);
+  --border-strong: var(--border-control);
+  --accent: var(--button-primary-bg);
+  --accent-fg: var(--button-primary-text);
+  --accent-light: var(--foreground-accent);
+  --accent-glow: var(--focus-shadow);
+  --accent-subtle: var(--surface-accent);
+  --badge-bg: var(--surface-muted);
+  --danger: var(--status-danger-text);
+  --sync-ok: var(--status-success-text);
+  --feed-error: var(--status-warning-text);
+  --star-color: var(--status-warning-text);
+  --local-badge-fg: var(--local-badge-text);
+  --status-info-fg: var(--status-info-text);
+  --status-warning-fg: var(--status-warning-text);
+  --status-danger-fg: var(--status-danger-text);
+  --status-success-fg: var(--status-success-text);
+  --control-border-width: 1px;
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
+  --disabled-opacity: 0.55;
+}

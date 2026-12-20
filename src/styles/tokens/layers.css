@@ -1,0 +1,18 @@
+:root {
+  --z-sticky: 10;
+  --z-sidebar: 20;
+  --z-resize-handle: 30;
+  --z-floating-bar: 40;
+  --z-window-controls: 50;
+  --z-player-full: 60;
+  --z-lightbox: 65;
+  --z-modal: 70;
+  --z-modal-child: 75;
+  --z-toast-tooltip: 90;
+  --z-dropdown: 100;
+  --z-confirm: 110;
+  --z-context-menu: 120;
+  --z-close-ask: 125;
+  --z-error-boundary: 130;
+  --z-restore-lock: 140;
+}

@@ -1,18 +1,23 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { useAppStore } from '../../store';
-import { api, extractError, type RetentionFailure } from '../../lib/api';
-import { FluxDropdown, SettingCard, ConfirmDialog } from '../primitives';
-import { useTauriEvent } from '../useTauriEvent';
+import { getSettingNumericRange } from '../../store/settingsValidation';
+import { api, extractError } from '../../lib/api';
+import { ConfirmDialog, Dropdown, SettingRow } from '../../ui';
 import { CACHE_PERIODS } from './shared';
+import styles from '../Settings.module.css';
+import ctrl from '../controls.module.css';
 
 /* ---------- 缓存清理（文章 / AI 产物） ---------- */
 
-// Note: 未读永不清理与远端回灌语义 — 见 .agents/notes/implemented/architecture/2026-11-13-身份时间与协议边角.md
+// Note: 未读永不清理与远端回灌语义
 export function CacheCleanupSection() {
   const showToast = useAppStore((s) => s.showToast);
   const dataMode = useAppStore((s) => s.dataMode);
   const reloadFromBackend = useAppStore((s) => s.reloadFromBackend);
   const retentionDays = useAppStore((s) => s.settings.readBodyRetentionDays);
+  const settingsSchema = useAppStore((s) => s.settingsSchema);
+  const [schemaRetentionMin, retentionMax] = getSettingNumericRange(settingsSchema, 'readBodyRetentionDays');
+  const retentionMin = Math.max(1, schemaRetentionMin);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const libraryGeneration = useAppStore((s) => s.libraryGeneration);
   const libraryRestoreBusy = useAppStore((s) => s.libraryRestoreBusy);
@@ -24,31 +29,15 @@ export function CacheCleanupSection() {
   const [days, setDays] = useState(30);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<'articles' | 'ai' | null>(null);
-  /* 正文保留维护的可见失败：调度器连续失败达到阈值时登记到库并发事件。
-     打开设置页时读一次——事件只在失败当刻发，错过就永久看不到；重试成功后
-     后端清除标记，这里同步清空。 */
-  const [retentionFailure, setRetentionFailure] = useState<RetentionFailure | null>(null);
+  const retentionHealth = useAppStore((s) => s.retentionHealth);
+  const setRetentionHealth = useAppStore((s) => s.setRetentionHealth);
   const [retentionRetrying, setRetentionRetrying] = useState(false);
-  useEffect(() => {
-    if (dataMode !== 'tauri') return;
-    let disposed = false;
-    void api.retentionHealth()
-      .then((failure) => { if (!disposed) setRetentionFailure(failure); })
-      .catch(() => { /* 读不到失败状态不制造第二个故障 */ });
-    return () => { disposed = true; };
-  }, [dataMode]);
-  useTauriEvent<{ message: string; failures: number }>('retention-error', (e) => {
-    setRetentionFailure((prev) => prev
-      ? { ...prev, message: e.message, failures: e.failures }
-      : { message: e.message, failures: e.failures, since: Math.floor(Date.now() / 1000) });
-  });
-  useTauriEvent('retention-recovered', () => setRetentionFailure(null));
 
   const retryRetention = async () => {
     setRetentionRetrying(true);
     try {
       const released = await api.retentionRetry();
-      setRetentionFailure(null);
+      setRetentionHealth({ healthy: true, consecutiveFailures: 0, lastFailure: null });
       showToast(released === null ? '清理完成' : `清理完成，释放 ${released} 篇正文`);
     } catch (e) {
       showToast(`重试清理失败：${extractError(e)}`);
@@ -69,7 +58,7 @@ export function CacheCleanupSection() {
     if (!draft || !canSaveRetention()) return;
     const text = draft.text.trim();
     const value = Number(text);
-    if (!/^\d+$/.test(text) || !Number.isInteger(value) || value < 1 || value > 3650) {
+    if (!/^\d+$/.test(text) || !Number.isInteger(value) || value < retentionMin || value > retentionMax) {
       setRetentionDraft({ ...draft, invalid: true });
       return;
     }
@@ -104,10 +93,10 @@ export function CacheCleanupSection() {
 
   return (
     <>
-      <div className="settings-group-title" style={{ marginTop: 20 }}>正文保留</div>
-      <SettingCard title="已读正文保留" desc="仅限已读、未收藏正文；未读与收藏的已有正文长期保留">
+      <div className={styles['settings-group-title']} style={{ marginTop: 20 }}>正文保留</div>
+      <SettingRow title="已读正文保留" description="仅限已读、未收藏正文；未读与收藏的已有正文长期保留">
         <div ref={retentionModeRef} inert={libraryRestoreBusy}>
-          <FluxDropdown width={130} ariaLabel="已读正文保留" value={limited ? 'limited' : 'permanent'}
+          <Dropdown width={130} ariaLabel="已读正文保留" value={limited ? 'limited' : 'permanent'}
             onChange={(value) => {
               if (!canSaveRetention()) return;
               if (value === 'limited' && limited) { commitRetentionDraft(); return; }
@@ -117,21 +106,21 @@ export function CacheCleanupSection() {
             }}
             options={[{ value: 'permanent', label: '永久保留' }, { value: 'limited', label: '限定天数' }]} />
         </div>
-      </SettingCard>
-      {retentionFailure && (
-        <div className="settings-action-row">
-          <span className="settings-action-help" role="alert">
-            正文清理连续失败 {retentionFailure.failures} 次：{retentionFailure.message}
+      </SettingRow>
+      {retentionHealth && !retentionHealth.healthy && (
+        <div className={styles['settings-action-row']}>
+          <span className={styles['settings-action-help']} role="alert">
+            正文清理连续失败 {retentionHealth.consecutiveFailures} 次：{retentionHealth.lastFailure ?? '未知原因'}
           </span>
-          <button className="toggle-action-btn" disabled={retentionRetrying}
+          <button className={ctrl['toggle-action-btn']} disabled={retentionRetrying}
             onClick={() => void retryRetention()}>
             {retentionRetrying ? '重试中…' : '立即重试'}
           </button>
         </div>
       )}
       {limited && <>
-        <SettingCard title="保留天数（1–3650）">
-          <input key={libraryGeneration} className="setting-input" style={{ width: 100 }} type="text" inputMode="numeric"
+        <SettingRow title={`保留天数（${retentionMin}–${retentionMax}）`}>
+          <input key={libraryGeneration} className={ctrl['setting-input']} style={{ width: 100 }} type="text" inputMode="numeric"
             aria-label="已读正文保留天数" aria-invalid={draft?.invalid || undefined}
             aria-describedby={draft?.invalid ? retentionErrorId : undefined} disabled={libraryRestoreBusy}
             value={draft?.text ?? String(retentionDays || 30)}
@@ -144,41 +133,40 @@ export function CacheCleanupSection() {
               if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
               event.preventDefault(); event.stopPropagation(); commitRetentionDraft();
             }} />
-        </SettingCard>
-        {draft?.invalid && <p id={retentionErrorId} className="settings-action-help" role="alert">请输入 1–3650 的整数天数</p>}
+        </SettingRow>
+        {draft?.invalid && <p id={retentionErrorId} className={styles['settings-action-help']} role="alert">请输入 {retentionMin}–{retentionMax} 的整数天数</p>}
       </>}
-      <div className="settings-group-title" style={{ marginTop: 20 }}>缓存清理</div>
-      <SettingCard title="按发表时间清理" desc="释放已读、未收藏且无待同步状态的旧正文；保留条目身份和读藏状态">
-        <FluxDropdown
+      <div className={styles['settings-group-title']} style={{ marginTop: 20 }}>缓存清理</div>
+      <SettingRow title="按发表时间清理" description="释放已读、未收藏且无待同步状态的旧正文；保留条目身份和读藏状态">
+        <Dropdown
           width={110}
           value={String(days)}
           onChange={(v) => setDays(Number(v))}
           options={CACHE_PERIODS.map((p) => ({ value: String(p.days), label: p.label }))}
         />
-      </SettingCard>
-      <div className="settings-action-row">
-        <button className="toggle-action-btn" disabled={busy} onClick={() => setConfirm('articles')}>
+      </SettingRow>
+      <div className={styles['settings-action-row']}>
+        <button className={ctrl['toggle-action-btn']} disabled={busy} onClick={() => setConfirm('articles')}>
           释放旧正文
         </button>
-        <button className="toggle-action-btn" disabled={busy} onClick={() => setConfirm('ai')}>
+        <button className={ctrl['toggle-action-btn']} disabled={busy} onClick={() => setConfirm('ai')}>
           清理 AI 缓存
         </button>
       </div>
-      {/* TASK-102：压缩至 ≤48 字——（收藏除外）/正文保留两条约束保留，
-          「重新打开文章可再次生成」为推导性解释 → 删除 */}
-      <div className="mini-dialog-hint" style={{ marginTop: 8 }}>
+      <div className={ctrl['mini-dialog-hint']} style={{ marginTop: 8 }}>
         未读与收藏正文保留；远端仍有的正文可能在同步后重新获取。
         「清理 AI 缓存」仅清摘要与翻译缓存，正文保留。
       </div>
       <ConfirmDialog
         open={confirm !== null}
         title={confirm === 'articles' ? '释放旧正文' : '清理 AI 缓存'}
-        message={confirm === 'articles'
+        description={confirm === 'articles'
           ? `将释放发表于 ${days} 天前、已读、未收藏且无待同步状态的正文，保留条目身份和读藏状态。未读与收藏正文保留；远端仍有的正文可能重新获取。此操作不可撤销。`
           : `将清除发表于 ${days} 天前文章的 AI 摘要与翻译缓存，正文保留。`}
-        confirmText="确认清理"
+        confirmLabel="确认清理"
+        cancelLabel="取消"
         onConfirm={() => { if (confirm) void run(confirm); }}
-        onCancel={() => setConfirm(null)}
+        onClose={() => setConfirm(null)}
       />
     </>
   );

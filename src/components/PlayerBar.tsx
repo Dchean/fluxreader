@@ -5,11 +5,14 @@ import { formatDuration } from '../lib/format';
 import { Icons } from './icons';
 import { CoverImage } from './CoverImage';
 import { useFocusTrap } from './useFocusTrap';
+import { OVERLAY_LAYER, registerOverlay } from '../ui';
 import {
   audioFailureKey,
   shouldReportAudioFailure,
   type AudioFailureSnapshot,
 } from '../lib/copyPolicy';
+import styles from './PlayerBar.module.css';
+import ctrl from './controls.module.css';
 
 /* ============================================================
    播客底部播放条 —— Mini Player
@@ -20,23 +23,34 @@ import {
    「61:40」式歧义时间，与播客卡片的 1:01:40 口径分叉。
    ============================================================ */
 
-/** 续播记录 settings 键（含 url/title/show/cover/pos/duration/updatedAt） */
+/** 续播记录 localStorage 键（含 url/title/show/cover/pos/duration/updatedAt） */
 const PLAYBACK_KEY = 'last_playback';
 
 function persistPlayback(p: {
   url: string; title: string; show: string; cover: string; positionSec: number; durationSec: number;
 }) {
-  // 只在 Tauri 环境落库（浏览器 mock 无 IPC）
-  if (!isTauri()) return;
-  void api.setSetting(PLAYBACK_KEY, JSON.stringify({
-    url: p.url, title: p.title, show: p.show, cover: p.cover,
-    positionSec: p.positionSec, durationSec: p.durationSec, updatedAt: Date.now(),
-  })).catch(() => {/* 落库失败不影响播放 */ });
+  if (!isTauri() || useAppStore.getState().libraryRestoreBusy) return;
+  try {
+    localStorage.setItem(PLAYBACK_KEY, JSON.stringify({
+      url: p.url, title: p.title, show: p.show, cover: p.cover,
+      positionSec: p.positionSec, durationSec: p.durationSec, updatedAt: Date.now(),
+    }));
+  } catch { /* 存储不可用不影响播放 */ }
 }
 
 function clearPlayback() {
   if (!isTauri()) return;
-  void api.setSetting(PLAYBACK_KEY, '').catch(() => {});
+  try {
+    localStorage.removeItem(PLAYBACK_KEY);
+  } catch { /* ignore */ }
+}
+
+function readPlayback(): string | null {
+  try {
+    return localStorage.getItem(PLAYBACK_KEY);
+  } catch {
+    return null;
+  }
 }
 
 export function PlayerBar() {
@@ -98,24 +112,20 @@ export function PlayerBar() {
   useEffect(() => {
     if (!player.isActive || !player.audioUrl) return;
     if (!isTauri()) return;
-    let alive = true;
     lastSaveRef.current = -1;
     pendingResumeRef.current = null;
-    void api.getSetting(PLAYBACK_KEY).then((raw) => {
-      if (!alive || !raw) return;
-      try {
-        const r = JSON.parse(raw) as { url?: string; positionSec?: number; durationSec?: number };
-        const pos = Number(r.positionSec) || 0;
-        const dur = Number(r.durationSec) || 0;
-        // 命中同一集、有有效位置、且未接近结束（< 时长-5s）→ 续播
-        if (r.url === player.audioUrl && pos > 0 && (dur <= 0 || pos < dur - 5)) {
-          pendingResumeRef.current = { url: r.url, pos };
-          /* P2-2：元数据若已就绪（本地文件/缓存命中）立即续播，否则等 onMeta */
-          applyPendingResume(audioRef.current, player.audioUrl);
-        }
-      } catch { /* 坏记录忽略 */ }
-    });
-    return () => { alive = false; };
+    const raw = readPlayback();
+    if (!raw) return;
+    try {
+      const r = JSON.parse(raw) as { url?: string; positionSec?: number; durationSec?: number };
+      const pos = Number(r.positionSec) || 0;
+      const dur = Number(r.durationSec) || 0;
+      // 命中同一集、有有效位置、且未接近结束（< 时长-5s）→ 续播
+      if (r.url === player.audioUrl && pos > 0 && (dur <= 0 || pos < dur - 5)) {
+        pendingResumeRef.current = { url: r.url, pos };
+        applyPendingResume(audioRef.current, player.audioUrl);
+      }
+    } catch { /* 坏记录忽略 */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [player.audioUrl, player.isActive]);
 
@@ -260,46 +270,46 @@ export function PlayerBar() {
 
   return (
     <>
-      {/* 常驻挂载：可见性交给 .active + display 离散过渡（base.css REQ-005 段），
+      {/* 常驻挂载：可见性交给 .active + display 离散过渡（PlayerBar.module.css REQ-005 段），
           出现与消失两个方向都会过渡。原先 !isActive 时直接 return null，
           元素被立即卸载，只有挂载键帧能播出现方向，消失仍是硬切。 */}
-      <div className={`podcast-bottom-bar ${player.isActive ? 'active' : ''}`}>
+      <div className={`${styles['podcast-bottom-bar']} ${player.isActive ? styles['active'] : ''}`}>
         {/* 单例 audio：仍随 isActive 挂载/卸载（播放生命周期与原先一致），src 变更即换剧集。续播 seek 在 onMeta 做。 */}
         {player.isActive && <audio key={player.audioUrl} ref={audioRef} src={player.audioUrl} preload="metadata" />}
 
-        <div className="player-track-info">
+        <div className={styles['player-track-info']}>
           {/* 封面：共享 CoverImage（与卡片/全屏播放器共用同一缓存与上报去重） */}
-          <CoverImage src={player.cover} articleId={player.coverEntryId} pageUrl={player.coverPageUrl} enabled={player.isActive} className="player-cover" alt="cover" />
-          <div className="player-titles">
-            <div className="player-title">{player.title}</div>
-            <div className="player-subtitle">{player.showName}</div>
+          <CoverImage src={player.cover} articleId={player.coverEntryId} pageUrl={player.coverPageUrl} enabled={player.isActive} className={styles['player-cover']} alt="cover" />
+          <div className={styles['player-titles']}>
+            <div className={styles['player-title']}>{player.title}</div>
+            <div className={styles['player-subtitle']}>{player.showName}</div>
           </div>
         </div>
 
-        <div className="player-center-controls">
-          <div className="player-buttons-row">
+        <div className={styles['player-center-controls']}>
+          <div className={styles['player-buttons-row']}>
             {/* TASK-100 U4：播放器六控件全部 SVG 化（暂停/播放/关闭/快退/快进/全屏图标来自 Icons），颜色走 currentColor */}
-            <button className="win-btn skip-btn" onClick={() => skipPlayer(-15)} title="后退 15 秒">
+            <button className={`${ctrl['win-btn']} ${ctrl['skip-btn']}`} onClick={() => skipPlayer(-15)} title="后退 15 秒">
               <Icons.rotateCcw />
               <span>15</span>
             </button>
             <button
-              className="podcast-play-circle"
+              className={ctrl['podcast-play-circle']}
               onClick={togglePlayerPlay}
               style={{ width: 32, height: 32, fontSize: 11 }}
               title={player.isPlaying ? '暂停 (Space)' : '播放 (Space)'}
             >
               {player.isPlaying ? <Icons.pause /> : <Icons.play />}
             </button>
-            <button className="win-btn skip-btn" onClick={() => skipPlayer(30)} title="快进 30 秒">
+            <button className={`${ctrl['win-btn']} ${ctrl['skip-btn']}`} onClick={() => skipPlayer(30)} title="快进 30 秒">
               <span>30</span>
               <Icons.rotateCw />
             </button>
           </div>
-          <div className="player-progress-row">
-            <span className="player-time-tag">{formatDuration(player.positionSec)}</span>
+          <div className={styles['player-progress-row']}>
+            <span className={styles['player-time-tag']}>{formatDuration(player.positionSec)}</span>
             <div
-              className="player-progress-track"
+              className={styles['player-progress-track']}
               onClick={(e) => {
                 if (player.durationSec <= 0) return;
                 const rect = e.currentTarget.getBoundingClientRect();
@@ -327,26 +337,26 @@ export function PlayerBar() {
                 }
               }}
             >
-              <div className="player-progress-fill" style={{ width: `${pct}%` }} />
+              <div className={styles['player-progress-fill']} style={{ width: `${pct}%` }} />
             </div>
-            <span className="player-time-tag">{formatDuration(player.durationSec)}</span>
+            <span className={styles['player-time-tag']}>{formatDuration(player.durationSec)}</span>
           </div>
         </div>
 
-        <div className="player-right-controls">
-          <button className="toggle-action-btn" onClick={togglePlayerExpanded} title="展开全屏播放器"
+        <div className={styles['player-right-controls']}>
+          <button className={ctrl['toggle-action-btn']} onClick={togglePlayerExpanded} title="展开全屏播放器"
             style={{ padding: '2px 8px', fontSize: 11 }}>
             <Icons.maximize />
             <span>展开</span>
           </button>
           <button
-            className="toggle-action-btn"
+            className={ctrl['toggle-action-btn']}
             onClick={cyclePlaybackSpeed}
             style={{ padding: '2px 8px', fontSize: 11 }}
           >
             {player.speed.toFixed(1)}x
           </button>
-          <button className="win-btn" onClick={closePodcastBar} title="关闭播放器"><Icons.x /></button>
+          <button className={ctrl['win-btn']} onClick={closePodcastBar} title="关闭播放器"><Icons.x /></button>
         </div>
       </div>
 
@@ -394,12 +404,22 @@ function PlayerFullOverlay({
      循环限制在播放器卡内、关闭时焦点还原到触发元素（此前有 role=dialog 无焦点
      管理，Tab 会穿透到被覆盖的三栏）。 */
   const fullCardRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+  useEffect(() => {
+    if (!open) return undefined;
+    return registerOverlay(() => onCloseRef.current(), OVERLAY_LAYER.PLAYER_FULL);
+  }, [open]);
   const { onTrapKeyDown } = useFocusTrap(open, fullCardRef);
   return (
     /* 复核 P3-1：role 与 aria-label 必须同元素——读屏把带 role 的外层 overlay
        播报为「无名对话框」；内层 card 只承担焦点陷阱面板（tabIndex=-1）。 */
     <div
-      className={`player-full-overlay ${open ? 'open' : ''}`}
+      className={`${styles['player-full-overlay']} ${open ? styles['open'] : ''}`}
+      data-overlay-open={open ? 'true' : undefined}
+      inert={!open || undefined}
       role="dialog"
       aria-modal="true"
       aria-label="全屏播放器"
@@ -408,30 +428,30 @@ function PlayerFullOverlay({
       <div
         ref={fullCardRef}
         tabIndex={-1}
-        className="player-full-card"
+        className={styles['player-full-card']}
         onClick={(e) => e.stopPropagation()}
         onKeyDown={onTrapKeyDown}
       >
-        <div className="player-full-cover-wrap">
+        <div className={styles['player-full-cover-wrap']}>
           <CoverImage
             src={player.cover}
             articleId={player.coverEntryId}
             pageUrl={player.coverPageUrl}
             enabled={open}
-            className="player-full-cover"
+            className={styles['player-full-cover']}
             alt=""
-            fallbackClassName="player-full-cover player-full-cover-fallback cover-fallback"
-            empty={<div className="player-full-cover player-full-cover-fallback" />}
+            fallbackClassName={`${styles['player-full-cover']} ${styles['player-full-cover-fallback']} ${ctrl['cover-fallback']}`}
+            empty={<div className={`${styles['player-full-cover']} ${styles['player-full-cover-fallback']}`} />}
           />
         </div>
-        <div className="player-full-meta">
-          <div className="player-full-show">{player.showName}</div>
-          <div className="player-full-title">{player.title}</div>
-          <div className="player-full-progress">
+        <div className={styles['player-full-meta']}>
+          <div className={styles['player-full-show']}>{player.showName}</div>
+          <div className={styles['player-full-title']}>{player.title}</div>
+          <div>
             {/* 全屏进度条：此前只能鼠标点击 seek（无 role/tabIndex）。
                 这里补齐与迷你条一致的 slider 语义 + 键盘 seek（方向键 ±5 秒），
                 键盘动作与鼠标点击同源（都走 onSeek）。 */}
-            <div className="player-progress-track player-full-track"
+            <div className={`${styles['player-progress-track']} ${styles['player-full-track']}`}
               role="slider"
               tabIndex={0}
               aria-label="播放进度"
@@ -448,31 +468,31 @@ function PlayerFullOverlay({
                 }
               }}
               onClick={(e) => seekByRatio(e.clientX, e.currentTarget)}>
-              <div className="player-progress-fill" style={{ width: `${pct}%` }} />
+              <div className={styles['player-progress-fill']} style={{ width: `${pct}%` }} />
             </div>
-            <div className="player-full-times">
+            <div className={styles['player-full-times']}>
               <span>{formatDuration(player.positionSec)}</span>
               <span>{formatDuration(player.durationSec)}</span>
             </div>
           </div>
-          <div className="player-full-controls">
-            <button className="win-btn skip-btn" onClick={() => onSkip(-15)} title="后退 15 秒">
+          <div className={styles['player-full-controls']}>
+            <button className={`${ctrl['win-btn']} ${ctrl['skip-btn']}`} onClick={() => onSkip(-15)} title="后退 15 秒">
               <Icons.rotateCcw />
               <span>15</span>
             </button>
-            <button className="podcast-play-circle player-full-play" onClick={onPlayPause}
+            <button className={`${ctrl['podcast-play-circle']} ${styles['player-full-play']}`} onClick={onPlayPause}
               title={player.isPlaying ? '暂停 (Space)' : '播放 (Space)'}>
               {player.isPlaying ? <Icons.pause /> : <Icons.play />}
             </button>
-            <button className="win-btn skip-btn" onClick={() => onSkip(30)} title="快进 30 秒">
+            <button className={`${ctrl['win-btn']} ${ctrl['skip-btn']}`} onClick={() => onSkip(30)} title="快进 30 秒">
               <span>30</span>
               <Icons.rotateCw />
             </button>
-            <button className="toggle-action-btn" onClick={onSpeed} title="倍速">{player.speed.toFixed(1)}x</button>
+            <button className={ctrl['toggle-action-btn']} onClick={onSpeed} title="倍速">{player.speed.toFixed(1)}x</button>
           </div>
-          <div className="player-full-actions">
-            <button className="toggle-action-btn" onClick={onClose}>收起</button>
-            <button className="toggle-action-btn" onClick={onStop}>关闭播放器</button>
+          <div className={styles['player-full-actions']}>
+            <button className={ctrl['toggle-action-btn']} onClick={onClose}>收起</button>
+            <button className={ctrl['toggle-action-btn']} onClick={onStop}>关闭播放器</button>
           </div>
         </div>
       </div>

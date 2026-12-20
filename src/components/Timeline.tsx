@@ -1,50 +1,33 @@
-import { useCenterDwellAi } from './useAutomaticAi';
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { scrollAwayRange, isUserScrollEvent, PROGRAMMATIC_SCROLL_SUPPRESS_MS } from './scrollAwayRead';
 import { elementScroll, useVirtualizer, type ReactVirtualizer, type VirtualItem } from '@tanstack/react-virtual';
 import { useShallow } from 'zustand/react/shallow';
 import {
   useAppStore,
   type AppState,
-  type AiCacheStatus,
   LAYOUT_NAMES,
   VIEW_NAMES,
-  podcastClickAction,
-  autoAiBlockOpen,
-  entryNeedsHydration,
-  selectAiProductState,
-  selectAiCacheStatus,
-  selectAiStatusInput,
-  selectArticleBody,
   selectVisibleEntries,
-  selectFeedConfig,
   resolveFeedLayout,
 } from '../store';
 import { Icons } from './icons';
-import { isTauri } from '../lib/api';
-import { formatRelativeTime, formatDuration } from '../lib/format';
-import { handleArticleLinkClick, openExternalWithFeedback } from '../lib/external';
-import { useImageResource } from './useImageResource';
-import { needsImageProxy } from '../lib/imageProxy';
-import { galleryMediaKey } from '../lib/galleryMedia';
-import { CoverImage } from './CoverImage';
 import type { ArticleEntry } from '../types';
 import { useEnteringClass } from './useEnteringClass';
 import { sentinelMode } from './timelineSentinel';
 import { refillDecision } from './timelineRefill';
 import { anchorRestoreIndex, clearTopAnchor, ANCHOR_RECORD_THROTTLE_MS, commitTopAnchor, peekReturnAnchor, peekTopAnchor, recordTopAnchor, readerFocusReturnIndex, rearmTopAnchor, stashTopAnchorForReturn } from '../lib/readingPosition';
 import { GALLERY_COLUMN_GAP, GALLERY_OVERSCAN, estimateGalleryCardHeight, galleryItemPlacement, galleryTabbableIndex, galleryVisibleIndexes, galleryWindowIndexes, resolveGalleryLaneCount } from './GalleryLayout';
-import { HydrateFailure } from './HydrateFailure';
 import { anyOverlayOpen } from './shortcutYield';
-
-/* 折叠态外高是不变量，不是估算值：正文区固定 150px，整卡固定 310px。正文是否
-   含图、列表行有没有 imageUrl、摘要长短都不参与高度计算。展开或显示译文时
-   才退出固定外高，按真实内容增长。虚拟估算必须与这里逐字同源。 */
-const SOCIAL_COLLAPSED_BODY_HEIGHT = 150;
-const SOCIAL_COLLAPSED_CARD_HEIGHT = 310;
-/* .timeline-virtual-item 的固定行间距（padding-bottom: 12px）。虚拟估算必须用
-   整行外高，避免首帧总高按 310 算、实测按 322 算而出现滚动高差。 */
-const SOCIAL_COLLAPSED_ROW_HEIGHT = SOCIAL_COLLAPSED_CARD_HEIGHT + 12;
+import { hasOpenOverlay } from '../ui';
+import { SOCIAL_COLLAPSED_ROW_HEIGHT } from './timeline/cardHelpers';
+import { ArticleCard } from './timeline/ArticleCard';
+import { SocialCard } from './timeline/SocialCard';
+import { GalleryCard } from './timeline/GalleryCard';
+import { PodcastCard } from './timeline/PodcastCard';
+import { NotifCard } from './timeline/NotifCard';
+import { TimelineEmptyGuide } from './timeline/TimelineEmptyGuide';
+import styles from './Timeline.module.css';
+import ctrl from './controls.module.css';
 
 type FocusedCard = { id: string; index: number; filterKey: string };
 
@@ -54,16 +37,10 @@ type FocusedCard = { id: string; index: number; filterKey: string };
 type ReadingContextState = Pick<AppState, 'activeContentLayout' | 'activeViewFilter' | 'activeFeedFilter' | 'timelineFilter' | 'timelineSort'>;
 const filterKeyOf = (s: ReadingContextState) => `${s.activeContentLayout}|${s.activeViewFilter}|${s.activeFeedFilter}|${s.timelineFilter}|${s.timelineSort}`;
 
-/** 播放器激活时，卡片上的 Space 让给 App 的全局播放切换；卡内真实交互控件
- *  仍由 App 的 isInteractiveSpaceTarget 让路清单排除。 */
-function activePlayerOwnsSpace(e: React.KeyboardEvent): boolean {
-  return e.key === ' ' && useAppStore.getState().player.isActive;
-}
-
 /** 从卡内任意焦点节点回找卡片身份（不含阅读上下文，由捕获方补 filterKey）；
    画廊的 data-card-index 在 img/占位子节点上。 */
 function focusedCardDescriptor(target: Element | null): Omit<FocusedCard, 'filterKey'> | null {
-  const card = target?.closest('.article-card, .social-card, .podcast-card, .notif-card, .gallery-card') as HTMLElement | null;
+  const card = target?.closest('[data-article-card]') as HTMLElement | null;
   if (!card?.dataset.id) return null;
   const indexNode = card.matches('[data-card-index]')
     ? card
@@ -81,7 +58,7 @@ function focusedCardDescriptor(target: Element | null): Omit<FocusedCard, 'filte
    新 dataset 的 commit 在同一提交、paint 前把 transform 一并写齐；挂载当帧同样
    由本 effect 与 measureRowElement 落位。Notify/父级 layout effect 仍负责
    commit 间隙（RO 驱动的 resizeItem）与全窗口兜底。
-   Note: 见 .agents/notes/implemented/architecture/2026-11-13-界面布局与启动时序.md */
+   Note: 见 .agents/decisions.md */
 function TimelineRowItem({ vi, item, measureRef, children }: {
   vi: VirtualItem;
   item: ArticleEntry;
@@ -101,10 +78,11 @@ function TimelineRowItem({ vi, item, measureRef, children }: {
     <div
       data-index={vi.index}
       data-card-id={item.id}
+      data-virtual-item="timeline"
       data-virtual-start={vi.start}
       data-virtual-size={vi.size}
       ref={setNode}
-      className="timeline-virtual-item"
+      className={styles['timeline-virtual-item']}
       style={{ position: 'absolute', top: 0, left: 0, width: '100%' }}
     >
       {children}
@@ -171,7 +149,7 @@ export function Timeline() {
   };
   useEffect(() => {
     const onFocus = (event: FocusEvent) => {
-      if ((event.target as HTMLElement)?.closest('[role="menu"], [role="dialog"], .modal-overlay')) cancelCardFocus();
+      if ((event.target as HTMLElement)?.closest('[role="menu"], [role="dialog"], [data-overlay-open="true"]')) cancelCardFocus();
     };
     // contextmenu 的捕获阶段先撤销旧任务，不依赖 React effect 的提交次序。
     document.addEventListener('contextmenu', cancelCardFocus, true);
@@ -205,6 +183,7 @@ export function Timeline() {
     const isCurrent = () => {
       const state = useAppStore.getState();
       return focusTaskRef.current === task && filterKeyOf(state) === taskFilterKey
+        && !hasOpenOverlay()
         && !anyOverlayOpen({ ...state, playerActive: state.player.isActive })
         && !document.activeElement?.closest('[role="menu"], [role="dialog"]');
     };
@@ -274,7 +253,7 @@ export function Timeline() {
      用户焦点在筛选控件/侧栏时不抢焦点。恢复仅在产生焦点的同一阅读上下文内
      生效：filterKey 变化的 items 替换是另一套条目，旧下标恢复会与上下文归零
      竞争把列表滚向陈旧深滚位置。
-     Note: 根因与运行时证据见 .agents/notes/implemented/architecture/2026-11-13-界面布局与启动时序.md */
+     Note: 根因与运行时证据见 .agents/decisions.md */
   useEffect(() => {
     const previousItems = previousItemsRef.current;
     const focusedCard = focusedCardRef.current;
@@ -365,7 +344,7 @@ export function Timeline() {
   useEnteringClass(
     scrollRef,
     `${activeContentLayout}|${activeViewFilter}|${activeFeedFilter}|${timelineFilter}|${timelineSort}`,
-    'list-entering',
+    styles['list-entering'],
   );
 
   /* 虚拟滚动：只渲染视口 + overscan 缓冲内的条目（约 30 条），滚动时复用 DOM，
@@ -378,13 +357,13 @@ export function Timeline() {
     getScrollElement: () => scrollRef.current,
     /* 折叠态是统一固定外高，所有社交行共用同一估算；不再读取摘要/封面特征。
        展开后的真实高度仍由 SocialCard 的 layout effect 显式回写。Note: 见
-       .agents/notes/implemented/architecture/2026-11-13-界面布局与启动时序.md */
+       .agents/decisions.md */
     estimateSize: () => activeContentLayout === 'social' ? SOCIAL_COLLAPSED_ROW_HEIGHT : 160,
     overscan: 8,
     getItemKey: (index) => items[index]?.id ?? index,
     enabled: activeContentLayout !== 'image',
     /* 与画廊实例（下方）同口径：卡片测量回调不走 flushSync 强制同步提交。
-       Note: 依据与取舍见同文件画廊实例注释与 docs/performance.md。 */
+       Note: 依据与取舍见同文件画廊实例注释与 .agents/decisions.md。 */
     useFlushSync: false,
     scrollToFn: (offset, options, instance) => {
       if (options.adjustments) {
@@ -396,7 +375,7 @@ export function Timeline() {
          内部测量；transform 与容器高必须在同一次 notify 里直写 DOM，否则慢调度
          下会 paint 出「卡片已变高、邻居仍在旧位置」的一帧。滚动消费仍按契约
          排在坐标发布之后。
-         Note: 行坐标单一写入者与采样对齐 — 见 .agents/notes/implemented/architecture/2026-11-13-界面布局与启动时序.md */
+         Note: 行坐标单一写入者与采样对齐 */
       syncRowGeometryNow();
       consumeDeferredScroll(rowPendingScrollRef, instance);
     },
@@ -406,12 +385,12 @@ export function Timeline() {
      测量并触发一次 paint 前重渲染。 */
   const syncRowGeometryNow = useCallback(() => {
     const root = activeContentLayout === 'image' ? null : scrollRef.current;
-    const wrap = root?.querySelector<HTMLElement>('.timeline-virtual-wrap');
+    const wrap = root?.querySelector<HTMLElement>('[data-virtual-wrap="timeline"]');
     if (!root || !wrap) return;
     wrap.style.height = `${rowVirtualizer.getTotalSize()}px`;
     for (const virtualItem of rowVirtualizer.getVirtualItems()) {
       const element = root.querySelector<HTMLElement>(
-        `.timeline-virtual-item[data-index="${virtualItem.index}"]`,
+        `[data-virtual-item="timeline"][data-index="${virtualItem.index}"]`,
       );
       if (element) element.style.transform = `translateY(${virtualItem.start}px)`;
     }
@@ -437,7 +416,7 @@ export function Timeline() {
      key 守卫只拒绝不匹配条目的坐标写入（测量/缓存注册仍照常进行）；正常
      enabled、key 匹配的挂载定位由此保证，更新路径由 geom 直写与行项
      layout effect 收敛。
-     Note: 见 .agents/notes/implemented/architecture/2026-11-13-界面布局与启动时序.md */
+     Note: 见 .agents/decisions.md */
   const measureRowElement = useCallback((element: HTMLDivElement | null) => {
     rowVirtualizer.measureElement(element);
     if (!element) return;
@@ -448,7 +427,7 @@ export function Timeline() {
   }, [rowVirtualizer]);
   /* 画廊有界渲染：lanes 列模型 + 垂直虚拟化。可见范围 = 每列视口覆盖条数 +
      两端 overscan，挂载数与条目总数无关（窗口上界推导、列宽公式与「为什么
-     不用 CSS 多列」见 GalleryLayout.ts 头注与 docs/performance.md 画廊节）。
+     不用 CSS 多列」见 GalleryLayout.ts 头注与 .agents/decisions.md 画廊节）。
      gap=14 与旧 column-gap / 卡片 margin-bottom 同值：列宽与纵向间距观感不变。 */
   const galleryMeasureAnchorRef = useRef<{ id: string; index: number; lane: number; scrollTop: number } | null>(null);
   const galleryPendingScrollRef = useRef<{ offset: number; adjustments: number; behavior?: ScrollBehavior } | null>(null);
@@ -484,7 +463,7 @@ export function Timeline() {
        网格读一次布局，让本同步点先收敛布局再发布滚动；不等待帧、不改补偿量与
        锚语义。只挂在画廊补偿消费上——普通滚动、无补偿 onChange 与 row 路径不
        增加同步布局读取。可测试候选，有效性由目标 CI 证明。Note: 见
-       .agents/notes/implemented/architecture/2026-11-13-界面布局与启动时序.md */
+       .agents/decisions.md */
     readLayoutBeforePublish?.();
     instance.scrollElement?.scrollTo?.({ top: pending.offset + pending.adjustments, behavior: pending.behavior });
   };
@@ -496,7 +475,7 @@ export function Timeline() {
   };
   const syncGalleryGeometry = (instance: ReactVirtualizer<HTMLDivElement, Element>) => {
     const height = instance.getTotalSize(); // 同时重建刚 resize 的测量表。
-    const container = scrollRef.current?.querySelector<HTMLElement>('.gallery-masonry-grid');
+    const container = scrollRef.current?.querySelector<HTMLElement>('[data-virtual-wrap="gallery"]');
     if (container) container.style.height = `${height}px`;
     for (const element of instance.elementsCache.values()) {
       const measurement = instance.measurementsCache[Number(element.getAttribute('data-index'))];
@@ -507,7 +486,7 @@ export function Timeline() {
     // core 先更新逻辑 offset，业务先发布全部已挂节点坐标/容器，再发布 DOM scrollTop。
     // 禁止先滚、等下一 React commit 才补坐标；不改正常用户滚动或 scrollToIndex。
     consumeDeferredScroll(galleryPendingScrollRef, instance, () => {
-      const grid = scrollRef.current?.querySelector<HTMLElement>('.gallery-masonry-grid');
+      const grid = scrollRef.current?.querySelector<HTMLElement>('[data-virtual-wrap="gallery"]');
       if (grid) void grid.offsetHeight;
     });
   };
@@ -529,7 +508,7 @@ export function Timeline() {
     /* 测量后的主轴位置与总高由虚拟化直接写 DOM，React 只拥有列宽/左缘，
        避免 scrollTop 已补偿、旧 render 快照又写回上一帧 transform。已离开新
        窗口但尚未卸载的节点也同步位置，避免卸载前保留一帧旧坐标。
-       Note: 取舍与异步图片实证见 .agents/notes/implemented/architecture/2026-11-13-界面布局与启动时序.md */
+       Note: 取舍与异步图片实证见 .agents/decisions.md */
     useFlushSync: false,
     directDomUpdates: true,
     onChange: (instance) => {
@@ -548,7 +527,7 @@ export function Timeline() {
     let anchor = galleryMeasureAnchorRef.current;
     if (!anchor || Math.abs(anchor.scrollTop - root.scrollTop) > 1 || items[anchor.index]?.id !== anchor.id) {
       const rootTop = root.getBoundingClientRect().top;
-      const candidates = [...root.querySelectorAll<HTMLElement>('.gallery-virtual-item')]
+      const candidates = [...root.querySelectorAll<HTMLElement>('[data-virtual-item="gallery"]')]
         .map((element) => ({ element, top: element.getBoundingClientRect().top - rootTop }))
         .filter(({ top }) => top >= 0 && top < root.clientHeight)
         .sort((left, right) => left.top - right.top || Number(left.element.dataset.index) - Number(right.element.dataset.index));
@@ -562,7 +541,7 @@ export function Timeline() {
       };
       galleryMeasureAnchorRef.current = anchor;
     }
-    // Note: 多列测量只补偿同一可见锚的同列前驱，不能累加其他列的高度差 — 见 .agents/notes/implemented/architecture/2026-11-13-界面布局与启动时序.md
+    // Note: 多列测量只补偿同一可见锚的同列前驱，不能累加其他列的高度差
     const adjust = item.lane === anchor.lane && item.index < anchor.index;
     if (adjust) anchor.scrollTop += delta;
     return adjust;
@@ -600,7 +579,7 @@ export function Timeline() {
        offset 计算，会短暂挂载深部卡片并把懒加载判定引向屏外。布局变化时派发
        scroll 让两个实例立即对齐元素真实位置；合成事件不带输入闩，不会被误判
        为用户滚动。
-       Note: 见 .agents/notes/implemented/architecture/2026-11-13-界面布局与启动时序.md */
+       Note: 见 .agents/decisions.md */
     if (activeLayoutRef.current === activeContentLayout) return;
     activeLayoutRef.current = activeContentLayout;
     scrollRef.current?.dispatchEvent(new Event('scroll'));
@@ -983,22 +962,22 @@ export function Timeline() {
   })();
 
   return (
-    <section className="timeline-col">
-      <div className="timeline-control-bar">
-        <div className="control-bar-main-row">
-          <h3 className="view-title-text">{base}</h3>
-          <div className="filter-sort-group">
+    <section className={styles['timeline-col']} data-timeline-col="true">
+      <div className={styles['timeline-control-bar']} data-timeline-control-bar="true">
+        <div className={styles['control-bar-main-row']}>
+          <h3 className={styles['view-title-text']}>{base}</h3>
+          <div className={styles['filter-sort-group']}>
             {activeViewFilter === 'all' && (
-              <button className="toggle-action-btn" onClick={toggleTimelineFilter} title={timelineFilter === 'all' ? '显示全部' : '仅显示未读'}>
+              <button className={ctrl['toggle-action-btn']} onClick={toggleTimelineFilter} title={timelineFilter === 'all' ? '显示全部' : '仅显示未读'}>
                 <Icons.unreadDot />
                 <span>{timelineFilter === 'all' ? '全部' : '未读'}</span>
               </button>
             )}
-            <button className="toggle-action-btn" onClick={toggleTimelineSort} title={timelineSort === 'newest' ? '按最新排序' : '按最早排序'}>
+            <button className={ctrl['toggle-action-btn']} onClick={toggleTimelineSort} title={timelineSort === 'newest' ? '按最新排序' : '按最早排序'}>
               <Icons.sort />
               <span>{timelineSort === 'newest' ? '最新' : '最早'}</span>
             </button>
-            <button className="toggle-action-btn" onClick={markCurrentViewAllRead} title="将当前列表全部标为已读">
+            <button className={ctrl['toggle-action-btn']} onClick={markCurrentViewAllRead} title="将当前列表全部标为已读">
               <Icons.check />
               <span>全部已读</span>
             </button>
@@ -1007,7 +986,8 @@ export function Timeline() {
       </div>
 
       <div
-        className="timeline-scroll-body"
+        className={styles['timeline-scroll-body']}
+        data-testid="timeline-scroll"
         style={activeContentLayout === 'image' ? { overflowAnchor: 'none' } : undefined}
         id="timelineContentScroll"
         ref={scrollRef}
@@ -1021,35 +1001,25 @@ export function Timeline() {
         }}
       >
         {items.length === 0 && (
-          /* 空态/加载态不混同（审计卡2-4）：装载在途且列表为空时不出
-             空态文案——数据未落地就宣判「没有内容」是假空态；改渲染
-             加载形态，数据落地后按真值恢复（空且已到底 → 文案；有数据 → 列表）。
-             此时哨兵同为 loading 形态，这里就不再重复渲染哨兵 spinner。 */
-          /* 启动抢占期（bootstrapFromBackend → reloadFromBackend，及筛选视图
-             的 reloadFilteredEntries）articlesLoading 尚未置真而 entries 仍是
-             旧快照/空数组，只看 articlesLoading 会闪空态假文案；
-             故并入后端 reload 在途计数。Note: 计数含兄弟窗口在途 reload，
-             不能改用 isBackendReloadInFlight 之类的「有没有」判据 —
-             见 .agents/notes/implemented/architecture/2026-11-13-界面布局与启动时序.md */
           articlesLoading || backendReloadsInFlight > 0 ? (
-            <div className="timeline-empty-state" role="status" aria-label="加载中">
-              <span className="load-more-spinner" aria-hidden="true" />
+            <div className={styles['timeline-empty-state']} role="status" aria-label="加载中">
+              <span className={ctrl['load-more-spinner']} aria-hidden="true" />
               <span>加载中…</span>
             </div>
+          ) : totalFeedCount === 0 ? (
+            <TimelineEmptyGuide />
           ) : (
-            <div className="timeline-empty-state">
+            <div className={styles['timeline-empty-state']}>
               {emptyCopy}
             </div>
           )
         )}
 
-        {/* 画廊（瀑布流多列）：lanes 列模型 + 垂直虚拟化——只渲染窗口内卡片
-            （每列可见条数 × 列数 + overscan，上界与推导见 GalleryLayout.ts /
-            docs/performance.md 画廊节），滚动复用同一容器。列宽/列距/图片自然
-            比例与旧 CSS 多列一致；列分配由贪心最短列（lanes）决定。 */}
+        {/* 画廊（瀑布流多列）：lanes 列模型 + 垂直虚拟化 */}
         {activeContentLayout === 'image' && (
           <div
-            className="gallery-masonry-grid"
+            className={styles['gallery-masonry-grid']}
+            data-virtual-wrap="gallery"
             ref={galleryVirtualizer.containerRef}
             style={{ position: 'relative', width: '100%' }}
           >
@@ -1063,8 +1033,9 @@ export function Timeline() {
                   data-index={vi.index}
                   data-card-id={img.id}
                   data-gallery-lane={vi.lane}
+                  data-virtual-item="gallery"
                   ref={measureGalleryElement}
-                  className="gallery-virtual-item"
+                  className={styles['gallery-virtual-item']}
                   style={{ position: 'absolute', top: 0, left: placement.left, width: placement.width }}
                 >
                   <GalleryCard item={img} cardIndex={vi.index} tabbable={vi.index === galleryTabbable} lanes={galleryLanes} onMoveFocus={moveCardFocus} />
@@ -1077,7 +1048,8 @@ export function Timeline() {
         {/* 其余 4 种单列布局：虚拟滚动，只渲染视口 + overscan 内的条目 */}
         {activeContentLayout !== 'image' && items.length > 0 && (
           <div
-            className={`timeline-virtual-wrap ${activeContentLayout !== 'article' ? 'virtual-narrow' : ''}`}
+            className={`${styles['timeline-virtual-wrap']} ${activeContentLayout !== 'article' ? styles['virtual-narrow'] : ''}`}
+            data-virtual-wrap="timeline"
             style={{ height: rowVirtualizer.getTotalSize(), position: 'relative', width: '100%' }}
           >
             {rowVirtualizer.getVirtualItems().map((vi) => {
@@ -1101,30 +1073,23 @@ export function Timeline() {
           </div>
         )}
 
-        {/* 分页加载指示 / 滚动哨兵：加载中显示动画；到底显示「已到底」；否则占位等待滚动。
-            TASK-052：此前整块被 `items.length > 0` 挡住——列表为空时哨兵不渲染，
-            滚动事件无从触发，「该范围的老文章永远够不到」。列表为空但**批次已满**
-            （articlesExhausted=false）时同样渲染：空列表 + 未到底 = 还有数据待取。
-            真正到底（空且已到底）时不渲染，避免「没有更多了」与空态文案重复。
-            TASK-094（REQ-107）：容器不可滚动时「滚动加载更多」不可执行，改为可点击的
-            「加载更多」按钮（原生 button：键盘可聚焦，Enter/空格原生触发）。 */}
-        {/* 空列表且装载在途时，加载形态已由空态区渲染（见上），这里让位避免同屏双 spinner。 */}
+        {/* 分页加载指示 / 滚动哨兵 */}
         {sentinel !== 'hidden' && !(items.length === 0 && (articlesLoading || backendReloadsInFlight > 0)) && (
-          <div className="timeline-load-more">
+          <div className={styles['timeline-load-more']} data-load-more="true">
             {sentinel === 'loading' ? (
-              <span className="load-more-spinner" aria-label="加载中" />
+              <span className={ctrl['load-more-spinner']} aria-label="加载中" />
             ) : sentinel === 'end' ? (
-              <span className="load-more-end">没有更多了</span>
+              <span className={styles['load-more-end']}>没有更多了</span>
             ) : !listScrollable ? (
               <button
                 type="button"
-                className="toggle-action-btn load-more-btn"
+                className={`${ctrl['toggle-action-btn']} ${styles['load-more-btn']}`}
                 onClick={() => void loadMoreArticles()}
               >
                 加载更多
               </button>
             ) : (
-              <span className="load-more-idle">滚动加载更多</span>
+              <span className={styles['load-more-idle']}>滚动加载更多</span>
             )}
           </div>
         )}
@@ -1135,888 +1100,3 @@ export function Timeline() {
     </section>
   );
 }
-
-/* ---------- 正文懒加载水合 ---------- */
-
-/** 虚拟滚动下，卡片只在进入视口（+overscan 缓冲）时才挂载，挂载即水合正文。
-    不再需要 IntersectionObserver 判断「是否进入视口」——虚拟化本身已保证
-    挂载的卡片就在视口附近。批量队列（store 的 enqueueHydration）会把同一帧
-    内挂载的几十张卡片合并成一次 IPC，避免逐篇洪峰。
-    TASK-103（REQ-001）：effect 不能只依赖 [id]——虚拟列表按文章 id 保持卡片
-    身份，同 id 不重挂载；若挂载期间水合前提被快照替换重置（reload / 缓存恢复
-    后该卡片仍无正文且无终态），旧实现不再触发任何请求，卡片永挂「加载正文…」
-    而实际无请求在途（审计探针复现的死区）。修法：按 id 订阅
-    entryNeedsHydration 的布尔值（无正文 && 未水合 && 无终态 && 无失败态），
-    条件重新成立时翻转触发重新入队；在途重复入队由 hydrateArticleContent 的
-    在途去重兜底（不会产生第二次 IPC）。选定该方案而非「reload 完成后统一重
-    入队」：后者每次后台刷新都把整页（约 500 条）拉正文，正是懒水合设计刻意
-    避免的「列表背正文」洪峰；按卡片观察只覆盖真正挂载着的约 30 张。 */
-function useLazyHydrate(id: string): React.RefObject<HTMLDivElement | null> {
-  const ref = useRef<HTMLDivElement | null>(null);
-  const needsHydration = useAppStore((s) => entryNeedsHydration(s, id));
-  useEffect(() => {
-    if (!needsHydration) return;
-    /* 挂载/条件重新成立即水合（幂等：已有正文或终态则短路） */
-    useAppStore.getState().ensureArticleContent(id);
-  }, [id, needsHydration]);
-  return ref;
-}
-
-/* ---------- 文章卡片 ---------- */
-
-const ArticleCard = memo(function ArticleCard({ art, onSelect, cardIndex, tabbable, onMoveFocus }: {
-  art: ArticleEntry;
-  onSelect: (id: string) => void;
-  cardIndex: number;
-  tabbable: boolean;
-  onMoveFocus: (from: number, delta: number) => void;
-}) {
-  const activeArticleId = useAppStore((s) => s.activeArticleId);
-  const feedName = useAppStore((s) => (s.sourceIndex.get(art.feedId) ?? s.feedIndex.get(art.feedId))?.feed.name ?? '');
-  const selected = activeArticleId === art.id;
-
-  return (
-    <div
-      className={`article-card ${art.isRead ? 'read' : ''} ${selected ? 'active-selected' : ''}`}
-      onClick={() => onSelect(art.id)}
-      role="button"
-      data-card-index={cardIndex}
-      tabIndex={tabbable ? 0 : -1}
-      aria-current={selected ? 'true' : undefined}
-      onKeyDown={(e) => {
-        if (activePlayerOwnsSpace(e)) return;
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          onSelect(art.id);
-          return;
-        }
-        /* 方向键在卡片间移动（roving）：按当前卡片的视觉位置决定上下游 */
-        if (e.key === 'ArrowDown' || e.key === 'ArrowRight') { e.preventDefault(); onMoveFocus(cardIndex, 1); }
-        else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') { e.preventDefault(); onMoveFocus(cardIndex, -1); }
-      }}
-      data-ctx="article"
-      data-id={art.id}
-    >
-      <div className="card-meta-top">
-        <span className="source-tag">{feedName}</span>
-        <span>·</span>
-        <span>{formatRelativeTime(art.publishedAt)}</span>
-        {art.tags.map((t) => (
-          <span key={t} className="card-tag-badge">{t}</span>
-        ))}
-      </div>
-      <div className="card-main-content">
-        <div className="card-text-col">
-          {/* TASK-100 U5：line-clamp 截断文本补 title（=未截断全文） */}
-          <h4 className="card-title" title={art.title}>{art.title}</h4>
-          <p className="card-snippet" title={art.snippet}>{art.snippet}</p>
-        </div>
-        {/* 封面：共享 CoverImage（按 imageProxy 判定代理/直连，失败出占位并幂等上报；无 cover 不渲染） */}
-        <CoverImage src={art.cover} articleId={art.id} pageUrl={art.url} className="card-cover-thumb" alt="cover" loading="lazy" />
-      </div>
-      <div className="card-footer">
-        <span>{art.author}</span>
-        {/* TASK-100 U3：收藏状态视觉统一 Icons.starFilled（此前页脚为文字加星号字符形态，
-            与 SocialCard/GalleryCard/Reader 三套视觉并存） */}
-        {art.isStarred && (
-          <span className="card-starred-flag" title="已收藏"><Icons.starFilled /></span>
-        )}
-      </div>
-    </div>
-  );
-});
-
-/* ---------- 卡片译文状态行 ---------- */
-
-function CardTranslationStatus({ translatingCard, translateError, translationState, translationSegments, retryButton, onTranslate, onClear }: {
-  translatingCard: boolean | undefined;
-  translateError: string;
-  translationState: ReturnType<typeof selectAiProductState>;
-  translationSegments: AiCacheStatus['translationSegments'] | null;
-  retryButton: ReactNode;
-  onTranslate: () => void;
-  onClear: () => void;
-}) {
-  return (
-    <>
-      {translatingCard ? <span>翻译中…</span> : null}
-      {translateError ? (
-        <div className="ai-error-row">
-          <span className="ai-error-text" title={translateError}>翻译失败：{translateError}</span>
-          {retryButton}
-        </div>
-      ) : null}
-      {translationState === 'stale' ? (
-        <div className="ai-state-row">
-          <span className="ai-unverified-tag" title="该译文与当前模型/提示词/正文不匹配（或没有缓存签名）——重新生成后更新为已验证版本">
-            已过期
-          </span>
-          <button className="ai-retry-btn" onClick={onTranslate}>重新生成</button>
-        </div>
-      ) : null}
-      {translationState === 'partial' && translationSegments ? (
-        <div className="ai-state-row">
-          <span className="ai-partial-hint">
-            部分完成（已完成 {translationSegments.completed}/{translationSegments.total} 段）
-          </span>
-          <button className="ai-retry-btn" onClick={onTranslate}>继续</button>
-          <button
-            className="ai-retry-btn"
-            title="删除本机保存的全部分段进度与整篇译文，之后重新生成从零开始"
-            onClick={onClear}
-          >
-            清除
-          </button>
-        </div>
-      ) : null}
-    </>
-  );
-}
-
-/* ---------- 社交卡片 ---------- */
-
-const SocialCard = memo(function SocialCard({ item, onSelect, cardIndex, tabbable, onMoveFocus, onLayoutHeight }: {
-  item: ArticleEntry;
-  onSelect: (id: string) => void;
-  cardIndex: number;
-  tabbable: boolean;
-  onMoveFocus: (from: number, delta: number) => void;
-  onLayoutHeight: (index: number, height: number) => void;
-}) {
-  const activeArticleId = useAppStore((s) => s.activeArticleId);
-  const toggleEntryFlag = useAppStore((s) => s.toggleEntryFlag);
-  const showToast = useAppStore((s) => s.showToast);
-  const openLightbox = useAppStore((s) => s.openLightbox);
-  const binding = useAppStore((s) => s.sourceIndex.get(item.feedId) ?? s.feedIndex.get(item.feedId));
-  const feedConfig = useAppStore(useShallow((s) => selectFeedConfig(s, item.feedId)));
-  /* TASK-122：正文/AI 读取单点——selectArticleBody（真值源 bodyById）。
-     错误态/空正文终态/加载中都从记录 state 派生（原 hydrationErrors/hydratedIds
-     两个按 id 平行订阅随之删除）。
-     【为何必须包 useShallow】selectArticleBody 每次调用返回**新对象**（体见
-     selectors.ts 的 bodyViewFrom），zustand v5 不做 selector 快照缓存 →
-     useSyncExternalStore 每轮拿到新引用，React 报「getSnapshot should be cached」
-     并无限重渲染（React #185）。浅比较命中后引用稳定，仅记录真变才重渲染。 */
-  const body = useAppStore(useShallow((s) => selectArticleBody(s, item.id)));
-  /* 卡片级翻译状态（按 id 订阅，生成中指示） */
-  const translatingCard = useAppStore((s) => s.translatingIds[item.id]);
-  /* fix-5：卡片级翻译失败信息（内联错误行 + 重试依据，此前只有 toast 一闪而过） */
-  const translateError = useAppStore((s) => s.translateErrors[item.id] || '');
-  /* TASK-065 N11：译文当前是否为未消毒流式产物（决定纯文本/HTML 渲染路径） */
-  const rawTranslated = useAppStore((s) => s.rawTranslatedIds[item.id]);
-  /* OPT-013 B3：译文五态（生成中/部分完成/失败/完整/已过期——切片单点判定）。
-     partial 的分段进度同源取 aiStatusById（校验状态缓存）。 */
-  const translationState = useAppStore((s) => selectAiProductState(s, item.id, 'translation'));
-  const translationSegments = useAppStore((s) => selectAiCacheStatus(s, item.id)?.translationSegments ?? null);
-  const aiStatusInput = useAppStore(useShallow((s) => selectAiStatusInput(s, item.id)));
-  /* 社交卡片正文直接渲染 body.content（真值源 bodyById）：进入视口附近才懒加载
-     水合（避免几百张卡片同时 getArticle 卡顿） */
-  const hydrateRef = useLazyHydrate(item.id);
-  const cardRef = useRef<HTMLDivElement>(null);
-  useCenterDwellAi(item.id, cardRef);
-  const setCardNode = useCallback((node: HTMLDivElement | null) => {
-    hydrateRef.current = node;
-    cardRef.current = node;
-  }, [hydrateRef]);
-  /* 派生值提取为局部变量：JSX 表达式内不放可选链（oxc 解析限制，且更易读） */
-  const feedName = binding ? binding.feed.name : '';
-  const selected = activeArticleId === item.id;
-  /* 三态：null=跟随 feed 配置，true=手动展开，false=手动收起 */
-  const [transOverride, setTransOverride] = useState<boolean | null>(null);
-  /* fix-8：跟随 auto 配置展开的前提加「有产物/在途/出错」——auto 开但尚无译文时
-     按收起处理，不再渲染空壳译文块（自动生成仅在中心连续停顿后触发，
-     挂载/焦点本身不触发付费请求）；手动点「翻译」仍会就地触发生成。 */
-  const showTranslate = transOverride ?? (translationState === 'partial' || autoAiBlockOpen(
-    feedConfig.autoTranslate,
-    !!body.translatedContent,
-    !!translatingCard,
-    !!translateError,
-  ));
-  /* 折叠态正文区固定 150px：无论正文是否含图、行 imageUrl 是否存在、摘要多短，
-     占位与水合后的正文外高都相同。短文和空正文保留同一区域，测量只决定展开
-     按钮是否出现，不再参与高度决策。
-     Note: 折叠外高是不变量 — 见 .agents/notes/implemented/architecture/2026-11-13-界面布局与启动时序.md */
-  const textRef = useRef<HTMLDivElement>(null);
-  const innerRef = useRef<HTMLDivElement>(null);
-  const [measurement, setMeasurement] = useState<{ content: string; long: boolean } | null>(null);
-  const [expanded, setExpanded] = useState(false);
-  /* 测量结果与正文逐字绑定：content 一变，旧结果立即失效 → 本次 render 先折叠，
-     随后 layout effect 在 paint 前写入新结果。 */
-  const currentMeasurement = measurement?.content === body.content ? measurement : null;
-  /* 内联 {__html} 每次 render 都是新对象，React 会据此重设 innerHTML，连带重建
-     正文里的 <video>。展开/收起等无关 render 一旦重设，视频就重新加载并把
-     自然高度打回零；按正文内容锁住对象引用，媒体节点才能跨 render 存活。
-     Note: 见 .agents/notes/implemented/architecture/2026-11-13-界面布局与启动时序.md */
-  const contentHtml = useMemo(() => ({ __html: body.content }), [body.content]);
-  const translatedHtml = useMemo(
-    () => ({ __html: body.translatedContent }),
-    [body.translatedContent],
-  );
-  const hydratingBody = !body.content && (body.state === 'unrequested' || body.state === 'loading');
-  const fixedCollapsedHeight = !expanded && !showTranslate;
-  useLayoutEffect(() => {
-    const el = innerRef.current;
-    if (!el) return;
-    const content = body.content;
-    const measure = () => {
-      const long = el.scrollHeight > 150;
-      setMeasurement((prev) => (
-        prev?.content === content && prev.long === long ? prev : { content, long }
-      ));
-    };
-    let measureFrame = 0;
-    const scheduleMeasure = () => {
-      if (measureFrame) return;
-      measureFrame = requestAnimationFrame(() => {
-        measureFrame = 0;
-        measure();
-      });
-    };
-    /* 观察自然高度内层，而不是固定 150px 外框：图片/视频在 effect 后加载时，
-       内层尺寸才会变化；固定外框的 RO 不会触发。 */
-    measure();
-    const mediaEventNames = ['load', 'error', 'loadedmetadata', 'loadeddata', 'durationchange'];
-    const mediaNodes = Array.from(el.querySelectorAll<HTMLImageElement | HTMLVideoElement>('img, video'));
-    for (const node of mediaNodes) {
-      for (const eventName of mediaEventNames) node.addEventListener(eventName, scheduleMeasure);
-    }
-    for (const eventName of mediaEventNames) el.addEventListener(eventName, scheduleMeasure, true);
-    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleMeasure);
-    ro?.observe(el);
-    return () => {
-      if (measureFrame) cancelAnimationFrame(measureFrame);
-      ro?.disconnect();
-      for (const node of mediaNodes) {
-        for (const eventName of mediaEventNames) node.removeEventListener(eventName, scheduleMeasure);
-      }
-      for (const eventName of mediaEventNames) el.removeEventListener(eventName, scheduleMeasure, true);
-    };
-  }, [body.content]);
-
-  /* 外层虚拟项高度变化时先同步虚拟化测量，再让父级在本次 paint 前重取位置；
-     否则 18 段长文/图片正文落地会晚一帧把后续卡片推到位。 */
-  const lastReportedLayoutRef = useRef({ index: -1, height: 0 });
-  useLayoutEffect(() => {
-    const outer = cardRef.current?.parentElement;
-    if (!outer) return;
-    const report = () => {
-      if (!outer.isConnected) return;
-      const height = outer.offsetHeight;
-      if (height === lastReportedLayoutRef.current.height
-        && cardIndex === lastReportedLayoutRef.current.index) return;
-      lastReportedLayoutRef.current = { index: cardIndex, height };
-      onLayoutHeight(cardIndex, height);
-    };
-    report();
-    if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(report);
-    ro.observe(outer);
-    return () => ro.disconnect();
-  }, [body.content, body.translatedContent, expanded, showTranslate, cardIndex, onLayoutHeight]);
-
-  /* 仅对虚拟窗口已挂载、正文已水合的卡片取只读状态；没有整篇产物时也能发现
-     重启前保留的片段。相同输入只查一次，不在卡片挂载时发起付费生成。 */
-  useEffect(() => {
-    if (body.state === 'unrequested' || body.state === 'loading') return;
-    useAppStore.getState().ensureAiStatus(item.id);
-  }, [body.state, aiStatusInput, item.id]);
-
-  return (
-    /* TASK-100（UI P2-2 轻修）：社交/通知卡补 article 语义角色 + tabIndex，融入卡片级
-       roving tabindex 体系（对照 ArticleCard/PodcastCard）。TASK-114 X2：补
-       Enter/Space=选中（与 ArticleCard 同语义 onSelect）。role 维持 article 而非
-       改 button：卡内嵌套着动作按钮/链接/重试控件，role=button 会按 ARIA 规则把
-       交互后代从可达性树掩蔽掉，且「订阅流中的文章」语义本就是 article——对齐
-       ArticleCard 的是**可交互行为**（Enter/Space/tabIndex/roving），不是容器角色。
-       Enter/Space 只在焦点落卡片本体（e.target===e.currentTarget）时生效：嵌套
-       按钮/链接的键盘激活语义（原生 click 合成）不得被卡片级选中劫持。 */
-    <div
-      ref={setCardNode}
-      className={`social-card ${fixedCollapsedHeight ? 'social-card-collapsed' : 'social-card-expanded'} ${item.isRead ? 'read' : ''} ${selected ? 'active-selected' : ''}`}
-      style={fixedCollapsedHeight ? { height: `${SOCIAL_COLLAPSED_CARD_HEIGHT}px` } : undefined}
-      data-ctx="article"
-      data-id={item.id}
-      role="article"
-      data-card-index={cardIndex}
-      tabIndex={tabbable ? 0 : -1}
-      aria-current={selected ? 'true' : undefined}
-      onKeyDown={(e) => {
-        if (activePlayerOwnsSpace(e)) return;
-        if (e.key === 'Enter' || e.key === ' ') {
-          if (e.target === e.currentTarget) {
-            e.preventDefault();
-            onSelect(item.id);
-          }
-          return;
-        }
-        if (e.key === 'ArrowDown' || e.key === 'ArrowRight') { e.preventDefault(); onMoveFocus(cardIndex, 1); }
-        else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') { e.preventDefault(); onMoveFocus(cardIndex, -1); }
-      }}
-    >
-      <div className="social-avatar">{feedName.charAt(0) || '?'}</div>
-      <div className="social-body">
-        {/* 标题：社交布局此前漏显示——正文太长时一眼无法辨识内容主题 */}
-        {item.title && <div className="social-card-title" title={item.title}>{item.title}</div>}
-        <div className="social-author-row">
-          <strong className="social-author-name">{item.author}</strong>
-          <span className="social-handle">{feedName}</span>
-          <span className="social-date">{formatRelativeTime(item.publishedAt)}</span>
-        </div>
-        {/* 正文是消毒后的 HTML（同 Reader）；水合完成前显示轻量占位（毫秒级）。
-            <img> 点击走灯箱放大（与 Reader 一致），<a> 走外链。
-            TASK-122：正文与三态从 body 派生——content 优先；failed=内联重试；
-            missing=文章不存在；ready/cleared（空正文终态，正文保留不受 AI 清理
-            影响）=「暂无正文」；其余（loading/未请求）=加载占位。 */}
-        <div
-          ref={textRef}
-          id={`social-text-${item.id}`}
-          className={`social-text ${expanded ? '' : 'collapsed'} ${hydratingBody ? 'social-text-loading' : ''} ${currentMeasurement?.long && !expanded ? 'social-text-clipped' : ''}`}
-          style={expanded ? undefined : { height: `${SOCIAL_COLLAPSED_BODY_HEIGHT}px` }}
-          onClick={(e) => {
-            const target = e.target as HTMLElement;
-            if (target.tagName === 'IMG') {
-              const src = (target as HTMLImageElement).currentSrc || (target as HTMLImageElement).src;
-              if (src && /^https?:\/\//.test(src)) {
-                e.preventDefault();
-                openLightbox(src, undefined, item.url);
-              }
-              return;
-            }
-            handleArticleLinkClick(e);
-          }}
-        >
-          <div ref={innerRef} className="social-text-inner">
-            {body.content ? (
-              <div dangerouslySetInnerHTML={contentHtml} />
-            ) : body.state === 'failed' ? (
-              <HydrateFailure
-                message={body.message}
-                onRetry={() => useAppStore.getState().retryHydration(item.id)}
-              />
-            ) : body.state === 'missing' ? (
-              <span className="hydrate-placeholder">{body.message}</span>
-            ) : body.state === 'ready' || body.state === 'cleared' ? (
-              /* TASK-100：占位透明度并入 .hydrate-placeholder 类（此前内联 opacity 两处） */
-              <span className="hydrate-placeholder">暂无正文</span>
-            ) : (
-              <span className="hydrate-placeholder">加载正文…</span>
-            )}
-          </div>
-        </div>
-        <div className="social-expand-slot">
-          {currentMeasurement?.long && (
-            <button
-              className="notif-expand-btn social-expand-btn"
-              aria-expanded={expanded}
-              aria-controls={`social-text-${item.id}`}
-              onClick={() => setExpanded(!expanded)}
-            >
-              {expanded ? '收起内容 ▲' : '展开更多 ▼'}
-            </button>
-          )}
-        </div>
-        <div className={"social-translated-block" + (showTranslate ? " show" : "")} onClick={handleArticleLinkClick}>
-          {/* TASK-065 N8/N11：未消毒流式产物按纯文本渲染；消毒后与 Reader 同口径按 HTML 渲染。
-              TASK-122：cleared 判别态呈现「已清空」（与「从未生成过」的空白区分） */}
-          {rawTranslated ? (
-            <span>{body.translatedContent}</span>
-          ) : body.state === 'cleared' && !body.translatedContent ? (
-            <span className="hydrate-placeholder">AI 缓存已清空，可重新生成</span>
-          ) : (
-            <span dangerouslySetInnerHTML={translatedHtml} />
-          )}
-          <CardTranslationStatus
-            translatingCard={translatingCard}
-            translateError={translateError && !translatingCard ? translateError : ''}
-            translationState={translationState}
-            translationSegments={translationSegments}
-            retryButton={<button className="ai-retry-btn" onClick={() => useAppStore.getState().translateEntry(item.id)}>重试</button>}
-            onTranslate={() => useAppStore.getState().translateEntry(item.id)}
-            onClear={() => void useAppStore.getState().clearAiProduct(item.id, 'translation')}
-          />
-        </div>
-        <div className="social-actions-bar">
-          <button
-            className={`social-act-item ${item.isStarred ? 'starred' : ''}`}
-            onClick={() => {
-              toggleEntryFlag(item.id, 'isStarred');
-            }}
-          >
-            {/* TASK-100 U3：星标视觉统一——收藏态用 starFilled（与 Reader/右键菜单同源） */}
-            {item.isStarred ? <Icons.starFilled /> : <Icons.star />}
-            <span>{item.isStarred ? '取消收藏' : '收藏'}</span>
-          </button>
-          <button
-            className={`social-act-item ${item.isRead ? 'act-on' : ''}`}
-            onClick={() => {
-              toggleEntryFlag(item.id, 'isRead');
-            }}
-          >
-            <Icons.check />
-            <span>{item.isRead ? '标为未读' : '标为已读'}</span>
-          </button>
-          <button
-            className={`social-act-item ${showTranslate ? 'active-translate' : ''}`}
-            onClick={() => {
-              const next = !showTranslate;
-              /* fix-5：失败态（translateErrors[id] 存在）时点「翻译」必须重走
-                 translateEntry 重试——旧逻辑在有半截译文时会把它当缓存只切显示，
-                 重试按钮变成死路径（P2-3）。
-                 OPT-013 B1：已有译文时也必须走 translateEntry 的命中判定（后端
-                 验签名）——未验证（无签名/已过期）会重新生成，旧产物保留显示；
-                 已验证则无操作（不重复计费）。卡片的显隐切换仍由本按钮负责。 */
-              if (next && (translateError || !body.translatedContent)) {
-                /* 无译文或上次失败：实际触发生成/重试（P1-7 空壳修复 + fix-5） */
-                useAppStore.getState().translateEntry(item.id);
-              } else if (body.translatedContent) {
-                if (next) useAppStore.getState().translateEntry(item.id);
-              }
-              setTransOverride(next);
-            }}
-          >
-            <Icons.globe />
-            <span>翻译</span>
-          </button>
-          <button
-            className="social-act-item"
-            onClick={() => {
-              if (!item.url) { showToast('该条目没有原文链接'); return; }
-              void openExternalWithFeedback(item.url);
-            }}
-          >
-            <Icons.externalLink />
-            <span>查看原文</span>
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-});
-
-/* ---------- 画廊卡片 ---------- */
-
-const GalleryCard = memo(function GalleryCard({ item, cardIndex, tabbable, lanes, onMoveFocus }: {
-  item: ArticleEntry;
-  cardIndex: number;
-  tabbable: boolean;
-  lanes: number;
-  onMoveFocus: (from: number, delta: number) => void;
-}) {
-  const toggleEntryFlag = useAppStore((s) => s.toggleEntryFlag);
-  const openGalleryLightbox = useAppStore((s) => s.openGalleryLightbox);
-  const selectArticle = useAppStore((s) => s.selectArticle);
-  const activeArticleId = useAppStore((s) => s.activeArticleId);
-  const selected = activeArticleId === item.id;
-  const feedName = useAppStore((s) => (s.sourceIndex.get(item.feedId) ?? s.feedIndex.get(item.feedId))?.feed.name ?? '');
-  const pendingGallery = useAppStore((s) => s.lightboxGallery?.entryId === item.id && !s.lightboxUrl
-    ? s.lightboxGallery.status : null);
-  const mediaKey = galleryMediaKey(item);
-  const busy = useAppStore(s => s.libraryRestoreBusy);
-  const generation = useAppStore(s => s.libraryGeneration);
-  const { lease, snapshot, retry } = useImageResource(item.imageUrl, item.url, !busy, 1, `${generation}:${mediaKey}`);
-  const direct = !item.imageUrl || !isTauri() || !needsImageProxy(item.imageUrl);
-  const imgSrc = snapshot.status === 'ready' ? snapshot.src : direct ? item.imageUrl : null;
-  const imgFailed = snapshot.status === 'failed';
-  const openImage = (target: HTMLElement) => {
-    // 图片失败/换源时触发节点也不卸载；useFocusTrap 归还同一卡片且 preventScroll。
-    target.focus({ preventScroll: true });
-    if (imgFailed) retry();
-    selectArticle(item.id);
-    openGalleryLightbox(item.id);
-  };
-  const onImgError = () => lease?.failDecode();
-  const imageCount = item.imageCount ?? (item.imageUrl ? 1 : 0);
-  return (
-    <div className={`gallery-card ${item.isRead ? 'read' : ''} ${selected ? 'active-selected' : ''}`} data-ctx="article" data-id={item.id}>
-      <div className="gallery-media">
-        <div
-          className="gallery-media-trigger"
-          onClick={(e) => openImage(e.currentTarget)}
-          role="button"
-          data-card-index={cardIndex}
-          tabIndex={tabbable ? 0 : -1}
-          aria-label={`预览${item.title}，${imageCount} 张图片`}
-          aria-busy={pendingGallery === 'loading'}
-          aria-current={selected ? 'true' : undefined}
-          onKeyDown={(e) => {
-            if (activePlayerOwnsSpace(e)) return;
-            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openImage(e.currentTarget); return; }
-            /* 行优先 lanes 的几何语义（C-P2-2）：Right/Left = 同排相邻 ±1、
-               Down/Up = 同列跨排 ±列数。边界 clamp：目标越界（首尾卡）不动——
-               不跳列、不回绕（moveCardFocus 的越界 no-op 即 clamp，最小惊讶）。
-               贪心最短列分配在卡片高度不均时会偏离严格行列网格，±列数是同列
-               语义的工程近似。Note: 见 .agents/notes/implemented/architecture/2026-11-13-界面布局与启动时序.md */
-            if (e.key === 'ArrowRight') { e.preventDefault(); onMoveFocus(cardIndex, 1); }
-            else if (e.key === 'ArrowLeft') { e.preventDefault(); onMoveFocus(cardIndex, -1); }
-            else if (e.key === 'ArrowDown') { e.preventDefault(); onMoveFocus(cardIndex, lanes); }
-            else if (e.key === 'ArrowUp') { e.preventDefault(); onMoveFocus(cardIndex, -lanes); }
-          }}
-        >
-          {imgSrc && !imgFailed ? (
-            <img key={`${mediaKey}:${imgSrc}`} src={imgSrc} loading="lazy" onError={onImgError}
-              alt={item.title} referrerPolicy="no-referrer" />
-          ) : (
-            <div className={`gallery-no-image${imgFailed ? ' cover-fallback' : ''}`}
-              data-cover-state={imgFailed ? 'failed' : 'empty'}>
-              {pendingGallery === 'loading' || (!direct && !imgFailed && !imgSrc) ? '加载图片…'
-                : pendingGallery === 'error' ? '图片加载失败，点击重试'
-                : pendingGallery === 'empty' ? '暂无图片，点击重试'
-                : imgFailed ? <span>图片加载失败，点击重试</span> : '无图'}
-            </div>
-          )}
-        </div>
-        <button className="gallery-image-count" tabIndex={tabbable ? 0 : -1}
-          aria-label={`查看全部 ${imageCount} 张图片`} onClick={(e) => openImage(e.currentTarget)}>
-          <Icons.image /><span>{imageCount}</span>
-        </button>
-      </div>
-      <div className="gallery-meta">
-        {/* TASK-100 U5：截断的画廊标题补 title（=未截断全文） */}
-        <div className="gallery-title" title={item.title}>{item.title}</div>
-        <div className="gallery-meta-row">
-          <span>{feedName}</span>
-          <div style={{ display: 'flex', gap: 6 }}>
-            <button
-              className={`toggle-action-btn notif-act ${item.isStarred ? 'act-on' : ''}`}
-              onClick={(e) => { e.stopPropagation(); toggleEntryFlag(item.id, 'isStarred'); }}
-              tabIndex={tabbable ? 0 : -1}
-              title={item.isStarred ? '取消收藏' : '收藏'}
-            >
-              {/* TASK-100 U3：星号/空心星字符改 Icons SVG（收藏态 starFilled），颜色仍走 --star-color */}
-              <span style={{ color: item.isStarred ? 'var(--star-color)' : 'inherit', display: 'inline-flex' }}>
-                {item.isStarred ? <Icons.starFilled /> : <Icons.star />}
-              </span>
-            </button>
-            <button
-              className={`toggle-action-btn notif-act ${item.isRead ? 'act-on' : ''}`}
-              onClick={(e) => { e.stopPropagation(); toggleEntryFlag(item.id, 'isRead'); }}
-              tabIndex={tabbable ? 0 : -1}
-            >
-              <span>{item.isRead ? '标为未读' : '标为已读'}</span>
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-});
-
-/* ---------- 播客卡片 ---------- */
-
-const PodcastCard = memo(function PodcastCard({ item, cardIndex, tabbable, onMoveFocus }: {
-  item: ArticleEntry;
-  cardIndex: number;
-  tabbable: boolean;
-  onMoveFocus: (from: number, delta: number) => void;
-}) {
-  const playPodcastEpisode = useAppStore((s) => s.playPodcastEpisode);
-  const togglePlayerPlay = useAppStore((s) => s.togglePlayerPlay);
-  const activeArticleId = useAppStore((s) => s.activeArticleId);
-  const selected = activeArticleId === item.id;
-  const feedName = useAppStore((s) => (s.sourceIndex.get(item.feedId) ?? s.feedIndex.get(item.feedId))?.feed.name ?? '');
-  const play = () => {
-    const audioUrl = item.enclosureUrl ?? '';
-    const cur = useAppStore.getState().player;
-    /* P3[F3]（REQ-104）：判据取自纯函数 `podcastClickAction`，定义在
-       src/store/selectors.ts（放在那里是为了避开 oxlint 的 react/only-export-components
-       约束——组件文件 export 非组件函数会被判 Fast Refresh 违规，与 timelineSentinel.ts
-       同一考虑），本组件与前端回归网消费的是**同一份**判定。
-       证据边界（如实说明，审查 FINDING TASK-081-R2-F1）：回归网对**该纯函数**有变异取证
-       （改回无条件 play → 2 条断言失败）；对**本组件是否真的调用了它**，由回归网里的
-       源码形态断言（检查本处 if 分支存在且调用点带 === 'toggle'）覆盖，而非 DOM 点击。 */
-    if (podcastClickAction(cur.isActive, cur.audioUrl, audioUrl) === 'toggle') {
-      togglePlayerPlay();
-      return;
-    }
-    playPodcastEpisode(item.title, feedName, item.cover ?? '', audioUrl, item.id);
-  };
-  return (
-    <div
-      className={`podcast-card ${item.isRead ? 'read' : ''} ${selected ? 'active-selected' : ''}`}
-      onClick={play}
-      role="button"
-      data-card-index={cardIndex}
-      tabIndex={tabbable ? 0 : -1}
-      aria-current={selected ? 'true' : undefined}
-      onKeyDown={(e) => {
-        if (activePlayerOwnsSpace(e)) return;
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); play(); return; }
-        if (e.key === 'ArrowDown' || e.key === 'ArrowRight') { e.preventDefault(); onMoveFocus(cardIndex, 1); }
-        else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') { e.preventDefault(); onMoveFocus(cardIndex, -1); }
-      }}
-      data-ctx="article"
-      data-id={item.id}
-    >
-      {/* 封面：共享 CoverImage；无 cover 时出同尺寸占位（不再渲染无 src 的 img） */}
-      <CoverImage
-        src={item.cover}
-        articleId={item.id}
-        pageUrl={item.url}
-        className="podcast-cover-box"
-        alt="cover"
-        loading="lazy"
-        empty={<div className="podcast-cover-box cover-fallback" data-cover-state="empty" aria-hidden="true" />}
-      />
-      <div style={{ flex: 1 }}>
-        <div className="podcast-show-name">
-          {feedName}
-          {item.durationSec != null && ` · ${formatDuration(item.durationSec)}`}
-        </div>
-        <div className="podcast-title" title={item.title}>{item.title}</div>
-        <div className="podcast-desc">{item.snippet}</div>
-      </div>
-      <div className="podcast-play-circle">
-        <Icons.play />
-      </div>
-    </div>
-  );
-});
-
-/* ---------- 通知卡片 ---------- */
-
-const NotifCard = memo(function NotifCard({ item, onSelect, cardIndex, tabbable, onMoveFocus }: {
-  item: ArticleEntry;
-  onSelect: (id: string) => void;
-  cardIndex: number;
-  tabbable: boolean;
-  onMoveFocus: (from: number, delta: number) => void;
-}) {
-  const feedConfig = useAppStore(useShallow((s) => selectFeedConfig(s, item.feedId)));
-  const activeArticleId = useAppStore((s) => s.activeArticleId);
-  const selected = activeArticleId === item.id;
-  const toggleEntryFlag = useAppStore((s) => s.toggleEntryFlag);
-  const summarizeEntry = useAppStore((s) => s.summarizeEntry);
-  const feedName = useAppStore((s) => (s.sourceIndex.get(item.feedId) ?? s.feedIndex.get(item.feedId))?.feed.name ?? '');
-  const summaryGenerating = useAppStore((s) => s.summarizingIds[item.id]);
-  const summaryError = useAppStore((s) => s.summaryErrors[item.id] || '');
-  /* OPT-013 B3：摘要与译文五态（卡片入口与 Reader 同一单点判定）。 */
-  const summaryState = useAppStore((s) => selectAiProductState(s, item.id, 'summary'));
-  const translationState = useAppStore((s) => selectAiProductState(s, item.id, 'translation'));
-  const translationSegments = useAppStore((s) => selectAiCacheStatus(s, item.id)?.translationSegments ?? null);
-  const aiStatusInput = useAppStore(useShallow((s) => selectAiStatusInput(s, item.id)));
-  const [summaryOverride, setSummaryOverride] = useState<boolean | null>(null);
-  const [transOverride, setTransOverride] = useState<boolean | null>(null);
-  const translatingCard = useAppStore((s) => s.translatingIds[item.id]);
-  /* TASK-065 N11：同 SocialCard——未消毒流式产物按纯文本渲染 */
-  const rawTranslated = useAppStore((s) => s.rawTranslatedIds[item.id]);
-  const [expanded, setExpanded] = useState(false);
-  /* fix-5：卡片级翻译失败信息（内联错误行 + 重试依据） */
-  const translateError = useAppStore((s) => s.translateErrors[item.id] || '');
-  /* 进入视口附近才水合全文（与社交卡一致）：列表快照的 snippet 是 280 字截断，
-     「展开更多」必须展示全文而非同一段截断文本 */
-  const hydrateRef = useLazyHydrate(item.id);
-  useCenterDwellAi(item.id, hydrateRef);
-  /* TASK-114 X1 → TASK-122：水合三态从 selectArticleBody 派生（对齐 SocialCard）
-     ——useLazyHydrate 内部已按 entryNeedsHydration 触发请求，这里消费记录状态
-     把结果呈现出来：失败=内联重试（不再静默回退 snippet）、missing=文章不存在、
-     终态空正文=暂无正文、其余=加载占位。请求与 SocialCard 走同一条批量水合
-     队列（enqueueHydration）。
-     【为何必须包 useShallow】同 SocialCard：selectArticleBody 返回新对象，
-     zustand v5 + useSyncExternalStore 无快照缓存会无限重渲染（React #185）。 */
-  const body = useAppStore(useShallow((s) => selectArticleBody(s, item.id)));
-  /* 展示文本：展开态优先水合全文（剥 HTML 标签），未水合/收起态用 snippet */
-  const fullText = body.content
-    ? body.content.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
-    : '';
-  const displayText = expanded && fullText ? fullText : item.snippet;
-  /* N-5（同 SocialCard 的 translatedHtml 范式）：内联 {__html} 每次 render 都是新对象，
-     React 会据此重设 innerHTML，连带重建译文里的媒体节点；按译文内容锁住对象引用，
-     重复渲染时媒体节点才能跨 render 存活。 */
-  const translatedHtml = useMemo(
-    () => ({ __html: body.translatedContent }),
-    [body.translatedContent],
-  );
-  /* 失败后卡片保持展开（展示错误 + 重试按钮） */
-  /* fix-8：摘要框跟随 auto 配置展开的前提加「有产物/在途/出错」——auto 开但
-     尚无摘要时按收起处理，不再渲染空壳摘要框（自动生成仅在中心连续停顿
-     时触发，卡片挂载本身不发起）；手动点「摘要」仍会就地
-     触发生成并展开。 */
-  const summaryOpen = summaryOverride ?? autoAiBlockOpen(
-    feedConfig.autoSummary,
-    !!body.aiSummary,
-    summaryGenerating,
-    !!summaryError,
-  );
-  /* fix-8：译文块同口径（见上） */
-  const transShow = transOverride ?? (translationState === 'partial' || autoAiBlockOpen(
-    feedConfig.autoTranslate,
-    !!body.translatedContent,
-    !!translatingCard,
-    !!translateError,
-  ));
-  /* 自动收起：按展示源文本判定（全文可得时按全文长度，否则按 snippet），
-     短内容直接全文展示、不渲染展开按钮 */
-  const isLong = (fullText || item.snippet || '').length > 120;
-
-  /* 与社交卡共用输入资格；仅片段重启也能发现 partial，不依赖先显示整篇产物。 */
-  useEffect(() => {
-    if (body.state === 'unrequested' || body.state === 'loading') return;
-    useAppStore.getState().ensureAiStatus(item.id);
-  }, [body.state, aiStatusInput, item.id]);
-
-  return (
-    /* TASK-100（UI P2-2 轻修）：同 SocialCard——补 role/tabIndex 融入 roving 体系。
-       TASK-114 X2：Enter/Space=选中，e.target 守卫与 role 裁定同 SocialCard 注释。 */
-    <div
-      ref={hydrateRef}
-      className={`notif-card ${item.isRead ? 'read' : ''} ${selected ? 'active-selected' : ''}`}
-      data-ctx="article"
-      data-id={item.id}
-      role="article"
-      data-card-index={cardIndex}
-      tabIndex={tabbable ? 0 : -1}
-      aria-current={selected ? 'true' : undefined}
-      onKeyDown={(e) => {
-        if (activePlayerOwnsSpace(e)) return;
-        if (e.key === 'Enter' || e.key === ' ') {
-          if (e.target === e.currentTarget) {
-            e.preventDefault();
-            onSelect(item.id);
-          }
-          return;
-        }
-        if (e.key === 'ArrowDown' || e.key === 'ArrowRight') { e.preventDefault(); onMoveFocus(cardIndex, 1); }
-        else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') { e.preventDefault(); onMoveFocus(cardIndex, -1); }
-      }}
-    >
-      <div className="notif-card-header-row">
-        <div className="notif-title">{item.title}</div>
-        <div className="notif-top-actions">
-          <button
-            className={`toggle-action-btn notif-act ${summaryOpen ? 'act-on' : ''}`}
-            onClick={() => {
-              /* 未开自动摘要的源默认不显示卡片：点开后就地触发生成（有缓存直接展示） */
-              if (!summaryOpen) summarizeEntry(item.id);
-              setSummaryOverride(!summaryOpen);
-            }}
-          >
-            <Icons.spark />
-            <span>摘要</span>
-          </button>
-          <button
-            className={`toggle-action-btn notif-act ${transShow ? 'act-on' : ''}`}
-            onClick={() => {
-              const next = !transShow;
-              /* fix-5：失败态时点「翻译」必须重走 translateEntry 重试（与
-                 SocialCard 同口径，半截译文不再被当成缓存只切显示） */
-              if (next && (translateError || !body.translatedContent)) {
-                useAppStore.getState().translateEntry(item.id);
-              } else if (next && body.translatedContent) {
-                /* B1：Tauri 中打开已有译文交由后端验签，演示模式直接展示预置译文。 */
-                const { dataMode, translateEntry } = useAppStore.getState();
-                if (dataMode === 'tauri') translateEntry(item.id);
-              }
-              setTransOverride(next);
-            }}
-          >
-            <Icons.globe />
-            <span>翻译</span>
-          </button>
-          <button
-            className={`toggle-action-btn notif-act ${item.isRead ? 'act-on' : ''}`}
-            onClick={() => toggleEntryFlag(item.id, 'isRead')}
-          >
-            <Icons.check />
-            <span>{item.isRead ? '标为未读' : '标为已读'}</span>
-          </button>
-        </div>
-      </div>
-
-      <div className="notif-meta-row">
-        {feedName} · {formatRelativeTime(item.publishedAt)}
-      </div>
-
-      <div className={`notif-ai-box ${summaryOpen ? 'open' : ''}`}>
-        <div className="notif-ai-label">
-          <Icons.spark />
-          <span>摘要</span>
-          {/* OPT-013 B3：摘要 stale →「已过期」+ 重新生成入口（真实调用后端）。 */}
-          {summaryState === 'stale' ? (
-            <>
-              <span className="ai-unverified-tag" title="该摘要与当前模型/提示词/正文不匹配（或没有缓存签名）——重新生成后更新为已验证版本">
-                已过期
-              </span>
-              <button className="ai-retry-btn" onClick={() => summarizeEntry(item.id)}>重新生成</button>
-            </>
-          ) : null}
-        </div>
-        {summaryError ? (
-          <div className="ai-error-row">
-            {/* TASK-100：错误前缀统一「摘要生成失败：」（此前 Reader/通知卡两种写法） */}
-            <span className="ai-error-text" title={summaryError}>摘要生成失败：{summaryError}</span>
-            <button className="ai-retry-btn" onClick={() => summarizeEntry(item.id)}>重试</button>
-          </div>
-        ) : summaryGenerating && !body.aiSummary ? (
-          <div className="notif-ai-text ai-generating-hint">正在生成摘要…</div>
-        ) : body.state === 'cleared' && !body.aiSummary ? (
-          /* TASK-122：cleared 判别态呈现「已清空」（与「从未生成过」的空白区分） */
-          <div className="notif-ai-text ai-generating-hint">AI 缓存已清空，可重新生成</div>
-        ) : (
-          <div className="notif-ai-text">{body.aiSummary}</div>
-        )}
-      </div>
-
-      {/* TASK-114 X1：水合三态对齐 SocialCard（同构：正文→正文 / 错误→内联重试 /
-          终态空→暂无正文 / 其余→加载占位，复用 .hydrate-retry / .hydrate-placeholder
-          同一套样式）。
-          TASK-114 R1-F1：正文分支（fullText）置于失败分支**之前**，与基准 SocialCard
-          的 content 优先逐分支对齐——ensureArticleContent 详情拉取成功只写
-          bodyById 记录的 content、从不清 failed 态（reader.ts 详情 .then 分支），
-          「错误态 + 正文已到达」是可达组合态（列表批量水合失败 → Enter/J-K 打开
-          → 详情成功），该状态下必须显示已到达的正文，而非把正文替换成假的失败
-          重试行。
-          失败分支只覆盖「无正文可显示」的失败：snippet 回退保持在错误**之后**
-          （契约「失败不再静默回退 snippet」）；非失败态保留 snippet 展示（通知卡的
-          主正文本就是 snippet，加载窗口内把可读内容换成占位是信息损失）。 */}
-      {fullText ? (
-        <div className={`notif-body-text ${isLong && !expanded ? 'collapsed' : ''}`}>{displayText}</div>
-      ) : body.state === 'failed' ? (
-        <HydrateFailure
-          message={body.message}
-          onRetry={() => useAppStore.getState().retryHydration(item.id)}
-        />
-      ) : item.snippet ? (
-        <div className={`notif-body-text ${isLong && !expanded ? 'collapsed' : ''}`}>{displayText}</div>
-      ) : body.state === 'missing' ? (
-        <div className="notif-body-text"><span className="hydrate-placeholder">{body.message}</span></div>
-      ) : body.state === 'ready' || body.state === 'cleared' ? (
-        <div className="notif-body-text"><span className="hydrate-placeholder">暂无正文</span></div>
-      ) : (
-        <div className="notif-body-text"><span className="hydrate-placeholder">加载正文…</span></div>
-      )}
-
-      <div className={`notif-translated-block ${transShow ? 'show' : ''}`} onClick={handleArticleLinkClick}>
-        {/* TASK-065 N8/N11：同 SocialCard——未消毒按纯文本，消毒后按 HTML */}
-        {rawTranslated ? (
-          <span>{body.translatedContent}</span>
-        ) : body.state === 'cleared' && !body.translatedContent ? (
-          /* TASK-122：cleared 判别态呈现「已清空」 */
-          <span className="hydrate-placeholder">AI 缓存已清空，可重新生成</span>
-        ) : (
-          <span dangerouslySetInnerHTML={translatedHtml} />
-        )}
-        <CardTranslationStatus
-          translatingCard={translatingCard}
-          translateError={translateError && !translatingCard ? translateError : ''}
-          translationState={translationState}
-          translationSegments={translationSegments}
-          retryButton={<button className="ai-retry-btn" onClick={() => useAppStore.getState().translateEntry(item.id)}>重试</button>}
-          onTranslate={() => useAppStore.getState().translateEntry(item.id)}
-          onClear={() => void useAppStore.getState().clearAiProduct(item.id, 'translation')}
-        />
-      </div>
-
-      {/* TASK-114 X1：纯失败态（无正文可显示）正文已被重试行替换，展开按钮不渲染
-          （切换无对象，避免死控件）。TASK-114 R2：错误态滞留 + 正文经详情路到达
-          （reader.ts 详情 .then 只写 content 不清错误）的组合态下，正文分支显示的是
-          收起态 2 行钳制的 snippet——与修前及同态 SocialCard 一致保留「展开更多」
-          （此时展开有对象：displayText 切到水合全文），故门控对 !!fullText 豁免。 */}
-      {isLong && (body.state !== 'failed' || !!fullText) && (
-        <button className="notif-expand-btn" onClick={() => setExpanded(!expanded)}>
-          {expanded ? '收起内容 ▲' : '展开更多 ▼'}
-        </button>
-      )}
-    </div>
-  );
-});
-
-

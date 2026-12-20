@@ -1,4 +1,4 @@
-// Note: 中心700ms停顿、撤销资格与单控制器 — 见 .agents/notes/implemented/architecture/2026-11-09-三层AI策略与阅读触发.md
+// Note: 中心700ms停顿、撤销资格与单控制器
 import { useEffect, type RefObject } from 'react';
 import { useAppStore, selectArticleBody, selectFeedConfig, selectAiGenerationInput, sameAiGenerationInput } from '../store';
 

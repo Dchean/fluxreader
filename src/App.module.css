@@ -1,0 +1,137 @@
+/* ============================================================
+   App 主壳层、窗口控制、列宽分隔条与启动/崩溃兜底态
+   ============================================================ */
+
+/* Floating Window Controls */
+.immersive-win-controls {
+  position: fixed;
+  top: 0;
+  right: 0;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  padding-right: 6px;
+  z-index: var(--z-window-controls);
+  -webkit-app-region: no-drag;
+}
+
+/* Main Root Grid Structure */
+.app-root {
+  display: grid;
+  height: 100vh;
+  width: 100vw;
+  overflow: hidden;
+  position: relative;
+}
+
+.app-root.layout-3col {
+  grid-template-columns: 260px clamp(280px, min(var(--list-width, 380px), 37vw), 420px) minmax(0, 1fr);
+}
+
+.app-root.layout-2col {
+  grid-template-columns: 260px 1fr 0px;
+}
+
+/* Reader Resize Handle */
+.reader-resize-handle {
+  position: absolute;
+  left: calc(260px + clamp(280px, min(var(--list-width, 380px), 37vw), 420px));
+  top: 0;
+  bottom: 0;
+  width: 5px;
+  margin-left: -2.5px;
+  cursor: col-resize;
+  background: transparent;
+  z-index: var(--z-resize-handle);
+  transition: background var(--transition-fast);
+}
+
+.reader-resize-handle:hover,
+.reader-resize-handle:active {
+  background: var(--accent);
+}
+
+/* 首屏加载骨架 */
+.app-loading-splash {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  background: var(--bg-base);
+}
+
+.app-loading-logo img {
+  width: 56px;
+  height: 56px;
+  opacity: 0.85;
+  animation: app-loading-pulse 1.6s ease-in-out infinite;
+}
+
+.app-loading-bar {
+  width: 140px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--border-subtle);
+  overflow: hidden;
+  position: relative;
+}
+
+.app-loading-bar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 40%;
+  border-radius: 2px;
+  background: var(--accent);
+  animation: app-loading-slide 1.1s ease-in-out infinite;
+}
+
+@keyframes app-loading-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+@keyframes app-loading-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(350%); }
+}
+
+/* 启动失败错误态 */
+.bootstrap-error .bootstrap-error-text {
+  margin: 16px 0 12px;
+  font-size: 14px;
+  opacity: 0.75;
+  max-width: 420px;
+  text-align: center;
+  word-break: break-all;
+}
+
+.bootstrap-error .bootstrap-error-retry {
+  padding: 6px 24px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.bootstrap-error .bootstrap-error-retry:hover {
+  opacity: 0.8;
+}
+
+/* ErrorBoundary 崩溃兜底态（避开顶部 34px 窗控栏） */
+.error-boundary-splash {
+  position: fixed;
+  inset: 34px 0 0 0;
+  min-height: calc(100vh - 34px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  background: var(--bg-base);
+  z-index: var(--z-error-boundary);
+}

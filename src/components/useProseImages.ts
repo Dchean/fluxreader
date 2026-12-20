@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { useAppStore } from '../store';
 import { isTauri } from '../lib/api';
 import { acquireImage, needsImageProxy, retryImage, type ImageLease } from '../lib/imageProxy';
+import ctrl from './controls.module.css';
 
 interface Source { url: string; pageUrl?: string }
 const originals = new WeakMap<HTMLImageElement, Source>();
@@ -53,7 +54,7 @@ export function useProseImages(html: string, pageUrl: string | undefined, owner:
       let dead = false;
       const style = { width: img.style.width, height: img.style.height, aspectRatio: img.style.aspectRatio, visibility: img.style.visibility };
       const button = document.createElement('button');
-      button.type = 'button'; button.className = 'image-retry'; button.hidden = true;
+      button.type = 'button'; button.className = ctrl['image-retry']; button.hidden = true;
       img.after(button);
       const restoreStyle = () => Object.assign(img.style, style);
       const reserveGeometry = () => {
@@ -103,7 +104,7 @@ export function useProseImages(html: string, pageUrl: string | undefined, owner:
     const byNode = new Map(bindings.map(binding => [binding.img, binding]));
     const observer = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(changes => {
       for (const change of changes) byNode.get(change.target as HTMLImageElement)?.visibility(change.isIntersecting);
-    }, { root: root.closest('.reader-scroll-content'), rootMargin: '300px' });
+    }, { root: root.closest('[data-reader-scroll="true"]'), rootMargin: '300px' });
     for (const binding of bindings) { if (observer) observer.observe(binding.img); else binding.visibility(true); }
     return () => { retryAdmission.current = null; observer?.disconnect(); for (const binding of bindings) binding.close(); for (const img of nodes) originals.delete(img); };
   }, [prepared, pageUrl, owner, enabled]);
