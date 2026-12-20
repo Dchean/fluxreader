@@ -10,8 +10,12 @@ export type ContentLayoutType = 'article' | 'social' | 'image' | 'podcast' | 'no
 export type ViewFilterType = 'all' | 'today' | 'unread' | 'starred';
 export type PaletteTheme = 'blue' | 'zinc' | 'purple' | 'emerald' | 'terracotta';
 export type ThemeMode = 'dark' | 'light' | 'auto';
-/** published_at 的来源：源日期 | 未来源日期被钳制 | 首次见到时间兜底 | 旧库无法判定。 */
-export type PublishedAtSource = 'feed' | 'feed_clamped' | 'inferred_fetch' | 'legacy_unknown';
+/** published_at 的来源：源日期 | 未来源日期被钳制 | 首次见到时间兜底。 */
+export type PublishedAtSource = 'feed' | 'feed_clamped' | 'inferred_fetch';
+export type FetchPolicy = 'inherit' | 'remote' | 'direct';
+export type EntityOrigin = 'local' | 'remote';
+export type DisplayOrigin = 'direct' | 'remote' | 'readability';
+export type SyncMode = 'follow_remote' | 'local_direct';
 
 /* ---- 设置项的运行时取值清单（D4/D5） ----
    同一份声明既供设置页下拉渲染，又供 store 的写/读校验使用：两份清单
@@ -33,7 +37,7 @@ export const PALETTE_THEMES: PaletteTheme[] = ['blue', 'zinc', 'purple', 'emeral
 /** 默认打开方式白名单（与 ReadingTab 的选项一致） */
 export const DEFAULT_OPEN_MODES: ('rss' | 'fulltext')[] = ['rss', 'fulltext'];
 /** 同步模式白名单（与 SyncTab 的选项一致） */
-export const SYNC_MODES: ('direct' | 'hybrid')[] = ['direct', 'hybrid'];
+export const SYNC_MODES: SyncMode[] = ['follow_remote', 'local_direct'];
 
 /* ---- AI继承：布局默认 → 组三态 → 源三态，最后按实际布局限制能力。
    不兼容旧bool输入；缺失/非法mode回inherit，布局默认关闭。有效值唯一由
@@ -54,16 +58,16 @@ export function resolveFeedAiMode(mode: FeedAiMode, categoryDefault: boolean): b
 
 export interface FeedItem {
   id: string;
-  syncId?: string;
+  origin?: EntityOrigin;
+  fetchPolicy?: FetchPolicy;
+  remoteId?: number | null;
+  active?: boolean;
   subscriptionState?: 'active' | 'retained';
   effectiveLayout?: ContentLayoutType;
   name: string;
   url: string;
   favicon?: string;
   layout: 'inherit' | ContentLayoutType;
-  /** 后端旧列的临时DTO镜像，不参与AI策略；待后端schema退役时一并删除 */
-  autoSummary: boolean;
-  autoTranslate: boolean;
   /** OPT-011：三态真值（'inherit' | 'on' | 'off'） */
   summaryMode: FeedAiMode;
   translateMode: FeedAiMode;
@@ -74,11 +78,10 @@ export interface FeedItem {
 export interface CategoryGroup {
   id: string;
   name: string;
+  position?: number;
   collapsed: boolean;          // 侧边栏折叠状态
   settingsCollapsed: boolean;  // 设置页折叠状态
   layout: ContentLayoutType;
-  autoSummary: boolean;
-  autoTranslate: boolean;
   summaryMode?: FeedAiMode;
   translateMode?: FeedAiMode;
   feeds: FeedItem[];
@@ -105,8 +108,10 @@ export interface ArticleEntry {
   mediaRevision?: number;
   /** RSS item 的 categories 标签（本就是数组） */
   tags: string[];
-  /** 条目获取来源：direct=客户端直连源站抓取 | miniflux=经同步后端拉取（历史命名；协议已中立化，与源的 origin 无关） */
-  source: 'direct' | 'miniflux';
+  /** 当前展示正文来源：direct | remote | readability */
+  displayOrigin?: DisplayOrigin;
+  /** 远端条目 ID（未绑定时为 null） */
+  remoteId?: number | null;
 
   /* ---- 正文与增强内容 ---- */
   snippet: string;            // 列表摘要（同步时截取）
@@ -141,8 +146,7 @@ export interface ArticleEntry {
   /* ---- 布局专属扩展（可空，按布局使用） ---- */
   durationSec?: number;   // 播客：时长秒数
   imageUrl?: string;      // 画廊：大图地址
-  audioUrl?: string;      // 播客：音频地址
-  enclosureUrl?: string;  // 附件/大图 enclosure
+  enclosureUrl?: string;  // 附件/音频/大图 enclosure
   /** 条目原文网页地址（「源网页」「查看原文」外链打开用） */
   url?: string;
   /** 本次轻属性是否提供url；区分缺省未知与明确null，供短期全文目标撤销。 */

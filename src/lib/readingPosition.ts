@@ -1,4 +1,4 @@
-// Note: 阅读位置由此纯模块唯一拥有，store准备窗口与Timeline消费同一活锚/存档 — 见 .agents/notes/implemented/architecture/2026-10-05-查询与分页契约.md
+// Note: 阅读位置由此纯模块唯一拥有，store准备窗口与Timeline消费同一活锚/存档
 /* 当前会话契约（2026-11-09）：成员与属性分开；下面保留原锚/信号选择的历史理由。
  * 后台回读固定成员，不再重筛插头。显式同上下文重筛消费当前活锚，跨上下文返回
  * 才消费此处的真实存档。bootstrap先准备包含存档锚的有界轻属性窗口，Timeline
@@ -123,7 +123,7 @@
    readerFocusReturnIndex（回归网直接断言）。
    ============================================================ */
 
-import { evictOldestEntries } from './lru';
+import { LRUMap } from './lru';
 
 /** 顶条锚：可见首条目 id + 记录时的筛选上下文签名 + 记录时刻。
     TASK-123：offsetPx = 卡片内像素偏移（scrollTop − 顶条卡片虚拟起点），
@@ -206,7 +206,7 @@ export const RETURN_ANCHOR_ARCHIVE_MAX = 8;
 /** 存档表：filterKey → 离开该上下文时的顶条锚。模块级（非 store 状态）：
     存档/消费都不该触发重渲染，消费侧只订阅恢复信号 nonce（store 字段
     switchRestoreNonce）——与活锚「载荷留模块、信号入 store」同一分工。 */
-const returnAnchorArchive = new Map<string, TopAnchor>();
+const returnAnchorArchive = new LRUMap<TopAnchor>(RETURN_ANCHOR_ARCHIVE_MAX);
 
 /** 仅供测试生命周期复位模块状态；生产导航必须保留用户的返回存档与节流基准。 */
 export function resetReadingPositionForTests(): void {
@@ -220,30 +220,19 @@ export function clearLibraryReadingPositions(): void {
   returnAnchorArchive.clear();
 }
 
-/** LRU 语义写入：先摘除再插入保证新鲜度，超限删最旧（Map 迭代序 = 插入序）。 */
-function archiveSet(key: string, value: TopAnchor): void {
-  returnAnchorArchive.delete(key);
-  returnAnchorArchive.set(key, value);
-  evictOldestEntries(returnAnchorArchive, RETURN_ANCHOR_ARCHIVE_MAX);
-}
-
 /** 离开上下文时存档活锚（filterKey 变化的 layout effect 调用，紧随其后清活锚）。
     以锚**自身携带的 filterKey**（= 被离开的上下文）为键——用户随后切回该上下文
     时按当前 filterKey 查档命中。无活锚（用户从未滚动）不存档：切回即顶部（现状）。
     注意：只存档不清活锚——清活锚仍由调用点的既有 clearTopAnchor() 负责（时序：
     先存档再清，活锚不丢失）。 */
 export function stashTopAnchorForReturn(): void {
-  if (anchor) archiveSet(anchor.filterKey, anchor);
+  if (anchor) returnAnchorArchive.set(anchor.filterKey, anchor);
 }
 
 /** 查档（切换返回恢复的 Timeline 消费侧）：按**当前** filterKey 取离开时的锚。
     命中即刷新 LRU 新鲜度；无档返回 null（消费侧据此归零回落）。 */
 export function peekReturnAnchor(filterKey: string): TopAnchor | null {
-  const v = returnAnchorArchive.get(filterKey);
-  if (v === undefined) return null;
-  returnAnchorArchive.delete(filterKey);
-  returnAnchorArchive.set(filterKey, v);
-  return v;
+  return returnAnchorArchive.get(filterKey) ?? null;
 }
 
 /** 活锚重锚（绕过节流）：程序性恢复定位后调用。scrollToIndex 到达的 scroll

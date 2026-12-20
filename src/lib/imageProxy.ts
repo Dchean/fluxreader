@@ -1,4 +1,4 @@
-// Note: 图片编码bytes预算与使用中URL租约 — 见 .agents/notes/implemented/architecture/2026-11-13-正文封面与媒体预算.md
+// Note: 图片编码bytes预算与使用中URL租约
 import { api, extractErrorCode, isTauri } from './api';
 
 const PROXY_HOSTS = new Set(['cdnfile.sspai.com', 'rssfile.sspai.com']);

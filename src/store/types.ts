@@ -5,19 +5,21 @@ import type {
   FeedAiMode,
   FeedItem,
   PaletteTheme,
+  SyncMode,
   ThemeMode,
   ViewFilterType,
 } from '../types';
 import type {
+  BootstrapSettingsSchemaDto,
+  DefaultPromptsDto,
+  PortableBackupInfo,
+  PortableBackupPreview,
+  RetentionHealthPayload,
   SubscriptionCapabilities,
   SubscriptionOutboxStats,
   SyncQueueStats,
   SyncStatusInfo,
   TranslationSegmentPlan,
-  LocalSyncConnection,
-  LocalSyncStatus,
-  PortableBackupInfo,
-  PortableBackupPreview,
 } from '../lib/api';
 import type { ReadingSession } from './readingSession';
 import type { GalleryLightboxState } from '../lib/galleryMedia';
@@ -106,7 +108,7 @@ export interface SettingsState {
   fontSize: number;
   lineHeight: number;
   maxWidth: number;
-  /** 文章列表列宽（px，可拖动调整 280–420；store 默认 320，base.css 回退 380） */
+  /** 文章列表列宽（px，可拖动调整 280–420；store 默认 320，App.module.css 回退 380） */
   listWidth: number;
   showReadTime: boolean;
   defaultOpenMode: 'rss' | 'fulltext';
@@ -123,10 +125,10 @@ export interface SettingsState {
   notifyOnNewArticles: boolean;
   /** 后台自动同步 Miniflux（默认开；到期跑轻量增量同步，状态变更另有即时推送） */
   autoSync: boolean;
-  /** 同步模式（UI 词条：本机抓取 / 跟随服务端——命名直指差异点"内容从哪来"）：
-   *  'direct' 本机抓取（默认）：全部源由 FluxReader 直连抓取，Miniflux 只同步状态；
-   *  'hybrid' 跟随服务端：后台/手动/托盘刷新都只抓本地来源的源，内容由服务端同步提供 */
-  syncMode: 'direct' | 'hybrid';
+  /** 同步模式（UI 词条：跟随服务端 / 本机抓取）：
+   *  'follow_remote' 跟随服务端（默认）：绑定源随服务端同步，未绑定本地源直连抓取；
+   *  'local_direct' 本机抓取：全部源由 FluxReader 直连抓取，同步服务仅同步阅读状态 */
+  syncMode: SyncMode;
   /** 已读且未收藏正文的保留天数；0=永久，正文期限执行由后端统一负责。 */
   readBodyRetentionDays: number;
 }
@@ -210,6 +212,8 @@ export interface ScopeCountsSnapshot {
   folders: Map<string, CountsRow>;
 }
 
+export type SettingsTabId = 'general' | 'reading' | 'feeds' | 'sync' | 'ai' | 'about';
+
 export interface AppState {
   /* ---------- 导航与筛选 ---------- */
   activeContentLayout: ContentLayoutType;
@@ -262,7 +266,7 @@ export interface AppState {
 
   /* ---------- 弹层 ---------- */
   settingsOpen: boolean;
-  settingsTab: string;
+  settingsTab: SettingsTabId;
   searchOpen: boolean;
   contextMenuOpen: boolean;
   /** 首次关闭询问弹窗（Rust close-ask 事件驱动） */
@@ -330,8 +334,6 @@ export interface AppState {
   syncWaiting: number;
   /** TASK-116：失败可见计数 = retry_wait + 终态 failed（用于既有「部分失败」文案）。 */
   syncFailed: number;
-  /** 无远端身份、当前不可推送的本地意图。 */
-  syncLocalOnly: number;
   /** 同源已绑定、等待具体条目身份。 */
   syncBindableRetry: number;
   /** 已有 remote_id、等待推送。 */
@@ -357,13 +359,6 @@ export interface AppState {
   /** 只在资料库替换成功时推进；普通后台同步不改变阅读会话代际。 */
   libraryGeneration: number;
   libraryRestoreBusy: boolean;
-  localSyncState: LocalSyncStatus | null;
-  localSyncError: string | null;
-  localSyncBusy: 'connect' | 'disconnect' | 'run' | null;
-  refreshLocalSyncStatus: () => Promise<LocalSyncStatus>;
-  connectLocalSync: (connection: LocalSyncConnection) => Promise<boolean>;
-  disconnectLocalSync: () => Promise<void>;
-  runLocalSync: () => Promise<void>;
   portableBackup: {
     busy: 'export' | 'preview' | 'restore' | 'refresh' | null;
     preview: { path: string; info: PortableBackupPreview } | null;
@@ -376,9 +371,18 @@ export interface AppState {
   restorePortableBackup: () => Promise<void>;
   retryRestoredLibraryRefresh: () => Promise<void>;
 
-  /* ---------- 数据源模式 ---------- */
+  /* ---------- 数据源模式与启动元数据 ---------- */
   /** tauri = 真实 SQLite 后端；mock = 浏览器开发回退 */
   dataMode: 'tauri' | 'mock';
+  /** 应用版本号（app_bootstrap 单一事实源） */
+  appVersion: string;
+  /** 默认 AI 提示词（app_bootstrap 下发，R3 由设置页消费） */
+  defaultPrompts: DefaultPromptsDto | null;
+  /** 设置项 schema（app_bootstrap 下发，R3 驱动校验） */
+  settingsSchema: BootstrapSettingsSchemaDto | null;
+  /** 正文保留清理健康状态（app_bootstrap 初值 + retention:health 事件实时更新） */
+  retentionHealth: RetentionHealthPayload | null;
+  setRetentionHealth: (health: RetentionHealthPayload) => void;
   /** 后端数据加载中（首屏骨架） */
   dataLoading: boolean;
   bootstrapFromBackend: () => Promise<void>;
@@ -398,7 +402,7 @@ export interface AppState {
   /** 后端 reload（全量/筛选）在途计数的 store 镜像：模块级计数闭包外读不到，
       Timeline 需要在启动装载/后台刷新在途时区分「真空」与「还没落地」。
       镜像只读模块计数，不接管计数逻辑（isBackendReloadInFlight 守卫语义不变）。
-      见 .agents/notes/implemented/architecture/2026-11-13-界面布局与启动时序.md */
+      见 .agents/decisions.md */
   backendReloadsInFlight: number;
   /** 已加载完所有文章（列表底部显示「到底了」） */
   articlesExhausted: boolean;
@@ -534,8 +538,8 @@ export interface AppState {
   openSettings: () => void;
   /** 设置关闭的唯一入口。 */
   closeSettings: () => void;
-  switchSettingsTab: (tab: string) => void;
-  openSettingsTab: (tab: string) => void;
+  switchSettingsTab: (tab: SettingsTabId) => void;
+  openSettingsTab: (tab: SettingsTabId) => void;
   openSearch: () => void;
   closeSearch: () => void;
   /** 首次关闭询问的应答（Rust resolve_close 执行隐藏/退出；remember 时同步设置镜像） */
@@ -628,7 +632,17 @@ export interface AppState {
   deleteFeed: (catId: string, feedId: string) => void;
   /** 编辑源：改名/移动分类/布局/AI 开关一次性提交。
    * OPT-011：AI 开关以三态 mode 为真值（修正此前 bool 回显覆盖用户选择）。 */
-  editFeed: (feedId: string, next: { title: string; catId: string; layout: string; summaryMode: FeedAiMode; translateMode: FeedAiMode }) => void;
+  editFeed: (
+    feedId: string,
+    next: {
+      title: string;
+      catId: string;
+      layout: string;
+      fetchPolicy?: import('../types').FetchPolicy;
+      summaryMode: FeedAiMode;
+      translateMode: FeedAiMode;
+    },
+  ) => void;
   /** 单源手动刷新（直连），toast 反馈新增条数 */
   refreshOneFeed: (feedId: string) => void;
   updateCatLayout: (catId: string, layout: ContentLayoutType) => void;

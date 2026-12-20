@@ -1,7 +1,8 @@
 import { bindImageCapacityListener } from './lib/imageProxy';
 import { create } from 'zustand';
 import type { AppState } from './store/types';
-import { bindAppStore } from './store/internals';
+import { bindAppStore } from './store/storeRef';
+import { bindFlagHistoryPruner } from './store/optimisticArticleState';
 import { bindBodyCacheNotify, getBodyEntry } from './store/bodyCache';
 import { createNavSlice } from './store/slices/nav';
 import { createReaderSlice } from './store/slices/reader';
@@ -35,11 +36,15 @@ import { bindAiCacheInvalidationHandler } from './lib/api';
    ============================================================ */
 
 export { confirmAppliedConfig } from './store/slices/bootstrap';
-export { enqueueAiConfigWrite } from './components/settings/aiConfig';
 /* OPT-011 R5：配置应用/上传的协调入口经 store 公开面导出——组件一律经本模块
    （测试工具链把 src/store.ts 别名到唯一 store 实例）消费协调协议，避免深层
    子路径在别名体系下形成第二个协议实例（写队列/屏障必须与 store 的写入口同一份）。 */
-export { awaitAiWriteFrontier, markAiConfigUnconfirmed, runConfigApplyBarrier } from './store/aiConfigWrites';
+export {
+  awaitAiWriteFrontier,
+  enqueueAiConfigWrite,
+  markAiConfigUnconfirmed,
+  runConfigApplyBarrier,
+} from './store/aiConfigWrites';
 /* OPT-008B R3（P2-N3）：app_settings 的写前沿 / 应用边界 / 真实回读与未确认
    标记——与 AI 协议同构的最小协调面（独立模块状态，不复制 AI 内核）。 */
 export {
@@ -70,6 +75,7 @@ export const useAppStore = create<AppState>((...a) => ({
 /* 注入 store 句柄：供跨 slice 的模块级 helper（视图缓存、标读/收藏收口、
    同步活动）读写。与原实现时序一致——模块求值期不会调用它们。 */
 bindAppStore(useAppStore);
+bindFlagHistoryPruner(useAppStore);
 // One scalar wake-up on saturated→available, not one transport waiter per component.
 bindImageCapacityListener(() => useAppStore.setState(s => ({ mediaCapacityRevision: s.mediaCapacityRevision + 1 })));
 bindExternalOpenFailureHandler((message) => useAppStore.getState().showToast(message));

@@ -5,7 +5,7 @@ import {
   type RefreshSummary,
   type SubscriptionOutboxStats,
 } from '../../lib/api';
-import { appStore } from '../internals';
+import { appStore } from '../storeRef';
 import { syncFailureMessage } from '../syncErrors';
 import type {
   AppState,
@@ -38,7 +38,6 @@ export type SyncSlice = Pick<
   | 'syncSucceededAt'
   | 'syncWaiting'
   | 'syncFailed'
-  | 'syncLocalOnly'
   | 'syncBindableRetry'
   | 'syncBoundPending'
   | 'syncRetryWait'
@@ -253,7 +252,6 @@ export const createSyncSlice: StateCreator<AppState, [], [], SyncSlice> = (set, 
   /* TASK-116 四态展示：队列统计初值 0（未拉到统计前与「无队列」同形——X3 不制造噪音） */
   syncWaiting: 0,
   syncFailed: 0,
-  syncLocalOnly: 0,
   syncBindableRetry: 0,
   syncBoundPending: 0,
   syncRetryWait: 0,
@@ -377,7 +375,7 @@ export const createSyncSlice: StateCreator<AppState, [], [], SyncSlice> = (set, 
       syncEndpoint: status?.connected === true
         ? status.endpoint?.trim() || null
         : null,
-      syncLastSync: status?.last_sync ?? 0,
+      syncLastSync: status?.lastSync ?? 0,
     });
   },
 
@@ -427,7 +425,7 @@ export const createSyncSlice: StateCreator<AppState, [], [], SyncSlice> = (set, 
 
       let stage: ManualSyncStage = 'feeds';
       /* Note: 手动同步的阶段/远端确认/终态必须在同一推进点更新 — 见
-         .agents/notes/implemented/feature/2026-11-13-前端交互契约.md */
+         .agents/decisions.md */
       advance(stage);
       const syncFailures: string[] = [];
       let failureStage: ManualSyncStage = 'states';
@@ -469,7 +467,6 @@ export const createSyncSlice: StateCreator<AppState, [], [], SyncSlice> = (set, 
           const queueResolved =
             queue.syncWaiting === 0
             && queue.syncFailed === 0
-            && queue.syncLocalOnly === 0
             && queue.syncBindableRetry === 0
             && queue.syncExpiredUnconfirmed === 0;
           stage = 'refresh';
@@ -491,10 +488,10 @@ export const createSyncSlice: StateCreator<AppState, [], [], SyncSlice> = (set, 
         advance('reload');
         await get().reloadFromBackend({ keepReadingPosition: true });
 
-        if (syncFailures.length > 0 || (summary?.failed_feeds ?? 0) > 0) {
+        if (syncFailures.length > 0 || (summary?.failedFeeds ?? 0) > 0) {
           get().finishSyncActivity(token, 'error', {
             stage: syncFailures.length > 0 ? failureStage : 'refresh',
-            message: syncFailures.join('；') || `${summary?.failed_feeds} 个源抓取失败`,
+            message: syncFailures.join('；') || `${summary?.failedFeeds} 个源抓取失败`,
           });
           void get().refreshSyncStatus();
         } else {
@@ -510,9 +507,9 @@ export const createSyncSlice: StateCreator<AppState, [], [], SyncSlice> = (set, 
              而提示同时含「已刷新，新增 N 条」等正常信息时，若失败排在末尾，
              用户第一眼读到的是「成功」。前置不改变任何既有文案本身，只调先后。 */
         const base = summary
-          ? summary.failed_feeds > 0
-            ? `已刷新，新增 ${summary.new_articles} 条，${summary.failed_feeds} 个源直连失败`
-            : `已刷新，新增 ${summary.new_articles} 条`
+          ? summary.failedFeeds > 0
+            ? `已刷新，新增 ${summary.newArticles} 条，${summary.failedFeeds} 个源直连失败`
+            : `已刷新，新增 ${summary.newArticles} 条`
           : '已刷新，无新文章';
         get().showToast(
           syncFailures.length > 0 ? `${syncFailures.join('，')}，${base}` : base,
@@ -542,13 +539,11 @@ export const createSyncSlice: StateCreator<AppState, [], [], SyncSlice> = (set, 
      静默语义在 Rust 发射点（无凭据不发事件），本地模式 pill 分支不误报。 */
   applySyncQueueChanged: (stats) => {
     let changedManualEvidence = false;
-    const retryWait = stats.retry_wait ?? 0;
-    const unresolved =
-      (stats.local_only ?? 0)
-      + (stats.bindable_retry ?? 0)
-      + (stats.expired_unconfirmed ?? 0);
+    const retryWait = stats.retryWait;
+    const waiting = stats.pending + retryWait;
+    const unresolved = stats.awaitingBinding + stats.expired;
     const queueResolved =
-      stats.waiting === 0 && stats.failed === 0 && retryWait === 0 && unresolved === 0;
+      waiting === 0 && stats.failed === 0 && unresolved === 0;
     for (const activity of activeSyncActivities.values()) {
       if (activity.owner === 'manual' && activity.stage === 'states') {
         if (activity.remoteWriteConfirmed !== queueResolved) {
@@ -558,15 +553,14 @@ export const createSyncSlice: StateCreator<AppState, [], [], SyncSlice> = (set, 
       }
     }
     set({
-      syncWaiting: stats.waiting,
+      syncWaiting: waiting,
       syncFailed: stats.failed + retryWait,
-      syncLocalOnly: stats.local_only ?? 0,
-      syncBindableRetry: stats.bindable_retry ?? 0,
-      syncBoundPending: stats.bound_pending ?? 0,
+      syncBindableRetry: stats.awaitingBinding,
+      syncBoundPending: stats.pending,
       syncRetryWait: retryWait,
       syncTerminalFailed: stats.failed,
-      syncExpiredUnconfirmed: stats.expired_unconfirmed ?? 0,
-      syncQueueLastError: stats.last_error ?? null,
+      syncExpiredUnconfirmed: stats.expired,
+      syncQueueLastError: stats.lastError ?? null,
     });
     if (changedManualEvidence) publishSyncActivityState();
   },

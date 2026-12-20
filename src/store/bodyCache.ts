@@ -1,4 +1,4 @@
-// Note: 正文/AI 产物与列表快照解耦；清理缓存后旧值不得复活 — 见 .agents/notes/implemented/architecture/2026-10-06-正文与-AI-产物的实体缓存.md
+// Note: 正文/AI 产物与列表快照解耦；清理缓存后旧值不得复活
 /* ============================================================
    TASK-122（审计 P2-3）：bodyById —— 正文/AI 实体缓存（模块级，独立于视图行）
 
@@ -90,7 +90,7 @@
    ============================================================ */
 
 /** 正文/AI 记录状态（判别态；语义表见模块头注） */
-import { evictOldestEntries } from '../lib/lru';
+import { LRUMap } from '../lib/lru';
 
 export type BodyState = 'loading' | 'ready' | 'cleared' | 'missing' | 'failed';
 
@@ -203,34 +203,9 @@ function reconcileFulltextTickets(previous: BodyEntry | undefined, next: BodyEnt
 /** 正文缓存条数上限（LRU）。取值依据见模块头注「内存预算」。 */
 export const BODY_CACHE_MAX = 2000;
 
-/** 正文缓存自行刷新新鲜度与核对全文票据，按插入顺序淘汰最旧条目。 */
-class BodyLru extends Map<string, BodyEntry> {
-  private readonly max: number;
-
-  constructor(max: number) {
-    super();
-    this.max = max;
-  }
-
-  get(key: string): BodyEntry | undefined {
-    const v = super.get(key);
-    if (v !== undefined) {
-      super.delete(key);
-      super.set(key, v);
-    }
-    return v;
-  }
-
-  set(key: string, value: BodyEntry): this {
-    value = reconcileFulltextTickets(super.get(key), value);
-    super.delete(key);
-    super.set(key, value);
-    evictOldestEntries(this, this.max);
-    return this;
-  }
-}
-
-const bodyById: Map<string, BodyEntry> = new BodyLru(BODY_CACHE_MAX);
+const bodyById: Map<string, BodyEntry> = new LRUMap<BodyEntry>(BODY_CACHE_MAX, {
+  beforeSet: (previous, next) => reconcileFulltextTickets(previous, next),
+});
 // 淘汰/重试后新请求也不得复用旧戳；只保存单调序号，不另留每文章墓碑。
 let bodyRevisionSequence = 0;
 function nextRevision(current?: number): number {
@@ -311,11 +286,11 @@ function withExplicitAiWrite(rec: BodyEntry, state: BodyState): BodyEntry {
   return { ...rec, state, contentRevision: nextRevision(rec.contentRevision), aiWrittenAt: Date.now() };
 }
 
-/** OPT-008B R3：由后端行（详情/批量水合）计算条目身份锚。行缺 feed_id/title
-    （旧 mock）→ null（不参与锚比较，保持既有行为）。 */
-function anchorOfRow(row: { feed_id?: number | null; title?: string | null }): string | null {
-  if (row.feed_id == null || row.title == null) return null;
-  return `${row.feed_id}|${row.title}`;
+/** OPT-008B R3：由后端行（详情/批量水合）计算条目身份锚。行缺 feedId/title
+    → null（不参与锚比较，保持既有行为）。 */
+function anchorOfRow(row: { feedId?: number | null; title?: string | null }): string | null {
+  if (row.feedId == null || row.title == null) return null;
+  return `${row.feedId}|${row.title}`;
 }
 
 /** 水合响应落地（单行命中）：写 ready 记录。
@@ -327,7 +302,7 @@ function anchorOfRow(row: { feed_id?: number | null; title?: string | null }): s
     返回值同时决定详情轻字段是否有资格落地。 */
 export function applyBodyRow(
   id: string,
-  row: { content_html?: string | null; translated_content?: string | null; ai_summary?: string | null; fulltext_extracted?: boolean | null; content_id?: number | null; content_revision?: number | null; feed_id?: number | null; title?: string | null; ai_summary_sig?: string | null; translated_sig?: string | null },
+  row: { contentHtml?: string | null; translatedContent?: string | null; aiSummary?: string | null; fulltextExtracted?: boolean | null; contentId?: number | null; contentRevision?: number | null; feedId?: number | null; title?: string | null; aiSummarySig?: string | null; translatedSig?: string | null },
   stamp: number,
   aiFallback: { translatedContent: string; aiSummary: string; translationDraftOwner?: symbol },
 ): boolean {
@@ -337,31 +312,31 @@ export function applyBodyRow(
   /* OPT-013 B1：签名随产物来源走——行携带产物（非 NULL）时签名取行值
      （行缺省签名字段 = 旧无签名产物 → null）；行产物为 NULL（回退到 aiFallback
      的流式半截）时保留记录现值（签名不脱离产物独立改写）。 */
-  const summarySig = row.ai_summary != null ? row.ai_summary_sig ?? null : base.aiSummarySig;
-  const translatedSig = row.translated_content != null ? row.translated_sig ?? null : base.translatedSig;
+  const summarySig = row.aiSummary != null ? row.aiSummarySig ?? null : base.aiSummarySig;
+  const translatedSig = row.translatedContent != null ? row.translatedSig ?? null : base.translatedSig;
   bodyById.set(id, {
     ...base,
     state: 'ready',
-    content: row.content_html ?? '',
-    rawContent: row.fulltext_extracted ? base.rawContent : row.content_html ?? '',
-    translatedContent: row.translated_content ?? aiFallback.translatedContent,
-    translationDraftOwner: row.translated_content == null
+    content: row.contentHtml ?? '',
+    rawContent: row.fulltextExtracted ? base.rawContent : row.contentHtml ?? '',
+    translatedContent: row.translatedContent ?? aiFallback.translatedContent,
+    translationDraftOwner: row.translatedContent == null
       ? aiFallback.translationDraftOwner ?? (aiFallback.translatedContent === base.translatedContent ? base.translationDraftOwner : undefined)
       : undefined,
-    aiSummary: row.ai_summary ?? aiFallback.aiSummary,
+    aiSummary: row.aiSummary ?? aiFallback.aiSummary,
     aiSummarySig: summarySig,
     translatedSig,
-    fulltextExtracted: row.fulltext_extracted ?? base.fulltextExtracted,
+    fulltextExtracted: row.fulltextExtracted ?? base.fulltextExtracted,
     contentRevision: stamp,
     /* OPT-008B 第二阶段：记录 DB 内容身份/修订——行携带即刷新（本响应是新鲜
        详情）；行缺省（旧 mock）保持现值。 */
-    contentId: row.content_id ?? base.contentId,
-    contentRev: row.content_revision ?? base.contentRev,
+    contentId: row.contentId ?? base.contentId,
+    contentRev: row.contentRevision ?? base.contentRev,
     entryAnchor: anchorOfRow(row) ?? base.entryAnchor,
     aiWrittenAt: Date.now(),
     message: '',
   });
-  touch(id, row.translated_content != null);
+  touch(id, row.translatedContent != null);
   return true;
 }
 
@@ -448,15 +423,15 @@ export function finishFulltextRequest(id: string, request: FulltextRequest, mess
 /** 详情已被applyBodyRow接受后核实际行目标，补上缓存未持有的URL/NULL事实。
  * 拒绝的详情不得调用；Reader单篇/批量/private与AI离屏水合共用这一出口。 */
 export function reconcileFulltextTargetRow(id: string, row: {
-  content_id?: number | null; content_revision?: number | null;
-  feed_id?: number | null; title?: string | null; url?: string | null;
+  contentId?: number | null; contentRevision?: number | null;
+  feedId?: number | null; title?: string | null; url?: string | null;
 }): void {
   const current = bodyById.get(id);
   if (!current) return;
   let changed = false;
   for (const ticket of fulltextTickets(current)) {
-    if (!matchesFulltextTarget(ticket.target, { contentId: row.content_id ?? null,
-      contentRev: row.content_revision ?? 0, anchor: anchorOfRow(row), url: row.url ?? null })) {
+    if (!matchesFulltextTarget(ticket.target, { contentId: row.contentId ?? null,
+      contentRev: row.contentRevision ?? 0, anchor: anchorOfRow(row), url: row.url ?? null })) {
       ticket.target.revoked = true; changed = true;
     }
   }

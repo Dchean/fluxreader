@@ -45,7 +45,9 @@
 
 import type { CategoryGroup, FeedAiMode, FeedItem } from '../types';
 import { normalizeFeedAiMode } from '../types';
-import { appStore } from './internals';
+import { createKeyedWriteQueue, createSerialQueue } from '../lib/writeQueue';
+import { createConfigWriteBarrier } from './configWriteBarrier';
+import { appStore } from './storeRef';
 import { extractError } from '../lib/api';
 
 /** 协议逻辑序号：读取起点与写成功事件共用（只做先后比较）。 */
@@ -78,52 +80,41 @@ interface AiKeyState {
 }
 
 const states = new Map<string, AiKeyState>();
-/** per-键 wire 队列：同键严格串行、跨键独立；会话内存活（键数有界）。 */
-const queues = new Map<string, Promise<unknown>>();
+/** per-键 wire 队列：同键严格串行、跨键独立；空闲自动回收键尾。 */
+const aiWriteQueue = createKeyedWriteQueue();
+const aiConfigBarrier = createConfigWriteBarrier(() => aiWriteQueue.awaitFrontier());
 
-/** 配置应用写屏障（OPT-011 R5/R6）：非空 = **最新一个**「下载并应用」的
-    own gate——在其发布之后发出的新 AI 写请求等待该屏障释放才发送（乐观落地
-    不受影响）。屏障只等待**进入时已存在**的写前沿与前一屏障；之后发出的写
-    只被门控、不被等待——不动态等待依赖本屏障的请求，无自锁。
-    多屏障语义（OPT-011 R6：组件的 busy 是本地 state——切 tab 卸载重挂载后
-    可再发起，屏障安全不依赖组件挂载/busy 存活）：入口同步捕获「前一屏障的
-    gate + 当时的写前沿」，等二者落定后执行 fn（后发屏障不落后于前发屏障）；
-    门清空有所有权：finally 只在自己仍是尾（writeGate === ownGate）时清空——
-    后发屏障已发布时不得被旧屏障清掉（否则旧屏障完成会打开新屏障的门，新
-    屏障在途时发出的写漏过门、被整包应用覆盖）；own gate 始终释放（成功/
-    失败一致）。无自锁核对（两屏障之间已排一笔 AI 写 W）：W 等 gateA；B 等
-    [gateA, frontier（含 W 的尾）]；A 不等 B/W——拓扑序 A 先于 W 先于 B，无环。 */
-let writeGate: Promise<void> | null = null;
+/** AI 服务配置（ai_config JSON blob）的串行写链与资料库恢复代次：
+ *  AiTab 的 testAndSave / savePrompts / selectModel 共用同一条写链。 */
+const aiServiceConfigQueue = createSerialQueue();
+let aiConfigLibraryEpoch = 0;
 
-/** 同步捕获当前写前沿：各键队列尾（已在途 + 已排队，未落定与已落定均兼容）。
-    调用与设门之间无异步窗口（同一同步块内），不漏任何时点上的在途写。 */
-function captureWriteFrontier(): Promise<unknown> {
-  return Promise.all([...queues.values()].map((p) => p.catch(() => undefined)));
+/** 恢复提交后废弃旧表单排队操作；不清空队列或让旧请求与新请求并发。 */
+export function invalidateAiConfigDraftsAfterRestore(): void {
+  aiConfigLibraryEpoch += 1;
+}
+
+/** 排入 AI 服务配置写链：返回 op 自身的 promise（失败向调用方透传，不阻断后续写入）。 */
+export function enqueueAiConfigWrite<T>(op: () => Promise<T>): Promise<T> {
+  const epoch = aiConfigLibraryEpoch;
+  return aiServiceConfigQueue.enqueue(() => {
+    if (epoch !== aiConfigLibraryEpoch) throw new Error('资料库已恢复，请重新输入 AI 配置');
+    return op();
+  });
 }
 
 /** 上传等「读取已保存配置」前的前沿等待：让发起时已存在的 AI 写落定
     （成功/失败都算落定；失败说明该值本就不在库中）。不设门、不登记任何
     在途标记——上传的网络往返不阻塞之后任何操作。 */
 export async function awaitAiWriteFrontier(): Promise<void> {
-  await captureWriteFrontier();
+  await aiWriteQueue.awaitFrontier();
 }
 
 /** 受控写屏障（配置应用，用户确认后调用）：同步捕获「前一屏障的 gate + 当时
     的写前沿」，发布 own gate，等二者落定后执行 fn；成功/失败都释放自己的
     gate（错误向上抛、不吞），清空只在自己仍是尾时发生。 */
-export async function runConfigApplyBarrier<T>(fn: () => Promise<T>): Promise<T> {
-  const prevGate = writeGate;
-  const frontier = captureWriteFrontier();
-  let release!: () => void;
-  const ownGate = new Promise<void>((resolve) => { release = resolve; });
-  writeGate = ownGate; // 发布 own gate：此后发出的写捕获它、排在本屏障之后
-  try {
-    await Promise.all([prevGate ?? Promise.resolve(), frontier]);
-    return await fn();
-  } finally {
-    if (writeGate === ownGate) writeGate = null;
-    release();
-  }
+export function runConfigApplyBarrier<T>(fn: () => Promise<T>): Promise<T> {
+  return aiConfigBarrier.runBarrier(fn);
 }
 
 /** 配置应用回读失败（应用已提交但本地没有读回实际配置）：把所有已知键的
@@ -187,12 +178,8 @@ export function issueAiWrite<T>(spec: AiWriteSpec<T>): void {
   const intent = { value };
   st.intents.push(intent);
   apply(value); // 乐观落地：UI 不等队列
-  const gateAtIssue = writeGate; // 设门后发出的写：请求排在门后（进入时已存在的写不受门控）
-  const prev = queues.get(key) ?? Promise.resolve();
-  const next = prev.catch(() => undefined).then(
-    gateAtIssue ? () => gateAtIssue!.then(() => request()) : request,
-  );
-  queues.set(key, next);
+  const gateAtIssue = aiConfigBarrier.captureGate(); // 设门后发出的写：请求排在门后（进入时已存在的写不受门控）
+  const next = aiWriteQueue.enqueue([key], gateAtIssue ? () => gateAtIssue.then(() => request()) : request);
   void next.then(
     () => settle(key, intent, true),
     () => settle(key, intent, false),
@@ -287,12 +274,8 @@ export function issueAiMultiWrite(spec: AiMultiWriteSpec): void {
   else for (const { entry } of entries) entry.apply(entry.value);
 
   const keys = [...new Set(entries.map(({ st }) => keyOf(st)))];
-  const gateAtIssue = writeGate;
-  const prevs = keys.map((k) => queues.get(k) ?? Promise.resolve());
-  const next = Promise.all(prevs.map((p) => p.catch(() => undefined))).then(
-    gateAtIssue ? () => gateAtIssue!.then(() => spec.request()) : spec.request,
-  );
-  for (const k of keys) queues.set(k, next);
+  const gateAtIssue = aiConfigBarrier.captureGate();
+  const next = aiWriteQueue.enqueue(keys, gateAtIssue ? () => gateAtIssue.then(() => spec.request()) : spec.request);
   void next.then(
     () => settleMulti(spec, entries, true),
     (e) => settleMulti(spec, entries, false, e),

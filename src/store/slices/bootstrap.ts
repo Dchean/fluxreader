@@ -1,20 +1,35 @@
 import { resetImagesForLibraryRestore, resumeImages } from '../../lib/imageProxy';
 import { resetCoverReports } from '../../lib/coverImage';
-// Note: 会话成员固定、属性按 ID 回读 — 见 docs/architecture.md
+// Note: 会话成员固定、属性按 ID 回读 — 见 .agents/decisions.md
 import type { StateCreator } from 'zustand';
-import { api, articleRowToEntry, extractError, folderRowsToCategories } from '../../lib/api';
+import { api, articleRowToEntry, extractError, folderRowsToCategories, isTauri } from '../../lib/api';
 import type { ArticleMemberQueryArgs } from '../../lib/api';
 import { clearLibraryReadingPositions, peekReturnAnchor } from '../../lib/readingPosition';
 import { clearLibraryBodyCache } from '../bodyCache';
 import { invalidateAiRequestsForLibraryRestore } from './ai';
+import { acceptBootstrapSettings, beginBootstrapSettingsRead } from './settings';
 import { invalidateRssStatusReadsForRestore } from './sync';
+import { appStore } from '../storeRef';
 import {
-  ARTICLES_PAGE_SIZE, appStore, beginCountsFetch, beginEntrySnapshotRead, buildFeedIndex, buildSourceIndex,
-  buildScopeCountsSnapshot, canLandCounts, currentFlagWriteSettleSerial,
-  currentLocalFlagWriteSerial, emptyArticlesCursor,
-  feedCountsFromRows, mergeSnapshotEntries, QueryScope, reconcileCategories,
-  scheduleCountsReconcile, setViewEntriesSnapshot, viewEntriesCache,
-} from '../internals';
+  ARTICLES_PAGE_SIZE,
+  buildFeedIndex,
+  buildSourceIndex,
+  emptyArticlesCursor,
+  QueryScope,
+  reconcileCategories,
+} from '../queryScope';
+import { setViewEntriesSnapshot, viewEntriesCache } from '../viewCache';
+import {
+  beginCountsFetch,
+  beginEntrySnapshotRead,
+  buildScopeCountsSnapshot,
+  canLandCounts,
+  currentFlagWriteSettleSerial,
+  currentLocalFlagWriteSerial,
+  feedCountsFromRows,
+  mergeSnapshotEntries,
+  scheduleCountsReconcile,
+} from '../optimisticArticleState';
 import { applyConfigRead, beginConfigRead } from '../aiConfigWrites';
 import {
   acceptsReadingResponse, captureReadingQuery, createReadingSession,
@@ -27,6 +42,7 @@ import type { ArticleEntry } from '../../types';
 export type BootstrapSlice = Pick<AppState,
   | 'categories' | 'entries' | 'feedIndex' | 'sourceIndex' | 'readingSession'
   | 'feedCounts' | 'scopeCounts' | 'dataMode' | 'dataLoading' | 'bootstrapError'
+  | 'appVersion' | 'defaultPrompts' | 'settingsSchema'
   | 'articlesLimit' | 'articlesLoading' | 'backendReloadsInFlight'
   | 'articlesExhausted' | 'articlesCursor' | 'positionRestoreNonce'
   | 'reloadFromBackend' | 'loadMoreArticles' | 'reloadFilteredEntries'
@@ -52,8 +68,8 @@ function memberArgs(query: ReadingQuery): ArticleMemberQueryArgs {
   return {
     ...QueryScope.args(query.scope, query.sort, query.layout),
     ...QueryScope.viewFilter(query.view),
-    ...(query.view === 'all' && query.filter === 'unread' ? { only_unread: true } : {}),
-    ...(query.view === 'today' ? { since_ms: query.dayStartMs, until_ms: query.dayEndMs } : {}),
+    ...(query.view === 'all' && query.filter === 'unread' ? { onlyUnread: true } : {}),
+    ...(query.view === 'today' ? { sinceMs: query.dayStartMs, untilMs: query.dayEndMs } : {}),
   };
 }
 
@@ -63,7 +79,7 @@ async function fetchMembers(ids: readonly string[], previous: readonly ArticleEn
   const result = await api.getArticleUpdates(ids.map(Number));
   if (!result) throw new Error('后端返回空属性快照');
   const rows = new Map(result.items.map((row) => [String(row.id), articleRowToEntry(row)]));
-  const missing = new Set(result.missing_ids.map(String));
+  const missing = new Set(result.missingIds.map(String));
   const prior = new Map(previous.map((entry) => [entry.id, entry]));
   return ids.map((id) => {
     const row = rows.get(id);
@@ -72,10 +88,10 @@ async function fetchMembers(ids: readonly string[], previous: readonly ArticleEn
     const old = prior.get(id);
     return {
       ...(old ?? { id, feedId: '', title: '条目已不可用', publishedAt: 0,
-        isRead: true, isStarred: false, tags: [], source: 'direct' as const,
+        isRead: true, isStarred: false, tags: [],
         snippet: '', author: '', translatedContent: '', aiSummary: '' }),
       unavailable: true, bodyMissing: true,
-      snippet: '此条目已不在本地；切换筛选后更新列表', cover: undefined, imageUrl: undefined, audioUrl: undefined,
+      snippet: '此条目已不在本地；切换筛选后更新列表', cover: undefined, imageUrl: undefined, enclosureUrl: undefined,
     };
   });
 }
@@ -98,6 +114,7 @@ export async function confirmAppliedConfig(): Promise<void> {
 export function resetLibraryViewAfterRestore(): void {
   resetImagesForLibraryRestore();
   resetCoverReports();
+  try { localStorage.removeItem('last_playback'); } catch { /* ignore */ }
   ++reloadSerial;
   ++pageSerial;
   ++sessionGeneration;
@@ -120,22 +137,11 @@ export function resetLibraryViewAfterRestore(): void {
     errors: [], toasts: [], errorCenterOpen: false,
     newCategoryModalOpen: false, addFeedModalOpen: false, editFeedModalOpen: false, renameCatModalOpen: false,
     subOutboxStats: null, subscriptionCapabilities: null,
+    retentionHealth: { healthy: true, consecutiveFailures: 0, lastFailure: null },
     syncConnected: false, syncAccount: null, syncEndpoint: null, syncProtocol: null, syncLastSync: 0,
-    localSyncState: null,
   }));
   clearLibraryBodyCache();
   if (!appStore().getState().libraryRestoreBusy) resumeImages();
-}
-
-let startupDataNotice: Promise<void> | null = null;
-function showStartupDataNotice(): Promise<void> {
-  if (!startupDataNotice) startupDataNotice = (async () => {
-    const message = await api.getSetting('startup_data_notice');
-    if (!message) return;
-    appStore().getState().showToast(message);
-    await api.setSetting('startup_data_notice', '');
-  })().catch(() => { startupDataNotice = null; });
-  return startupDataNotice;
 }
 
 export const createBootstrapSlice: StateCreator<AppState, [], [], BootstrapSlice> = (set, get) => {
@@ -200,6 +206,7 @@ export const createBootstrapSlice: StateCreator<AppState, [], [], BootstrapSlice
     categories: [], entries: [], feedIndex: new Map(), sourceIndex: new Map(), readingSession: null,
     feedCounts: new Map(), scopeCounts: null,
     dataMode: 'mock', dataLoading: true, bootstrapError: null,
+    appVersion: '', defaultPrompts: null, settingsSchema: null,
     articlesLimit: 0, articlesCursor: {}, articlesLoading: false,
     backendReloadsInFlight: 0, articlesExhausted: false, positionRestoreNonce: 0,
 
@@ -301,7 +308,7 @@ export const createBootstrapSlice: StateCreator<AppState, [], [], BootstrapSlice
           } : {}),
           dataMode: 'tauri', dataLoading: false, bootstrapError: null,
         });
-        // Note: 同上下文重筛保当前活锚，跨上下文返回才消费存档 — 见 .agents/notes/implemented/architecture/2026-10-05-查询与分页契约.md
+        // Note: 同上下文重筛保当前活锚，跨上下文返回才消费存档
         const keepReadingPosition = refresh || opts?.keepReadingPosition === true;
         landRows(session, rows, frontier, {
           refresh: keepReadingPosition,
@@ -309,6 +316,7 @@ export const createBootstrapSlice: StateCreator<AppState, [], [], BootstrapSlice
         });
         void get().refreshSyncStatus();
         void get().refreshSyncQueueStats();
+        void get().refreshSubscriptionOutboxStats();
       } catch (error) {
         if (request !== reloadSerial) return;
         set({ dataLoading: false });
@@ -377,7 +385,7 @@ export const createBootstrapSlice: StateCreator<AppState, [], [], BootstrapSlice
     注意：Tauri 启动填充真实数据（dataLoading 骨架期间不渲染任何默认数据，
     防止历史「测试订阅一闪而过」——卸载重装后真实空库替换 mock 的时序问题）。 */
   bootstrapFromBackend: async () => {
-    if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {
+    if (!isTauri()) {
       /* 浏览器开发预览：亮出 mock 数据供看效果。动态 import（仅本分支可达）：
          生产构建（Tauri）走不到这里，vite 把 mockData 切成独立 chunk，
          主 bundle 不再携带 10KB 级演示数据。chunk 加载失败与后端分支同契约
@@ -399,21 +407,36 @@ export const createBootstrapSlice: StateCreator<AppState, [], [], BootstrapSlice
       }
       return;
     }
-    /* 迁移前自动备份失败不阻塞启动，但必须在首次界面上可见；后端以一次性
-       settings 警告承接，读取即消费，避免每次启动重复提示。 */
-    void api.takeStartupBackupWarning()
-      .then((warning) => {
-        if (warning) get().showToast(warning);
-      })
-      .catch(() => { /* 警告通道失败不阻塞启动装载 */ });
-    void showStartupDataNotice();
-    /* 设置与元数据并行；成员查询在设置接受后开始，捕获真实启动筛选。 */
-    const settingsTask = get().bootstrapSettings();
-    pendingStartupLandGate = settingsTask;
+    /* 首屏元数据、设置、保留清理健康态与一次性启动提示通过 app_bootstrap 原子下发；
+       与首屏元数据并行，成员查询在其落地后开始，捕获真实启动筛选。 */
+    const bootstrapTask = (async () => {
+      try {
+        const cred = await beginBootstrapSettingsRead();
+        const dto = await api.appBootstrap();
+        if (!dto) {
+          await get().bootstrapSettings();
+          return;
+        }
+        set({
+          appVersion: dto.appVersion,
+          defaultPrompts: dto.defaultPrompts,
+          settingsSchema: dto.settingsSchema,
+          retentionHealth: dto.retentionHealth,
+        });
+        await acceptBootstrapSettings(dto.settings, cred);
+        for (const notice of dto.startupNotices) {
+          if (notice) get().showToast(notice);
+        }
+      } catch (e) {
+        console.error('app_bootstrap failed:', e);
+        await get().bootstrapSettings();
+      }
+    })();
+    pendingStartupLandGate = bootstrapTask;
     const releaseSettingsGate = () => {
-      if (pendingStartupLandGate === settingsTask) pendingStartupLandGate = null;
+      if (pendingStartupLandGate === bootstrapTask) pendingStartupLandGate = null;
     };
-    void settingsTask.then(releaseSettingsGate, releaseSettingsGate);
+    void bootstrapTask.then(releaseSettingsGate, releaseSettingsGate);
     try {
       await get().reloadFromBackend();
     } catch (e) {

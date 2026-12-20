@@ -3,11 +3,13 @@
    浏览器开发环境降级 window.open。正文内 <a> 点击拦截也走这里。
    ============================================================ */
 
+import { isTauri } from './api';
 import { EXTERNAL_OPEN_FAILURE } from './copyPolicy';
 
-// Note: 完成态正文/译文共用单次外开与协议拒绝边界 — 见 .agents/notes/implemented/architecture/2026-11-05-主页面导航与外链边界.md
+// Note: 完成态正文/译文共用单次外开与协议拒绝边界
 
 let openUrlFn: ((url: string) => Promise<void>) | null = null;
+let revealItemInDirFn: ((path: string) => Promise<void>) | null = null;
 const OPEN_FAILURE_HANDLER_KEY = '__FLUXREADER_EXTERNAL_OPEN_FAILURE__';
 
 /** 原网页动作共用的协议边界；无效地址不显示必然失败的恢复入口。 */
@@ -30,7 +32,7 @@ function reportOpenFailure(message: string): void {
 
 /** 懒加载 opener（浏览器环境无 Tauri IPC，动态 import 不会进 bundle） */
 async function getOpener(): Promise<((url: string) => Promise<void>) | null> {
-  if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return null;
+  if (!isTauri()) return null;
   if (openUrlFn) return openUrlFn;
   try {
     const { openUrl } = await import('@tauri-apps/plugin-opener');
@@ -39,6 +41,16 @@ async function getOpener(): Promise<((url: string) => Promise<void>) | null> {
   } catch {
     return null;
   }
+}
+
+/** 在系统文件管理器中定位并选中指定本地文件（仅 Tauri 桌面端生效）。 */
+export async function revealItemInDir(path: string): Promise<void> {
+  if (!isTauri()) return;
+  if (!revealItemInDirFn) {
+    const { revealItemInDir: reveal } = await import('@tauri-apps/plugin-opener');
+    revealItemInDirFn = (target: string) => reveal(target);
+  }
+  await revealItemInDirFn(path);
 }
 
 async function openExternalRaw(url: string | null | undefined): Promise<void> {

@@ -1,6 +1,15 @@
 import type { StateCreator } from 'zustand';
 import { api, extractError } from '../../lib/api';
-import { applyReadReceipt, asReadReceipts, beginCapturedReadWrite, markEntriesRead, QueryScope, reconcileCountsOrdered, scheduleCountsReconcile, viewEntriesCache } from '../internals';
+import { QueryScope } from '../queryScope';
+import { viewEntriesCache } from '../viewCache';
+import {
+  applyReadReceipt,
+  asReadReceipts,
+  beginCapturedReadWrite,
+  markEntriesRead,
+  reconcileCountsOrdered,
+  scheduleCountsReconcile,
+} from '../optimisticArticleState';
 import { selectVisibleEntries } from '../selectors';
 import { captureReadingQuery, createReadingSession } from '../readingSession';
 import type { AppState } from '../types';
@@ -49,7 +58,7 @@ interface MarkAllReadContext {
 function markAllReadContextKey(
   context: Omit<MarkAllReadContext, 'key'>,
 ): string {
-  // Note: 范围类失败按“范围 × 视图 × 布局 × 时间界”分条 — 见 .agents/notes/implemented/feature/2026-11-13-前端交互契约.md
+  // Note: 范围类失败按“范围 × 视图 × 布局 × 时间界”分条
   return [
     'mark:all-read',
     context.scope,
@@ -206,7 +215,7 @@ export const createNavSlice: StateCreator<AppState, [], [], NavSlice> = (set, ge
       return;
     }
     const scope = st.activeFeedFilter;
-    const { feed_id: feedId, folder_id: folderId } = QueryScope.markScope(scope);
+    const { feedId, folderId } = QueryScope.markScope(scope);
     const view = st.activeViewFilter;
     const starredOnly = view === 'starred';
     const sinceMs = view === 'today' ? startOfLocalDayMs() : undefined;

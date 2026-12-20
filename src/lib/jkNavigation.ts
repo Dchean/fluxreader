@@ -1,4 +1,4 @@
-// Note: J/K 覆盖全部五种布局，选中与 DOM 焦点由 Timeline 单点同步 — 见 .agents/notes/implemented/architecture/2026-11-04-全布局键盘焦点与响应式阅读列.md
+// Note: J/K 覆盖全部五种布局，选中与 DOM 焦点由 Timeline 单点同步
 import type { ContentLayoutType } from '../types';
 
 /* ============================================================

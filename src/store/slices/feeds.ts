@@ -1,15 +1,45 @@
 import type { StateCreator } from 'zustand';
 import { api, extractError, extractErrorCode, isTauri } from '../../lib/api';
-import {
-  applyCategoryAiModePatch,
-  applyFeedAiModePatch,
-  reconcileCategories,
-} from '../internals';
+import { appStore } from '../storeRef';
+import { reconcileCategories } from '../queryScope';
 import { issueAiMultiWrite, issueAiWrite, type AiWriteSpec } from '../aiConfigWrites';
 import { numericId } from '../selectors';
 import { normalizeFeedAiMode } from '../../types';
 import type { FeedAiMode, FeedItem } from '../../types';
 import type { AppState } from '../types';
+
+/** OPT-011：源三态字段的原子写入（categories + feedIndex 同一 setState）。 */
+function applyFeedAiModePatch(
+  feedId: string,
+  patch: { summaryMode?: FeedAiMode; translateMode?: FeedAiMode },
+): void {
+  const s = appStore().getState();
+  const nextCategories = s.categories.map((c) => {
+    const idx = c.feeds.findIndex((f) => f.id === feedId);
+    if (idx < 0) return c;
+    const feed = c.feeds[idx];
+    const next: FeedItem = {
+      ...feed,
+      ...(patch.summaryMode !== undefined ? { summaryMode: patch.summaryMode } : {}),
+      ...(patch.translateMode !== undefined ? { translateMode: patch.translateMode } : {}),
+    };
+    const feeds = [...c.feeds];
+    feeds[idx] = next;
+    return { ...c, feeds };
+  });
+  appStore().setState(reconcileCategories(s, nextCategories));
+}
+
+/** OPT-011：分类三态 AI 默认的原子写入（categories + feedIndex 同一 setState）。 */
+function applyCategoryAiModePatch(
+  catId: string,
+  field: 'summaryMode' | 'translateMode',
+  value: FeedAiMode,
+): void {
+  const s = appStore().getState();
+  const nextCategories = s.categories.map((c) => (c.id === catId ? { ...c, [field]: value } : c));
+  appStore().setState(reconcileCategories(s, nextCategories));
+}
 
 /** 订阅管理 slice：分类/订阅源的增删改、布局与 AI 开关、折叠状态。
  *
@@ -79,8 +109,6 @@ export const createFeedsSlice: StateCreator<AppState, [], [], FeedsSlice> = (set
           collapsed: true,
           settingsCollapsed: false,
           layout,
-          autoSummary: false,
-          autoTranslate: false,
           summaryMode: 'inherit' as const,
           translateMode: 'inherit' as const,
           feeds: [],
@@ -185,7 +213,6 @@ export const createFeedsSlice: StateCreator<AppState, [], [], FeedsSlice> = (set
            契约按「可能导入/修改订阅」对待）——成功或部分失败都再回读。 */
         let syncError: string | null = null;
         let partialFailed = 0;
-        let syncUnknown = false;
         try {
           const result = await api.syncLocalFeeds({
             feedId: feedId ?? undefined,
@@ -193,7 +220,6 @@ export const createFeedsSlice: StateCreator<AppState, [], [], FeedsSlice> = (set
           });
           if (result && !result.ok) {
             partialFailed = result.failed;
-            syncUnknown = result.structured === false;
             syncError = result.errors.join('；')
               || result.message.trim()
               || '同步服务返回失败';
@@ -217,8 +243,6 @@ export const createFeedsSlice: StateCreator<AppState, [], [], FeedsSlice> = (set
             .join('；');
           const prefix = partialFailed > 0
             ? `已添加，${partialFailed} 项未同步`
-            : syncUnknown
-              ? '已添加，同步状态未知'
             : '订阅已添加，同步失败';
           get().showToast(`${prefix}${detail ? `：${detail.replace(/^同步失败：/, '')}` : ''}`, {
             label: '重试',
@@ -237,7 +261,7 @@ export const createFeedsSlice: StateCreator<AppState, [], [], FeedsSlice> = (set
         void finishAdd(retryToken, null);
       };
       void api
-        .addFeed(url, title || null, folderId, layout, null, null, syncToBackend, summaryMode, translateMode)
+        .addFeed(url, title || null, folderId, layout, syncToBackend, summaryMode, translateMode)
         .then((row) => finishAdd(activityToken, row?.id ?? null), (e: unknown) => {
           get().finishSyncActivity(activityToken, 'error');
           const msg = extractError(e);
@@ -269,10 +293,6 @@ export const createFeedsSlice: StateCreator<AppState, [], [], FeedsSlice> = (set
                   url,
                   favicon: '',
                   layout: layout as 'inherit',
-                  /* OPT-011：mock 与 tauri 同语义——旧 bool 位按显式选择映射
-                     （on→true；inherit/off→false），mode 是显示真值。 */
-                  autoSummary: summaryMode === 'on',
-                  autoTranslate: translateMode === 'on',
                   summaryMode,
                   translateMode,
                 },
@@ -319,16 +339,21 @@ export const createFeedsSlice: StateCreator<AppState, [], [], FeedsSlice> = (set
       if (!cur) return;
       const curSummaryMode = normalizeFeedAiMode(cur.summaryMode);
       const curTranslateMode = normalizeFeedAiMode(cur.translateMode);
+      const curFetchPolicy = cur.fetchPolicy ?? 'inherit';
       const targetFolderId = numericId(next.catId);
       const args: Parameters<typeof api.updateFeed>[0] = { id: Number(feedId) };
       if (next.title.trim() && next.title.trim() !== cur.name) args.title = next.title.trim();
       if (binding && binding.cat.id !== next.catId) args.folderId = targetFolderId;
       if (next.layout !== cur.layout) args.layout = next.layout;
+      if (next.fetchPolicy !== undefined && next.fetchPolicy !== curFetchPolicy) {
+        args.fetchPolicy = next.fetchPolicy;
+      }
       const summaryChanged = next.summaryMode !== curSummaryMode;
       const translateChanged = next.translateMode !== curTranslateMode;
       if (summaryChanged) args.summaryMode = next.summaryMode;
       if (translateChanged) args.translateMode = next.translateMode;
       if (args.title === undefined && args.folderId === undefined && args.layout === undefined
+        && args.fetchPolicy === undefined
         && args.summaryMode === undefined && args.translateMode === undefined) {
         get().showToast('未做任何修改');
         return;
@@ -397,11 +422,9 @@ export const createFeedsSlice: StateCreator<AppState, [], [], FeedsSlice> = (set
         ...moving,
         name: next.title.trim() || moving.name,
         layout: next.layout as FeedItem['layout'],
+        fetchPolicy: next.fetchPolicy ?? moving.fetchPolicy,
         summaryMode: next.summaryMode,
         translateMode: next.translateMode,
-        /* 旧 bool 兼容位同步（旧输入语义：缺 mode 时映射来源）——on→true，其余 false */
-        autoSummary: next.summaryMode === 'on',
-        autoTranslate: next.translateMode === 'on',
       };
       /* 先全部摘除，再放进目标分类 */
       const stripped = s.categories.map((c) => ({ ...c, feeds: c.feeds.filter((f) => f.id !== feedId) }));

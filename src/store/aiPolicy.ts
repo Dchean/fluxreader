@@ -1,4 +1,4 @@
-// Note: 三层解析与费用边界 — 见 .agents/notes/implemented/architecture/2026-11-09-三层AI策略与阅读触发.md
+// Note: 三层解析与费用边界
 import type { CategoryGroup, ContentLayoutType, FeedAiMode } from '../types';
 import { normalizeFeedAiMode, resolveFeedAiMode } from '../types';
 import type { SettingsState } from './types';

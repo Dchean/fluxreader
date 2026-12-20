@@ -31,6 +31,8 @@ export type UiSlice = Pick<
   | 'errors'
   | 'errorCenterOpen'
   | 'saveAndSyncBusyOwner'
+  | 'retentionHealth'
+  | 'setRetentionHealth'
   | 'openSettings'
   | 'closeSettings'
   | 'switchSettingsTab'
@@ -73,7 +75,7 @@ export type UiSlice = Pick<
    `feed:refresh:10`、`mark:all-read:<context>`；全部带重试动作的调用点都已迁移），
    缺省回落文案——同文案不同实体/上下文不得合并成一条。重试 run 由调用点捕获
    失败时实体、范围、游标或表单草稿；迁移与快照完整性由域回归 (e9)/OPT-020 钉住。
-   取舍与替代方案见 .agents/notes/implemented/feature/2026-11-13-前端交互契约.md。 */
+   取舍与替代方案见 .agents/decisions.md。 */
 export const ERROR_CENTER_MAX = 20;
 export const ERROR_CENTER_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -126,7 +128,7 @@ export function clearToastTimers() {
 export const createUiSlice: StateCreator<AppState, [], [], UiSlice> = (set, get) => {
   // 每个 store 单调递增；close、单图打开和新请求都使旧响应失效。测试清状态也不重用代次。
   let galleryRequestId = 0;
-  // Note: 集合/请求归灯箱持有，不改阅读成员与正文缓存 — 见 .agents/notes/implemented/architecture/2026-11-13-界面布局与启动时序.md
+  // Note: 集合/请求归灯箱持有，不改阅读成员与正文缓存
   const loadGallery = async (entry: ArticleEntry, previous: GalleryLightboxState | null) => {
     if (get().libraryRestoreBusy) return;
     const libraryGeneration = get().libraryGeneration;
@@ -175,9 +177,9 @@ export const createUiSlice: StateCreator<AppState, [], [], UiSlice> = (set, get)
       const detail = await api.getArticle(id);
       if (!currentRequest()) return;
       if (!detail) { finish([], gallery.mediaRevision); return; }
-      if (String(detail.id) !== entry.id || String(detail.feed_id) !== entry.feedId
-        || detail.media_revision < gallery.mediaRevision) throw new Error('stale gallery detail');
-      finish(galleryImageUrls(detail.images), detail.media_revision);
+      if (String(detail.id) !== entry.id || String(detail.feedId) !== entry.feedId
+        || detail.mediaRevision < gallery.mediaRevision) throw new Error('stale gallery detail');
+      finish(galleryImageUrls(detail.images), detail.mediaRevision);
     } catch {
       const current = currentRequest();
       if (current) set({ lightboxGallery: { ...current, status: 'error' } });
@@ -207,6 +209,8 @@ export const createUiSlice: StateCreator<AppState, [], [], UiSlice> = (set, get)
   errors: [],
   errorCenterOpen: false,
   saveAndSyncBusyOwner: null,
+  retentionHealth: null,
+  setRetentionHealth: (health) => set({ retentionHealth: health }),
 
   /* ================= 弹层 ================= */
 

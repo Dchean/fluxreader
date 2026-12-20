@@ -1,8 +1,17 @@
 import type { StateCreator } from 'zustand';
-import { api, extractError } from '../../lib/api';
-import { STARTUP_VIEWS, type ViewFilterType } from '../../types';
-import { appStore } from '../internals';
-import { isValidSetting, normalizeStoredSettings, sanitizeSettingsPatch } from '../settingsValidation';
+import { api, extractError, isTauri } from '../../lib/api';
+import { createSerialQueue } from '../../lib/writeQueue';
+import type { ViewFilterType } from '../../types';
+import { createConfigWriteBarrier } from '../configWriteBarrier';
+import { appStore } from '../storeRef';
+import {
+  DEFAULT_APP_SETTINGS,
+  getDefaultSettingsFromSchema,
+  getDeviceSettingKeys,
+  isValidSetting,
+  normalizeStoredSettings,
+  sanitizeSettingsPatch,
+} from '../settingsValidation';
 import type { AppState, SettingsState } from '../types';
 
 /** 设置 slice：设置项初值、乐观更新与启动恢复。
@@ -50,7 +59,8 @@ R5/R7 机制收敛：每笔已校验 patch 由后端事务合并，意图按序�
   优先）；bootstrap 先等捕获时写前沿落定（不依赖 IPC FIFO）。
 ============================================================ */
 
-let appSettingsWriteChain: Promise<unknown> = Promise.resolve();
+const appSettingsQueue = createSerialQueue();
+const appSettingsBarrier = createConfigWriteBarrier(() => appSettingsQueue.awaitFrontier());
 /** 写入发起序号（每笔 updateSettings 推进）——意图序与读取凭据的比较基准。 */
 let appSettingsWriteSerial = 0;
 /** 已实际发出、尚未落定的写请求数（读取凭据：发起/落地两侧都要求 0）。 */
@@ -58,21 +68,16 @@ let appSettingsSentInFlight = 0;
 /** 读取发起序号（bootstrap / 应用回读 / 校准共用）——后发起者优先：更早的在途
     读取落地即过期，不得倒灌更晚已被接受的基线。 */
 let appSettingsReadSerial = 0;
-/** 确认基线原文（后端 app_settings；写成功推进 / 读取与校准刷新）。 */
-let confirmedAppSettings: string | null = null;
+/** 确认基线对象（后端 app_settings 结构化对象；写成功推进 / 读取与校准刷新）。 */
+let confirmedAppSettings: Record<string, unknown> | null = null;
 /** 基线是否已知：false = 从未读到或应用回读失败——发送前必须校准，
     校准失败则不发送（不以旧全量覆盖未读回的远端键）。 */
 let appSettingsBaseKnown = false;
 /** 基线最近一次更新时对应的写入发起序号（noteConfirmedAppSettings 的迟到守卫）。 */
 let confirmedAtWriteSerial = 0;
-/** 配置应用写边界（最新一个）：非空时此后发出的设置请求等待其释放（乐观落地
-    不受影响）；只等待进入时已存在的链尾与前一屏障——不等待后来写，无自锁。 */
-let appSettingsApplyGate: Promise<void> | null = null;
-/** 单飞共享读取：并发的 bootstrap/校准复用同一在途 `get_setting`（各自凭据判定
-    接受与否）；readback 为「应用后的新鲜读取」，强制发起并替换共享槽。
-    每条共享读取同时绑定**发起时**的写序号与应用代次——跨提交（新写/新应用）
-    后到达的等待者不得把它当作新鲜读取（R6：读取凭据必须绑定原始发起时世代）。 */
-let sharedReadPromise: Promise<string | null> | null = null;
+/** 单飞共享读取：并发的 bootstrap/校准复用同一在途 `get_app_settings`（各自凭据判定
+    接受与否）；readback 为「应用后的新鲜读取」，强制发起并替换共享槽。 */
+let sharedReadPromise: Promise<Record<string, unknown> | null> | null = null;
 let sharedReadToken = 0;
 let sharedReadIssuedSerial = 0;
 let sharedReadIssuedEpoch = 0;
@@ -81,16 +86,17 @@ let sharedReadIssuedEpoch = 0;
 let appSettingsAppliedEpoch = 0;
 
 interface SharedRead {
-  promise: Promise<string | null>;
+  promise: Promise<Record<string, unknown> | null>;
   token: number;
   issuedSerial: number;
   issuedEpoch: number;
 }
 
-/** 读取一次 app_settings（单飞）：force=true 时发起新读取并替换共享槽。
-    返回 promise 与凭据（读取序号 + **发起时**写序号/应用代次）——读取序号的
-    推进只发生在**新发起**的读取上（join 不占号，避免把同一次读取的等待者互相
-    判过期）；跨提交的等待者必须自行 force（见 bootstrap/calibrateBase）。 */
+function isPlainSettingsObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** 读取一次 app_settings（单飞）：force=true 时发起新读取并替换共享槽。 */
 function readRawShared(force = false): SharedRead {
   if (!force && sharedReadPromise) {
     return {
@@ -103,7 +109,7 @@ function readRawShared(force = false): SharedRead {
   const token = ++appSettingsReadSerial;
   const issuedSerial = appSettingsWriteSerial;
   const issuedEpoch = appSettingsAppliedEpoch;
-  const promise = api.getSetting('app_settings');
+  const promise = api.getAppSettings();
   sharedReadPromise = promise;
   sharedReadToken = token;
   sharedReadIssuedSerial = issuedSerial;
@@ -125,7 +131,7 @@ async function calibrateBase(): Promise<boolean> {
     if (i > 0 || read.issuedEpoch !== appSettingsAppliedEpoch) {
       read = readRawShared(true); // 跨应用代次的在途读取不得当新鲜
     }
-    let raw: string | null;
+    let raw: Record<string, unknown> | null;
     try {
       raw = await read.promise;
     } catch {
@@ -136,7 +142,7 @@ async function calibrateBase(): Promise<boolean> {
       try {
         acceptBase(raw, { applyViewFilters: false });
       } catch {
-        return false; // 原文损坏：不发送（可见失败由调用方呈现）
+        return false; // 响应损坏：不发送（可见失败由调用方呈现）
       }
       return true;
     }
@@ -155,23 +161,57 @@ let pendingIntents: SettingsWriteIntent[] = [];
 /** 显式登记读取到的 app_settings 原文（测试/外部接受路径）。
     仅当「确认基线之后没有发起过任何本地写」时接受——不能让迟到的旧原文
     回退已被更新写推进的确认态；读取路径走带凭据的 accept/校准。 */
-export function noteConfirmedAppSettings(raw: string | null): void {
+export function noteConfirmedAppSettings(raw: Record<string, unknown> | null): void {
   if (appSettingsWriteSerial !== confirmedAtWriteSerial) return;
-  confirmedAppSettings = raw;
+  confirmedAppSettings = raw ? { ...raw } : null;
   appSettingsBaseKnown = true;
   confirmedAtWriteSerial = appSettingsWriteSerial;
 }
 
+export interface BootstrapSettingsReadCred {
+  token: number;
+  startSerial: number;
+  startSentInFlight: number;
+  startEpoch: number;
+}
+
+/** 捕获一次 `app_bootstrap` 发起前的设置读取凭据（与 `bootstrapSettings` 共享读序号与代次）。 */
+export async function beginBootstrapSettingsRead(): Promise<BootstrapSettingsReadCred> {
+  await appSettingsQueue.awaitFrontier();
+  return {
+    token: ++appSettingsReadSerial,
+    startSerial: appSettingsWriteSerial,
+    startSentInFlight: appSettingsSentInFlight,
+    startEpoch: appSettingsAppliedEpoch,
+  };
+}
+
+/** 启动一次 `app_bootstrap` 得到的设置快照直接成为确认基线，不再重复调用 `get_app_settings`。 */
+export async function acceptBootstrapSettings(
+  raw: Record<string, unknown> | null,
+  cred: BootstrapSettingsReadCred,
+): Promise<void> {
+  const fresh = appSettingsWriteSerial === cred.startSerial
+    && cred.startSentInFlight === 0
+    && appSettingsReadSerial === cred.token
+    && appSettingsAppliedEpoch === cred.startEpoch;
+  if (fresh) {
+    acceptBase(raw, { applyViewFilters: true });
+    return;
+  }
+  await appSettingsQueue.awaitFrontier();
+}
+
 /** 测试专用：清空持久化链/确认基线与待写意图（避免用例间串扰）。 */
 export function resetAppSettingsWriteStateForTests(): void {
-  appSettingsWriteChain = Promise.resolve();
+  appSettingsQueue.reset();
+  appSettingsBarrier.reset();
   appSettingsWriteSerial = 0;
   appSettingsSentInFlight = 0;
   appSettingsReadSerial = 0;
   confirmedAppSettings = null;
   appSettingsBaseKnown = false;
   confirmedAtWriteSerial = 0;
-  appSettingsApplyGate = null;
   sharedReadPromise = null;
   sharedReadToken = 0;
   sharedReadIssuedSerial = 0;
@@ -180,52 +220,42 @@ export function resetAppSettingsWriteStateForTests(): void {
   pendingIntents = [];
 }
 
-/** 基线原文 → 已校验键值对象（非法键丢弃；含 maxWidth 旧默认迁移；损坏原文
-    视为空对象——base 已知为空与损坏都只影响该笔载荷的底，不回退旧全量）。 */
-function parseSettingsRaw(raw: string): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  let saved: Partial<SettingsState>;
-  try {
-    saved = JSON.parse(raw) as Partial<SettingsState>;
-  } catch {
-    return out;
-  }
-  for (const [k, v] of Object.entries(saved)) {
-    if (isValidSetting(k, v)) out[k] = v;
-  }
-  if (out.maxWidth === 760) out.maxWidth = 860; // v0.10.x 旧默认迁移
-  return out;
-}
-
 /** 乐观 UI 投影：当前值叠 base（已知时）+ 按序叠仍有效意图。
     回读/校准/写落定/失败回投都经本函数——同一份「基线+意图」事实，UI 不再由
     某次快照整包覆写。 */
 function projectSettings(): void {
   const store = appStore();
-  const next = { ...(store.getState().settings as unknown as Record<string, unknown>) };
+  const state = store.getState();
+  const schema = state.settingsSchema;
+  const next = { ...(state.settings as unknown as Record<string, unknown>) };
   if (appSettingsBaseKnown && confirmedAppSettings) {
-    Object.assign(next, parseSettingsRaw(confirmedAppSettings));
+    Object.assign(next, sanitizeSettingsPatch(confirmedAppSettings, schema));
   }
   for (const intent of pendingIntents) Object.assign(next, intent.patch);
-  store.setState({ settings: normalizeStoredSettings(next) as unknown as SettingsState });
+  store.setState({ settings: normalizeStoredSettings(next, schema) as unknown as SettingsState });
 }
 
-/** 接受一份基线原文（启动读取 / 应用回读 / 有界校准共用）：置 base 并投影
+/** 接受一份基线对象（启动读取 / 应用回读 / 有界校准共用）：置 base 并投影
     （仍有效意图的键值被保留——窗口内点击/校准期间的点击不丢）。 */
-function acceptBase(raw: string | null, opts?: { applyViewFilters?: boolean }): void {
-  if (raw) JSON.parse(raw); // 损坏原文不进入接受（由调用方 catch 呈现）
-  confirmedAppSettings = raw;
+function acceptBase(raw: Record<string, unknown> | null, opts?: { applyViewFilters?: boolean }): void {
+  if (raw !== null && !isPlainSettingsObject(raw)) {
+    throw new Error('无效的设置快照');
+  }
+  confirmedAppSettings = raw ? { ...raw } : null;
   appSettingsBaseKnown = true;
   confirmedAtWriteSerial = appSettingsWriteSerial;
   projectSettings();
   if (opts?.applyViewFilters && raw) {
     const store = appStore();
-    const saved = JSON.parse(raw) as Partial<SettingsState>;
+    const schema = store.getState().settingsSchema;
+    const saved = raw as Partial<SettingsState>;
     const view = saved.startupView;
-    const validView = typeof view === 'string' && STARTUP_VIEWS.includes(view);
+    const validView = typeof view === 'string' && isValidSetting('startupView', view, schema);
     store.setState((s) => ({
       activeViewFilter: validView ? (view as ViewFilterType) : s.activeViewFilter,
-      timelineFilter: saved.hideReadOnStartup === false ? 'all' : 'unread',
+      timelineFilter: typeof saved.hideReadOnStartup === 'boolean'
+        ? (saved.hideReadOnStartup ? 'unread' : 'all')
+        : s.timelineFilter,
     }));
   }
 }
@@ -241,10 +271,13 @@ function removeIntent(intent: SettingsWriteIntent): void {
     （R6：空/partial 基线下的同键连续失败不得经后笔 prev 残留）。随后整体投影。 */
 function revertIntent(intent: SettingsWriteIntent): void {
   const store = appStore();
+  const state = store.getState();
   const later = pendingIntents.filter((i) => i !== intent && i.seq > intent.seq);
   const laterKeys = new Set(later.flatMap((i) => Object.keys(i.patch)));
-  const baseObj = appSettingsBaseKnown && confirmedAppSettings ? parseSettingsRaw(confirmedAppSettings) : null;
-  const next = { ...(store.getState().settings as unknown as Record<string, unknown>) };
+  const baseObj = appSettingsBaseKnown && confirmedAppSettings
+    ? (sanitizeSettingsPatch(confirmedAppSettings, state.settingsSchema) as Record<string, unknown>)
+    : null;
+  const next = { ...(state.settings as unknown as Record<string, unknown>) };
   for (const k of Object.keys(intent.patch)) {
     const floor = baseObj && k in baseObj ? baseObj[k] : intent.prev[k];
     if (laterKeys.has(k)) {
@@ -263,26 +296,15 @@ function revertIntent(intent: SettingsWriteIntent): void {
 /** 上传等「读取已保存配置」前的前沿等待：只等**捕获时**的写链尾（发起前已
     在途/排队的设置写真都落定），不设门——网络往返不阻塞之后任何设置操作。 */
 export async function awaitAppSettingsWriteFrontier(): Promise<void> {
-  await appSettingsWriteChain.catch(() => undefined);
+  await appSettingsQueue.awaitFrontier();
 }
 
 /** 配置应用写边界（用户确认后调用）：同步捕获「前一边界 + 当时的写链尾」并
     发布 own gate——此后发出的 updateSettings 请求排在应用之后（乐观落地不受
     影响），每笔仅发送显式 patch，后端事务合并并返回完整基线。成功/失败都在 finally 释放
     自己的门；清门只在自己仍是尾时发生（后发边界的门不被旧边界打开）。 */
-export async function runAppSettingsApplyBoundary<T>(fn: () => Promise<T>): Promise<T> {
-  const prevGate = appSettingsApplyGate;
-  const frontier = appSettingsWriteChain;
-  let release!: () => void;
-  const ownGate = new Promise<void>((resolve) => { release = resolve; });
-  appSettingsApplyGate = ownGate;
-  try {
-    await Promise.all([prevGate ?? Promise.resolve(), frontier.catch(() => undefined)]);
-    return await fn();
-  } finally {
-    if (appSettingsApplyGate === ownGate) appSettingsApplyGate = null;
-    release();
-  }
+export function runAppSettingsApplyBoundary<T>(fn: () => Promise<T>): Promise<T> {
+  return appSettingsBarrier.runBarrier(fn);
 }
 
 /** 配置应用后的 app_settings 真实回读（应用边界内调用）：后端应用已提交，
@@ -307,56 +329,28 @@ export function markAppSettingsUnconfirmed(): void {
   appSettingsAppliedEpoch += 1;
 }
 
-const DEFAULT_APP_SETTINGS: SettingsState = {
-    autoRefresh: true,
-    refreshInterval: 30,
-    fetchConcurrency: 4,
-    markReadOnOpen: true,
-    markReadOnScrollBottom: false,
-    markReadOnScrollOut: false,
-    autoStart: false,
-    startupView: 'unread',
-    hideReadOnStartup: true,
-    themeMode: 'dark',
-    palette: 'blue',
-    fontFamily: '"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif',
-    fontSize: 16,
-    lineHeight: 180,
-    maxWidth: 860,
-    listWidth: 320,
-    showReadTime: true,
-    defaultOpenMode: 'rss',
-    articleAutoSummary: false,
-    articleAutoTranslate: false,
-    socialAutoTranslate: false,
-    notificationAutoSummary: false,
-    notificationAutoTranslate: false,
-    closeToTray: true,
-    closePromptShown: false,
-    notifyOnNewArticles: false,
-    autoSync: true,
-    syncMode: 'direct',
-    readBodyRetentionDays: 0,
-  };
-
-/** 整库替换才回到默认设置；普通同步只叠真实设置，不重置机器选项。 */
+/** 整库替换才回到默认设置；普通同步只叠真实设置，按 settingsSchema 的 device 作用域保留机器选项。 */
 export function resetAppSettingsForLibraryRestore(): void {
-  const { autoStart, closePromptShown } = appStore().getState().settings;
+  const state = appStore().getState();
+  const schema = state.settingsSchema;
+  const defaults = getDefaultSettingsFromSchema(schema);
+  const preserved: Record<string, unknown> = { ...(defaults as unknown as Record<string, unknown>) };
+  const current = state.settings as unknown as Record<string, unknown>;
+  for (const key of getDeviceSettingKeys(schema)) {
+    preserved[key] = current[key];
+  }
   markAppSettingsUnconfirmed();
-  appStore().setState({ settings: { ...DEFAULT_APP_SETTINGS, autoStart, closePromptShown } });
+  appStore().setState({ settings: preserved as unknown as SettingsState });
 }
 
 export const createSettingsSlice: StateCreator<AppState, [], [], SettingsSlice> = (set, get) => ({
   settings: { ...DEFAULT_APP_SETTINGS },
 
   updateSettings: (partial) => {
-    /* D5：写入前做运行时校验（类型 + 取值域），与读回路径 bootstrapSettings
-       共用同一张校验表。非法键被丢弃：不进内存、不落库、也不会再出现
-       「写得进去但读回来被丢弃」的不对称。范围约束不再只存在于组件的 range。 */
-    const accepted = sanitizeSettingsPatch(partial as Record<string, unknown>);
+    const accepted = sanitizeSettingsPatch(partial as Record<string, unknown>, get().settingsSchema);
     /* 全部非法 → 纯 no-op：不 set（不产生无意义的重渲染），也不发落库 IPC */
     if (Object.keys(accepted).length === 0) return;
-    const gateAtIssue = appSettingsApplyGate;
+    const gateAtIssue = appSettingsBarrier.captureGate();
     const prev: Record<string, unknown> = {};
     {
       const cur = get().settings as unknown as Record<string, unknown>;
@@ -364,75 +358,50 @@ export const createSettingsSlice: StateCreator<AppState, [], [], SettingsSlice> 
     }
     /* 乐观应用到内存（保留既有交互手感）；持久化按下方串行链落库。 */
     set((s) => ({ settings: { ...s.settings, ...accepted } }));
-    if (!(typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window)) return;
+    if (!isTauri()) return;
     /* R5：意图登记（patch = 本笔已校验键值；prev 仅显示回退用）。每笔发送时只携带自己的显式 patch，不携带任何其它笔意图。 */
     const serial = ++appSettingsWriteSerial;
     const intent: SettingsWriteIntent = { seq: serial, patch: accepted as Record<string, unknown>, prev };
     pendingIntents.push(intent);
-    appSettingsWriteChain = appSettingsWriteChain
-      .then(async () => {
-        if (gateAtIssue) {
-          await gateAtIssue;
-        }
-        /* R5（反例二）：base 未知（从未读到 / 应用回读失败）→ 发送前**有界
-           校准**（优先复用/等待在途读取，至多一次强制新鲜读）：失败则本笔不
-           发送（返回 null 哨兵，可见失败、不改库、不以旧全量覆盖远端键）。 */
-        if (!appSettingsBaseKnown && !(await calibrateBase())) return null;
+    void appSettingsQueue.enqueue(async () => {
+      if (gateAtIssue) {
+        await gateAtIssue;
+      }
+      if (!appSettingsBaseKnown && !(await calibrateBase())) {
+        revertIntent(intent);
+        get().showToast('设置未保存：配置基线未确认（应用回读失败），请稍后重试');
+        return;
+      }
+      let committed: Record<string, unknown>;
+      try {
         appSettingsSentInFlight += 1;
         try {
-          // Note: 后端事务内仅合并显式意图，保留先到达的远端别键更新。
-          // 见 .agents/notes/implemented/architecture/2026-11-09-本地同步与便携恢复界面边界.md
-          const committed = await api.patchAppSettings(intent.patch);
-          JSON.parse(committed); // IPC 返回损坏快照不能充当确认基线。
-          return committed;
+          const rawCommitted = await api.patchAppSettings(intent.patch);
+          if (!isPlainSettingsObject(rawCommitted)) throw new Error('无效的设置快照');
+          committed = rawCommitted;
         } finally {
           appSettingsSentInFlight = Math.max(0, appSettingsSentInFlight - 1);
         }
-      })
-      .then((payload) => {
-        if (payload === null) {
-          /* 校准失败：未发送。该笔键回投（base 值优先，无 base 键回 prev；
-             更晚意图键跳过）——不残留「永远成功」的乐观值。 */
-          revertIntent(intent);
-          get().showToast('设置未保存：配置基线未确认（应用回读失败），请稍后重试');
-          return;
-        }
-        /* 成功：意图出队 → 该笔 payload 成为新基线（链上提交序推进；接力场景
-           旧笔成功也被记住）→ 整体投影（base + 剩余意图）。 */
-        removeIntent(intent);
-        confirmedAppSettings = payload;
-        appSettingsBaseKnown = true;
-        confirmedAtWriteSerial = serial;
-        projectSettings();
-      })
-      .catch((e: unknown) => {
-        /* 失败：该笔键回投到 base（无 base 键回 prev），如实 toast——每笔失败
-           都可见；更晚意图不受牵连（各自的 patch 由投影保留）。 */
+      } catch (e: unknown) {
         revertIntent(intent);
         get().showToast(`设置保存失败：${extractError(e)}`);
-      });
+        return;
+      }
+      removeIntent(intent);
+      confirmedAppSettings = { ...committed };
+      appSettingsBaseKnown = true;
+      confirmedAtWriteSerial = serial;
+      projectSettings();
+    });
   },
 
-  /** 启动时从后端恢复设置；并应用 startupView / hideReadOnStartup。
-      R4：先等**捕获时**的写前沿落定（读取请求晚于这些写发出，不依赖 IPC FIFO
-      顺序；写失败由其自身路径回滚/提示，读取随后取得的是回滚后的真值）。
-      随后取读取凭据——读取期间的新写（写序号推进）或更晚发起的读取（读取
-      序号推进）使本次读取过期：不回退 UI、不替换基线。无写入交错时正常接受
-      并以后端原文成为新基线（外部配置/手改 DB 的新鲜读取由此可被接受）。 */
   bootstrapSettings: async () => {
-    if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
-    const frontier = appSettingsWriteChain;
-    try {
-      await frontier;
-    } catch {
-      /* 链上错误已在各笔 catch 消化；兜底不阻塞读取 */
-    }
+    if (!isTauri()) return;
+    await appSettingsQueue.awaitFrontier();
     const startSerial = appSettingsWriteSerial;
     const startSentInFlight = appSettingsSentInFlight;
     const startEpoch = appSettingsAppliedEpoch;
     let read = readRawShared();
-    /* R6：在途共享读取若发起于更早的写/应用代次，不得当作本次的新鲜读取
-       （跨提交不得 join）——强制发起一次新鲜读取。 */
     if (read.issuedSerial !== startSerial || read.issuedEpoch !== startEpoch) {
       read = readRawShared(true);
     }
@@ -447,9 +416,7 @@ export const createSettingsSlice: StateCreator<AppState, [], [], SettingsSlice> 
         acceptBase(raw, { applyViewFilters: true });
         return;
       }
-      /* 读取被期间写入作废：不替换基线/UI，但等这些写落定后再返回——调用方
-         观察到的是与后端一致的终态（而非写入半程的中间值）。 */
-      await appSettingsWriteChain.catch(() => undefined);
+      await appSettingsQueue.awaitFrontier();
     } catch (e) {
       console.error('restore settings failed:', e);
     }

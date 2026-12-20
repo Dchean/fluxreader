@@ -11,7 +11,6 @@ import type {
   SubscriptionActionCapability,
   SubscriptionCapabilities,
   SubscriptionOutboxStats,
-  LocalSyncStatus,
 } from './api';
 
 export interface SyncPillInput {
@@ -34,10 +33,6 @@ export interface SyncPillInput {
   lastError?: string | null;
   /** 注入时钟，供纯函数测试短窗口边界。 */
   now?: number;
-  /** 仅纯本地模式采用；undefined=旧调用方未传，null=状态尚未确认。 */
-  localSync?: LocalSyncStatus | null;
-  localSyncBusy?: 'connect' | 'disconnect' | 'run' | null;
-  localSyncError?: string | null;
 }
 
 export const SYNC_SUCCESS_LABEL_MS = 2_400;
@@ -59,7 +54,7 @@ export interface SyncPillView {
   announcement: string;
 }
 
-// Note: 常驻文案/灯色是纯展示状态机，后端 sync_status + 队列/outbox 才是事实源 — 见 .agents/notes/implemented/feature/2026-11-04-同步灯与账户状态.md
+// Note: 常驻文案/灯色是纯展示状态机，后端 sync_status + 队列/outbox 才是事实源
 function syncProtocolLabel(protocol: string | null | undefined): string | null {
   if (protocol === 'greader') return 'GReader';
   if (protocol === 'fever') return 'Fever';
@@ -67,14 +62,10 @@ function syncProtocolLabel(protocol: string | null | undefined): string | null {
 }
 
 export function syncPillView(s: SyncPillInput): SyncPillView {
-  if (!s.syncConnected && s.localSync !== undefined
-    && (s.localSync === null || s.localSync.connected || s.localSyncBusy || s.localSyncError)) {
-    return localSyncPillView(s.localSync, s.localSyncBusy ?? null, s.localSyncError ?? null);
-  }
   const now = s.now ?? Date.now();
   const subscription = s.subscription ?? null;
   const subscriptionUnknown = subscription == null;
-  const localOnly = (s.localOnly ?? 0) + (subscription?.local_only ?? 0);
+  const localOnly = (s.localOnly ?? 0) + (subscription?.localOnly ?? 0);
   const bindableRetry = s.bindableRetry ?? 0;
   const expiredUnconfirmed = s.expiredUnconfirmed ?? 0;
   const subscriptionPending = subscription?.pending ?? 0;
@@ -104,7 +95,7 @@ export function syncPillView(s: SyncPillInput): SyncPillView {
   const accountLabel = s.syncConnected && account ? account : '本地模式';
   const protocol = syncProtocolLabel(s.protocol);
   const errorTexts: string[] = [];
-  for (const text of [s.lastError, subscription?.last_error]) {
+  for (const text of [s.lastError, subscription?.lastError]) {
     const trimmed = text?.trim();
     if (trimmed && !errorTexts.includes(trimmed)) errorTexts.push(trimmed);
   }
@@ -159,35 +150,6 @@ export function syncPillView(s: SyncPillInput): SyncPillView {
   };
 }
 
-/** WebDAV的确认事实来自独立状态/正文通道，不借用RSS活动的成功绿灯。 */
-function localSyncPillView(status: LocalSyncStatus | null, activity: SyncPillInput['localSyncBusy'], error: string | null): SyncPillView {
-  const busy = activity != null;
-  const failure = error || status?.last_error;
-  const pending = status ? status.pending_operations + status.pending_bodies + status.pending_publications : 0;
-  const confirmed = status != null && status.last_state_sync > 0 && status.last_body_sync > 0;
-  const label = busy ? activity === 'connect' ? '连接中' : activity === 'disconnect' ? '断开中' : '状态同步中'
-    : failure ? '同步未完成' : status?.connected ? 'WebDAV' : status === null ? '同步状态未确认' : '本地模式';
-  const tone: SyncIndicatorTone = busy ? 'syncing' : failure ? 'error'
-    : !status || (status.connected && (!confirmed || pending > 0)) ? 'pending'
-      : status.connected && confirmed ? 'success' : 'local';
-  const time = (seconds: number) => seconds > 0 ? new Date(seconds * 1000).toLocaleString() : '尚未同步';
-  const details = status ? [
-    status.connected ? `WebDAV 已配置连接${status.username ? ` · ${status.username}` : ''}` : '本地模式 · WebDAV 未连接',
-    `状态确认：${time(status.last_state_sync)}`,
-    `正文确认：${time(status.last_body_sync)}`,
-    `待处理状态 ${status.pending_operations} 项`,
-    `待确认批次 ${status.pending_publications} 个`,
-    `本机待补正文 ${status.pending_bodies} 篇`,
-    status.next_retry_at > 0 ? `下次重试：${time(status.next_retry_at)}` : '',
-    failure ? `最近错误：${failure}` : '',
-  ].filter(Boolean).join('；') : `连接与同步状态尚未确认${failure ? `；${failure}` : ''}`;
-  const title = `${details}。点击圆点${status?.connected ? '同步 WebDAV' : '刷新或检查连接'}，点击文字打开同步设置。`;
-  return { label, tone, busy, details, title,
-    syncAriaLabel: busy ? `操作进行中，手动同步按钮暂不可用。${title}` : `手动同步。${title}`,
-    settingsAriaLabel: `打开同步设置。当前状态：${label}。${title}`,
-    announcement: `${label}。${details}` };
-}
-
 export function syncPillLabel(s: SyncPillInput): string {
   return syncPillView(s).label;
 }
@@ -209,22 +171,22 @@ export function syncStateSummary(
   stats: {
     waiting: number;
     failed: number;
-    local_only?: number;
-    bindable_retry?: number;
-    retry_wait?: number;
-    expired_unconfirmed?: number;
-    last_error: string | null;
+    localOnly?: number;
+    awaitingBinding?: number;
+    retryWait?: number;
+    expired?: number;
+    lastError: string | null;
   },
   lastSyncSec: number,
 ): string {
-  const errChars = stats.last_error ? Array.from(stats.last_error) : [];
+  const errChars = stats.lastError ? Array.from(stats.lastError) : [];
   const errSummary =
-    errChars.length > 60 ? `${errChars.slice(0, 60).join('')}…` : stats.last_error;
-  const retryWait = stats.retry_wait ?? 0;
+    errChars.length > 60 ? `${errChars.slice(0, 60).join('')}…` : stats.lastError;
+  const retryWait = stats.retryWait ?? 0;
   const failureCount = stats.failed + retryWait;
-  const localOnly = stats.local_only ?? 0;
-  const bindableRetry = stats.bindable_retry ?? 0;
-  const expired = stats.expired_unconfirmed ?? 0;
+  const localOnly = stats.localOnly ?? 0;
+  const bindableRetry = stats.awaitingBinding ?? 0;
+  const expired = stats.expired ?? 0;
   const unresolved = localOnly + bindableRetry + expired;
   const queueLine = [
     stats.waiting > 0 ? `状态待推送 ${stats.waiting} 条` : '',
@@ -265,9 +227,9 @@ export function subscriptionWriteSummary(
   const parts: string[] = [];
   if (stats.pending > 0) {
     if (stats.failed > 0) {
-      const errChars = stats.last_error ? Array.from(stats.last_error) : [];
+      const errChars = stats.lastError ? Array.from(stats.lastError) : [];
       const errSummary =
-        errChars.length > 60 ? `${errChars.slice(0, 60).join('')}…` : stats.last_error;
+        errChars.length > 60 ? `${errChars.slice(0, 60).join('')}…` : stats.lastError;
       parts.push(
         `订阅变更待推送 ${stats.pending} 项，其中 ${stats.failed} 项失败${errSummary ? `（${errSummary}）` : ''}`,
       );
@@ -275,9 +237,9 @@ export function subscriptionWriteSummary(
       parts.push(`订阅变更待推送 ${stats.pending} 项`);
     }
   }
-  if (stats.local_only > 0) {
+  if (stats.localOnly > 0) {
     const proto = protocol === 'fever' ? 'Fever 不支持订阅写回' : '当前协议不支持订阅写回';
-    parts.push(`${stats.local_only} 项仅本地生效（${proto}）`);
+    parts.push(`${stats.localOnly} 项仅本地生效（${proto}）`);
   }
   return parts.length > 0 ? `订阅写回：${parts.join('；')}` : '';
 }
@@ -288,18 +250,18 @@ export function subscriptionActionLine(caps: SubscriptionCapabilities): string {
     c.support === 'Supported' ? '已支持' : c.support === 'LocalOnly' ? '仅本地' : '不支持';
   return [
     `新增 ${label(caps.subscribe)}`,
-    `编辑 ${label(caps.edit_title)}`,
-    `移动 ${label(caps.move_folder)}`,
+    `编辑 ${label(caps.editTitle)}`,
+    `移动 ${label(caps.moveFolder)}`,
     `退订 ${label(caps.unsubscribe)}`,
-    `分类改名 ${label(caps.rename_folder)}`,
-    `分类删除 ${label(caps.delete_folder)}`,
-    `空分类 ${label(caps.empty_folder_remote)}`,
+    `分类改名 ${label(caps.renameFolder)}`,
+    `分类删除 ${label(caps.deleteFolder)}`,
+    `空分类 ${label(caps.emptyFolderRemote)}`,
   ].join(' · ');
 }
 
 /** 删除确认的远端语义句——唯一直取 subscription_capabilities（与能力矩阵同源，
- *  不在 UI 另写一套说法）。分类**有成员**取 delete_folder.detail（成员逐源退订）、
- *  **空分类**取 empty_folder_remote.detail（无可验证的远端表达）。
+ *  不在 UI 另写一套说法）。分类**有成员**取 deleteFolder.detail（成员逐源退订）、
+ *  **空分类**取 emptyFolderRemote.detail（无可验证的远端表达）。
  *  caps 未加载 → null：调用方省略该句（不编造远端语义）。 */
 export function deleteRemoteLine(
   caps: SubscriptionCapabilities | null,
@@ -308,5 +270,5 @@ export function deleteRemoteLine(
 ): string | null {
   if (!caps) return null;
   if (kind === 'feed') return caps.unsubscribe.detail;
-  return memberCount > 0 ? caps.delete_folder.detail : caps.empty_folder_remote.detail;
+  return memberCount > 0 ? caps.deleteFolder.detail : caps.emptyFolderRemote.detail;
 }

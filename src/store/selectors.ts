@@ -1,4 +1,4 @@
-// Note: selectArticleBody 的订阅必须包 useShallow（zustand v5 快照不缓存 → React #185） — 见 .agents/notes/implemented/architecture/2026-10-06-正文与-AI-产物的实体缓存.md
+// Note: selectArticleBody 的订阅必须包 useShallow（zustand v5 快照不缓存 → React #185）
 import type {
   ArticleEntry,
   CategoryGroup,
@@ -413,7 +413,7 @@ export function selectTreeCounts(
 
 /** 唯一AI策略：对象实际布局默认→组三态→源三态→布局能力。
     源显式off压过上层on；退订收藏同样解析sourceIndex，未知来源拒绝生成。
-    Note: .agents/notes/implemented/architecture/2026-11-09-三层AI策略与阅读触发.md */
+    Note: .agents/decisions.md */
 export function selectFeedConfig(s: Pick<AppState, 'feedIndex' | 'sourceIndex' | 'categories' | 'settings'>, feedId: string) {
   const binding = s.feedIndex.get(feedId);
   const source = selectArticleSource(s, feedId);

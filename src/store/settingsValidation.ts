@@ -1,3 +1,8 @@
+import type {
+  BootstrapSettingsSchemaDto,
+  DefaultPromptsDto,
+  SettingValueRule,
+} from '../lib/api';
 import {
   DEFAULT_OPEN_MODES,
   PALETTE_THEMES,
@@ -8,67 +13,119 @@ import {
 import type { SettingsState } from './types';
 
 /* ============================================================
-   设置项的运行时校验（D5）。
-
-   缺陷背景：updateSettings 无任何校验，非法值（fontSize:-5 /
-   refreshInterval:0 / fetchConcurrency:99 / listWidth:99999）全部进内存并落库；
-   而读回路径（bootstrapSettings）只做 typeof 拦截 —— 形成「写入不校验 /
-   读回丢弃」的不对称：越界值能写进 SQLite，读回来却被静默丢弃，用户看到
-   「设置保存了但下次打开变回默认」。范围约束此前只存在于组件的 range min/max。
-
-   修法：每个键一张校验器（类型 + 取值域），写路径与读回路径共用同一张表；
-   区间与设置页滑杆的 min/max 同源（ReadingTab/GeneralTab/App 拖拽）。
+   设置项的运行时校验与 app_bootstrap 元数据单点消费（纯无状态模块）。
+   - 有后端 settingsSchema（settings.length > 0）时以后端契约为唯一权威表；
+   - 未 bootstrap / SSR / 空测试夹具态回退冷启动规则与默认值；
+   - 零模块级可变状态，彻底规避测试 loader 双实例分叉。
    ============================================================ */
 
-/** 列表列宽度的唯一区间：写入校验、拖拽夹取与 CSS clamp 共用。 */
+/** 列表列宽度的冷启动兜底区间（非空 settingsSchema 下以 schema 为准）。 */
 export const LIST_WIDTH_RANGE = [280, 420] as const;
 
-/** 数值设置项的允许区间 [min, max]，与设置页 <input type="range"> 一致 */
-const NUMERIC_RANGES: Record<string, readonly [number, number]> = {
-  refreshInterval: [5, 720],   // GeneralTab: min 5 / max 720（与 Rust scheduler 同区间）
-  fetchConcurrency: [1, 16],   // GeneralTab: min 1 / max 16
-  fontSize: [13, 24],          // ReadingTab: min 13 / max 24
-  lineHeight: [130, 240],      // ReadingTab: min 130 / max 240
-  maxWidth: [560, 1100],       // ReadingTab: min 560 / max 1100
-  listWidth: [LIST_WIDTH_RANGE[0], LIST_WIDTH_RANGE[1]], // 与 App.tsx 拖拽夹取、base.css clamp 同口径
+export type NumericSettingKey =
+  | 'refreshInterval'
+  | 'fetchConcurrency'
+  | 'fontSize'
+  | 'lineHeight'
+  | 'maxWidth'
+  | 'listWidth'
+  | 'readBodyRetentionDays';
+
+/** 数值设置项的冷启动允许区间 [min, max]，与后端 contract/settings.rs 同口径。 */
+const NUMERIC_RANGES: Record<NumericSettingKey, readonly [number, number]> = {
+  refreshInterval: [5, 720],
+  fetchConcurrency: [1, 16],
+  fontSize: [13, 24],
+  lineHeight: [130, 240],
+  maxWidth: [560, 1100],
+  listWidth: [LIST_WIDTH_RANGE[0], LIST_WIDTH_RANGE[1]],
+  readBodyRetentionDays: [0, 3650],
 };
+
+/** 29 项冷启动默认设置（有非空 settingsSchema 时由 getDefaultSettingsFromSchema 覆盖）。 */
+export const DEFAULT_APP_SETTINGS: SettingsState = {
+  autoRefresh: true,
+  refreshInterval: 30,
+  fetchConcurrency: 4,
+  markReadOnOpen: true,
+  markReadOnScrollBottom: false,
+  markReadOnScrollOut: false,
+  autoStart: false,
+  startupView: 'unread',
+  hideReadOnStartup: true,
+  themeMode: 'dark',
+  palette: 'blue',
+  fontFamily: '"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif',
+  fontSize: 16,
+  lineHeight: 180,
+  maxWidth: 860,
+  listWidth: 320,
+  showReadTime: true,
+  defaultOpenMode: 'rss',
+  articleAutoSummary: false,
+  articleAutoTranslate: false,
+  socialAutoTranslate: false,
+  notificationAutoSummary: false,
+  notificationAutoTranslate: false,
+  closeToTray: true,
+  closePromptShown: false,
+  notifyOnNewArticles: false,
+  autoSync: true,
+  syncMode: 'follow_remote',
+  readBodyRetentionDays: 0,
+};
+
+const FALLBACK_DEVICE_SETTING_KEYS: ReadonlySet<keyof SettingsState> = new Set([
+  'autoStart',
+  'closePromptShown',
+]);
+
+/** 冷启动默认 AI 提示词兜底（仅在 app_bootstrap 未下发或空串时回退）。 */
+const FALLBACK_DEFAULT_PROMPTS = {
+  summary: '你是一名资讯编辑。请用简洁的中文总结这篇文章，输出 3-5 个要点，每个要点一行，以 - 开头。不要重复文章标题。',
+  translate: '你是一名专业译者。请把用户提供的 HTML 片段翻译成简体中文：保留所有 HTML 标签和属性原样不动，只翻译标签内的文本内容。直接输出翻译后的 HTML，不要任何解释或代码块包裹。',
+} as const;
 
 const isBool = (v: unknown): boolean => typeof v === 'boolean';
 const oneOf = (allowed: readonly unknown[]) => (v: unknown): boolean => allowed.includes(v);
-const inRange = (range: readonly [number, number]) => (v: unknown): boolean =>
-  typeof v === 'number' && Number.isFinite(v) && v >= range[0] && v <= range[1];
-/** OPT-011：整数区间校验（refreshInterval 定版 5–720 **整数**）。
-    小数由前端写/读路径一并拒绝——Rust scheduler 的 read_refresh_interval
-    同口径（整数值小数等价、非整数拒绝），不会出现「客户端收下小数、
-    Rust 静默回默认」的双侧分叉。 */
 const inIntRange = (range: readonly [number, number]) => (v: unknown): boolean =>
   typeof v === 'number' && Number.isInteger(v) && v >= range[0] && v <= range[1];
-
-/** fontFamily 只要求「非空字符串」：字体族是自由文本（FONT_OPTIONS 可被覆盖） */
 const isNonEmptyString = (v: unknown): boolean => typeof v === 'string' && v.trim().length > 0;
 
-/** 每个设置键的校验器。用 Record<keyof SettingsState, …> 声明：
-   SettingsState 新增键而这里漏写时 tsc -b 直接报错，不会静默漏校验。 */
+function matchesRule(rule: SettingValueRule, value: unknown): boolean {
+  switch (rule.type) {
+    case 'boolean':
+      return typeof value === 'boolean';
+    case 'number':
+      if (typeof value !== 'number' || !Number.isFinite(value)) return false;
+      if (rule.integer && !Number.isInteger(value)) return false;
+      return value >= rule.min && value <= rule.max;
+    case 'string':
+      if (typeof value !== 'string') return false;
+      return rule.nonEmpty ? value.trim().length > 0 : true;
+    case 'enum':
+      return typeof value === 'string' && rule.values.includes(value);
+  }
+}
+
+/** 每个设置键的冷启动校验器（与 SettingsState 29 键 1:1 编译期锁定）。 */
 export const SETTINGS_VALIDATORS: Record<keyof SettingsState, (v: unknown) => boolean> = {
-  /* 通用 */
   autoRefresh: isBool,
   refreshInterval: inIntRange(NUMERIC_RANGES.refreshInterval),
-  fetchConcurrency: inRange(NUMERIC_RANGES.fetchConcurrency),
+  fetchConcurrency: inIntRange(NUMERIC_RANGES.fetchConcurrency),
   markReadOnOpen: isBool,
   markReadOnScrollBottom: isBool,
   markReadOnScrollOut: isBool,
   autoStart: isBool,
   startupView: oneOf(STARTUP_VIEWS),
   hideReadOnStartup: isBool,
-  /* 外观 */
   themeMode: oneOf(THEME_MODES),
   palette: oneOf(PALETTE_THEMES),
-  /* 阅读 */
   fontFamily: isNonEmptyString,
-  fontSize: inRange(NUMERIC_RANGES.fontSize),
-  lineHeight: inRange(NUMERIC_RANGES.lineHeight),
-  maxWidth: inRange(NUMERIC_RANGES.maxWidth),
-  listWidth: inRange(NUMERIC_RANGES.listWidth),
+  fontSize: inIntRange(NUMERIC_RANGES.fontSize),
+  lineHeight: inIntRange(NUMERIC_RANGES.lineHeight),
+  maxWidth: inIntRange(NUMERIC_RANGES.maxWidth),
+  listWidth: inIntRange(NUMERIC_RANGES.listWidth),
   showReadTime: isBool,
   defaultOpenMode: oneOf(DEFAULT_OPEN_MODES),
   articleAutoSummary: isBool,
@@ -81,37 +138,102 @@ export const SETTINGS_VALIDATORS: Record<keyof SettingsState, (v: unknown) => bo
   notifyOnNewArticles: isBool,
   autoSync: isBool,
   syncMode: oneOf(SYNC_MODES),
-  readBodyRetentionDays: inIntRange([0, 3650]),
+  readBodyRetentionDays: inIntRange(NUMERIC_RANGES.readBodyRetentionDays),
 };
 
-/** 单个键值是否合法；未知键一律非法（不认识的键不进 settings） */
-export function isValidSetting(key: string, value: unknown): boolean {
+/** 单个键值是否合法；非空 settingsSchema 为唯一权威表，未知键一律拒绝。 */
+export function isValidSetting(
+  key: string,
+  value: unknown,
+  schema?: BootstrapSettingsSchemaDto | null,
+): boolean {
+  if (schema && schema.settings.length > 0) {
+    const desc = schema.settings.find((item) => item.key === key);
+    return desc ? matchesRule(desc.rule, value) : false;
+  }
   const validate = Object.prototype.hasOwnProperty.call(SETTINGS_VALIDATORS, key)
     ? SETTINGS_VALIDATORS[key as keyof SettingsState]
     : undefined;
   return validate ? validate(value) : false;
 }
 
-/** 过滤一份设置补丁：只保留「已知键 + 校验通过」的项。
-    写路径（updateSettings）与读回路径（bootstrapSettings）共用，保证
-    「能写进去的一定能被读回来」。 */
-export function sanitizeSettingsPatch(patch: Record<string, unknown>): Partial<SettingsState> {
+/** 过滤一份设置补丁：只保留「已知键 + 校验通过」的项（写路径与读回路径共用）。 */
+export function sanitizeSettingsPatch(
+  patch: Record<string, unknown>,
+  schema?: BootstrapSettingsSchemaDto | null,
+): Partial<SettingsState> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(patch)) {
-    if (isValidSetting(k, v)) out[k] = v;
+    if (isValidSetting(k, v, schema)) out[k] = v;
   }
   return out as Partial<SettingsState>;
 }
 
-/** 读边界归一：历史上限 560 时期同步/便携带入的值可能越界；写入路径仍严格拒绝，
-    这里只在落地到 UI 前夹到当前区间，避免"存 500 显 420"的分裂事实。 */
-export function normalizeStoredSettings<T extends Record<string, unknown>>(values: T): T {
+/** 读取数值设置项的允许区间：非空 settingsSchema 优先，未 bootstrap 回退冷启动表。 */
+export function getSettingNumericRange(
+  schema: BootstrapSettingsSchemaDto | null | undefined,
+  key: NumericSettingKey,
+): readonly [number, number] {
+  if (schema && schema.settings.length > 0) {
+    const desc = schema.settings.find((item) => item.key === key);
+    if (desc?.rule.type === 'number') {
+      return [desc.rule.min, desc.rule.max];
+    }
+  }
+  return NUMERIC_RANGES[key];
+}
+
+/** 读边界归一：按当前权威区间夹取 listWidth，避免持久化越界值导致显示分裂。 */
+export function normalizeStoredSettings<T extends Record<string, unknown>>(
+  values: T,
+  schema?: BootstrapSettingsSchemaDto | null,
+): T {
   const width = values.listWidth;
   if (typeof width === 'number' && Number.isFinite(width)) {
+    const [minWidth, maxWidth] = getSettingNumericRange(schema, 'listWidth');
     return {
       ...values,
-      listWidth: Math.min(LIST_WIDTH_RANGE[1], Math.max(LIST_WIDTH_RANGE[0], Math.round(width))),
+      listWidth: Math.min(maxWidth, Math.max(minWidth, Math.round(width))),
     } as T;
   }
   return values;
+}
+
+/** 由非空 settingsSchema 派生默认设置，空/未 bootstrap 回退冷启动默认表。 */
+export function getDefaultSettingsFromSchema(
+  schema?: BootstrapSettingsSchemaDto | null,
+): SettingsState {
+  const next: Record<string, unknown> = { ...DEFAULT_APP_SETTINGS };
+  if (schema && schema.settings.length > 0) {
+    for (const desc of schema.settings) {
+      if (Object.prototype.hasOwnProperty.call(SETTINGS_VALIDATORS, desc.key)
+        && matchesRule(desc.rule, desc.defaultValue)) {
+        next[desc.key] = desc.defaultValue;
+      }
+    }
+  }
+  return next as unknown as SettingsState;
+}
+
+/** 由非空 settingsSchema 派生本机作用域键集（便携恢复时保留不重置）。 */
+export function getDeviceSettingKeys(
+  schema?: BootstrapSettingsSchemaDto | null,
+): ReadonlySet<keyof SettingsState> {
+  if (!schema || schema.settings.length === 0) return FALLBACK_DEVICE_SETTING_KEYS;
+  const keys = new Set<keyof SettingsState>();
+  for (const desc of schema.settings) {
+    if (desc.scope === 'device' && Object.prototype.hasOwnProperty.call(SETTINGS_VALIDATORS, desc.key)) {
+      keys.add(desc.key as keyof SettingsState);
+    }
+  }
+  return keys;
+}
+
+/** 解析默认 AI 提示词：后端 app_bootstrap 非空串优先，空串或未 bootstrap 回退兜底。 */
+export function resolveDefaultPrompts(
+  prompts?: DefaultPromptsDto | null,
+): { summary: string; translate: string } {
+  const summary = prompts?.summaryPrompt?.trim() ? prompts.summaryPrompt : FALLBACK_DEFAULT_PROMPTS.summary;
+  const translate = prompts?.translatePrompt?.trim() ? prompts.translatePrompt : FALLBACK_DEFAULT_PROMPTS.translate;
+  return { summary, translate };
 }

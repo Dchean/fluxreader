@@ -44,9 +44,9 @@ export const EXTERNAL_OPEN_FAILURE =
 
 export const AUDIO_FAILURE_DEDUPE_MS = 3000;
 
-/** 全刷入口必须如实描述源集合：hybrid 只抓本地源，direct 才抓全部来源。 */
-export function refreshAllLabel(syncMode: 'direct' | 'hybrid'): string {
-  return syncMode === 'hybrid' ? '刷新本地订阅源' : '刷新全部订阅源';
+/** 全刷入口必须如实描述源集合：follow_remote 只抓本地源，local_direct 才抓全部来源。 */
+export function refreshAllLabel(syncMode: 'follow_remote' | 'local_direct'): string {
+  return syncMode === 'follow_remote' ? '刷新本地订阅源' : '刷新全部订阅源';
 }
 
 export type AudioFailureSnapshot = { key: string; at: number } | null;

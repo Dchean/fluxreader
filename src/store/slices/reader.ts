@@ -3,7 +3,13 @@ import { api, articleRowToEntry, extractError } from '../../lib/api';
 import { isHttpUrl } from '../../lib/external';
 import { applyBodyRow, applyExtractedFulltext, beginFulltextReadback, beginFulltextRequest, dropBodyEntry, finishFulltextReadback, finishFulltextRequest, getBodyEntry, isFulltextTargetCurrent, markBodyFailed, markBodyLoading, markBodyMissing, reconcileFulltextTargetRow } from '../bodyCache';
 import type { FulltextRequest, FulltextTarget } from '../bodyCache';
-import { appStore, applyReadReceipt, asReadReceipts, beginProjectedFlagWrite, markEntriesRead, optimisticEntryFlagToggle, scheduleCountsReconcile, syncCurrentViewCache } from '../internals';
+import { appStore } from '../storeRef';
+import { syncCurrentViewCache } from '../viewCache';
+import {
+  commitProjectedFlagWrite,
+  markEntriesRead,
+  optimisticEntryFlagToggle,
+} from '../optimisticArticleState';
 import type { AppState } from '../types';
 
 /** 阅读器 slice：选中文章、正文水合（懒加载 + 批量合批）与卡片就地标读/收藏。
@@ -95,14 +101,14 @@ function extractIdentity(res: { contentId?: number | null; contentRevision?: num
 export const createReaderSlice: StateCreator<AppState, [], [], ReaderSlice> = (set, get) => {
   /** 正文stamp只保护缓存落地；恢复后连提示、重试闭包及嵌套请求也必须失效。
    * 同库切篇不换代，失败restore也不换代，原离屏重试语义保持。
-   * Note: SUI-A1 — 见 .agents/notes/implemented/architecture/2026-11-09-本地同步与便携恢复界面边界.md */
+   * Note: SUI-A1 */
   const libraryCallbacks = () => {
     const generation = get().libraryGeneration;
     return <Args extends unknown[]>(callback: (...args: Args) => void) => (...args: Args): void => {
       if (get().libraryGeneration === generation) callback(...args);
     };
   };
-  /* Note: 正文重试只认失败文章 id；allowDetached 允许视图外/已切走的目标继续走 by-id 详情链 — 见 .agents/notes/implemented/feature/2026-11-13-前端交互契约.md */
+  /* Note: 正文重试只认失败文章 id；allowDetached 允许视图外/已切走的目标继续走 by-id 详情链 */
   const retryArticleContentFor = (id: string): void => {
     get().ensureArticleContent(id, { extractFulltext: true, allowDetached: true });
   };
@@ -133,7 +139,7 @@ export const createReaderSlice: StateCreator<AppState, [], [], ReaderSlice> = (s
     return 'current';
   };
 
-  // Note: 全文重试只使用失败时文章 id，不得回读 activeArticleId — 见 .agents/notes/implemented/feature/2026-11-13-前端交互契约.md
+  // Note: 全文重试只使用失败时文章 id，不得回读 activeArticleId
   const extractFulltextFor = (
     id: string,
     opts?: { announce?: boolean; allowDetached?: boolean; url?: string },
@@ -163,7 +169,7 @@ export const createReaderSlice: StateCreator<AppState, [], [], ReaderSlice> = (s
       get().showToast(recovering ? '正在从原网页获取…' : rec.fulltextExtracted ? '正在刷新全文…' : '正在提取全文…');
     }
     const inLibrary = libraryCallbacks();
-    // Note: 缺正文恢复与普通提取共用文章、正文戳、请求归属和资料库代次守卫 — 见 .agents/notes/implemented/architecture/2026-10-06-正文与-AI-产物的实体缓存.md
+    // Note: 缺正文恢复与普通提取共用文章、正文戳、请求归属和资料库代次守卫
     const isCurrent = () => {
       const current = getBodyEntry(id);
       return !get().libraryRestoreBusy && current?.fulltextRequest === request
@@ -267,8 +273,8 @@ export const createReaderSlice: StateCreator<AppState, [], [], ReaderSlice> = (s
         const metadataCurrent = () => !get().libraryRestoreBusy
           && getBodyEntry(id)?.fulltextReadback === metadata && fulltextTargetStatus(id, metadata) === 'current';
         void api.getArticle(Number(id)).then(inLibrary((row) => {
-          if (!metadataCurrent() || !row || row.content_id !== identity.contentId || row.content_revision !== identity.contentRev
-            || row.url !== metadata.target.url || (metadata.target.anchor !== null && `${row.feed_id}|${row.title}` !== metadata.target.anchor)) return;
+          if (!metadataCurrent() || !row || row.contentId !== identity.contentId || row.contentRevision !== identity.contentRev
+            || row.url !== metadata.target.url || (metadata.target.anchor !== null && `${row.feedId}|${row.title}` !== metadata.target.anchor)) return;
           const fresh = articleRowToEntry(row);
           set((s) => {
             // 元数据回读只补媒体：正文戳不代表媒体新鲜度。URL/snippet由原属性
@@ -277,7 +283,7 @@ export const createReaderSlice: StateCreator<AppState, [], [], ReaderSlice> = (s
               && (fresh.mediaRevision ?? 0) >= (entry.mediaRevision ?? 0) ? { ...entry,
               cover: fresh.cover, imageUrl: fresh.imageUrl,
               imageCount: fresh.imageCount, mediaRevision: fresh.mediaRevision,
-              audioUrl: fresh.audioUrl, enclosureUrl: fresh.enclosureUrl, durationSec: fresh.durationSec,
+              enclosureUrl: fresh.enclosureUrl, durationSec: fresh.durationSec,
             } : entry);
             syncCurrentViewCache(entries);
             return { entries };
@@ -326,21 +332,14 @@ export const createReaderSlice: StateCreator<AppState, [], [], ReaderSlice> = (s
          边界裁定：失败时文章刚被选中阅读——只回滚读态与计数，不清
          activeArticleId / openedReadIds（用户还在读；「打开过」的保留标记
          使卡片在未读筛选下原地变灰而非消失）。 */
-      const marked = new Set([id]);
-      markEntriesRead(marked);
-      const intent = beginProjectedFlagWrite([id], 'isRead', false);
-      void api.setRead(Number(id), true).then((receipt) => {
-        intent.finish(false);
-        /* OPT-008B R2/N1：读闭包可能一并标读同 URL 未读副本——回执驱动条目/
-           计数本地收敛（被点行已乐观翻转，跳过重复扣减）。 */
-        applyReadReceipt(asReadReceipts(receipt), marked, intent.serial);
-        scheduleCountsReconcile();
-      }).catch((e) => {
-        const outcome = intent.finish(true);
-        /* R2：回滚被接管跳过（如快照替换）时乐观计数不可线性复原——强制一次
-           权威对账（不受 dedup 门控），失败保守留待下次 reload 自愈。 */
-        scheduleCountsReconcile(outcome.takenOver ? { force: true } : undefined);
-        get().showToast(`标读失败：${extractError(e)}`);
+      markEntriesRead(new Set([id]));
+      commitProjectedFlagWrite({
+        ids: [id],
+        field: 'isRead',
+        prev: false,
+        request: () => api.setRead(Number(id), true),
+        failureText: (msg) => `标读失败：${msg}`,
+        applyReceipt: true,
       });
     }
   },
@@ -362,7 +361,7 @@ export const createReaderSlice: StateCreator<AppState, [], [], ReaderSlice> = (s
          但复位前打开新文章会让自动翻译触发（!st.translating）被他篇在途误拦
          （effect 依赖不含 translating，错过即整篇不再自动翻译）；同篇在途仍由
          translatingIds[id] 守卫，复位不构成双发窗口。
-         — 见 .agents/notes/implemented/architecture/2026-11-13-AI与设置边界.md */
+ */
       translating: false,
     }));
     /* 打开文章：触发「智能全文」判定（摘要型源才提取原文；列表卡片水合不触发） */
@@ -434,8 +433,8 @@ export const createReaderSlice: StateCreator<AppState, [], [], ReaderSlice> = (s
           }));
         }
         const mode = get().settings.defaultOpenMode;
-        const alreadyExtracted = row.fulltext_extracted ?? false;
-        if (mode === 'fulltext' && isHttpUrl(row.url) && !alreadyExtracted && shouldExtractFulltext(row.content_html ?? '')) {
+        const alreadyExtracted = row.fulltextExtracted ?? false;
+        if (mode === 'fulltext' && isHttpUrl(row.url) && !alreadyExtracted && shouldExtractFulltext(row.contentHtml ?? '')) {
           extractFulltextFor(id);
         }
       })).catch(inLibrary((e: unknown) => {
@@ -677,17 +676,13 @@ export const createReaderSlice: StateCreator<AppState, [], [], ReaderSlice> = (s
          同一份实现：按版本守卫恢复被翻转行、逐 feed 回补 unread（Math.max(0,)），
          不再只提示不回滚。openedReadIds 不回撤：「打开过」的原地变灰保留语义
          不随落库失败撤销（与打开即标读回滚的边界裁定同口径）。 */
-      const intent = beginProjectedFlagWrite(unread, 'isRead', false);
-      void api.setReadBulk(unread.map((id) => Number(id)), true).then((receipt) => {
-        intent.finish(false);
-        /* OPT-008B R2/N1：整批回执（含闭包副本）驱动条目/计数本地收敛。 */
-        applyReadReceipt(asReadReceipts(receipt), marked, intent.serial);
-        scheduleCountsReconcile();
-      }).catch((e) => {
-        const { takenOver } = intent.finish(true);
-        /* R2：同单条路径——存在被接管跳过的声明时强制权威对账。 */
-        scheduleCountsReconcile(takenOver ? { force: true } : undefined);
-        get().showToast(`批量标读失败：${extractError(e)}`);
+      commitProjectedFlagWrite({
+        ids: unread,
+        field: 'isRead',
+        prev: false,
+        request: () => api.setReadBulk(unread.map((id) => Number(id)), true),
+        failureText: (msg) => `批量标读失败：${msg}`,
+        applyReceipt: true,
       });
     }
   },

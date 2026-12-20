@@ -1,9 +1,10 @@
 // Note: Only qualified permanent failures may clear persistent cover metadata — see
-// .agents/notes/implemented/architecture/2026-11-13-正文封面与媒体预算.md
+// .agents/decisions.md
 import { api } from './api';
 import { imageEpoch, imagesSuspended, IMAGE_LIMITS, resetImagesForTest, type ImageLease } from './imageProxy';
+import { createSerialQueue } from './writeQueue';
 const reported = new Map<string, number>();
-let reportTail: Promise<void> = Promise.resolve();
+const reportQueue = createSerialQueue();
 let pendingReports = 0;
 /** Invocation is registered synchronously; restore awaits this frontier before replacing the DB. */
 export function reportCoverFailure(lease: ImageLease, articleId: string | null | undefined,
@@ -19,14 +20,18 @@ export function reportCoverFailure(lease: ImageLease, articleId: string | null |
   while (reported.size >= IMAGE_LIMITS.failures) reported.delete(reported.keys().next().value!);
   reported.set(key, now + IMAGE_LIMITS.permanentTtl);
   ++pendingReports;
-  reportTail = reportTail.then(async () => {
-    if (imagesSuspended() || lease.epoch !== imageEpoch() || !isCurrent()) return;
-    try { await api.reportBrokenCover(id, lease.url); }
-    catch (error) { console.warn('[cover] report_broken_cover 失败（已忽略）', error); }
-  }).finally(() => { --pendingReports; });
+  void reportQueue.enqueue(async () => {
+    try {
+      if (imagesSuspended() || lease.epoch !== imageEpoch() || !isCurrent()) return;
+      try { await api.reportBrokenCover(id, lease.url); }
+      catch (error) { console.warn('[cover] report_broken_cover 失败（已忽略）', error); }
+    } finally {
+      --pendingReports;
+    }
+  });
   return true;
 }
-export function awaitCoverReportFrontier(): Promise<void> { return reportTail; }
+export function awaitCoverReportFrontier(): Promise<void> { return reportQueue.awaitFrontier(); }
 export function resetCoverReports(): void { reported.clear(); }
 export function coverReportCount(): number { return reported.size; }
 export function resetCoverCacheForTest(): void { resetCoverReports(); resetImagesForTest(); }
